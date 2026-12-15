@@ -21,9 +21,12 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
     if new_unique_column_name == MetadataColumn.COUNT.value:
         return
 
-    col_idx = new_buffer._get_col_idx_by_name(new_unique_column_name)
-    new_unique_column = (
-        new_buffer.current_columns[col_idx] if col_idx is not None else None
+    # By name, not through the buffer's position cache: adding the first key
+    # inserts the count column, and a second key added before the cache is
+    # rebuilt would be looked up one column to the left.
+    new_unique_column = next(
+        (c for c in new_buffer.current_columns if c.name == new_unique_column_name),
+        None,
     )
 
     if new_unique_column is None:

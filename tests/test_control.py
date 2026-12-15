@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+from concurrent.futures import Future
 
 import pytest
 
@@ -206,6 +207,68 @@ class TestApplyViewSpec:
             assert new.query.filters == []
             visible = [c.name for c in new.current_columns if not c.hidden]
             assert visible == ["pod"]
+
+    async def test_each_key_of_a_composite_key_gets_its_own_place(self, cli_args):
+        """Adding the first key inserts the count column; the second key must
+        not be looked up through positions from before that."""
+        app = NlessApp(cli_args=cli_args, starting_stream=None)
+        async with app.run_test(size=(120, 40)) as pilot:
+            buf = app.buffers[0]
+            buf.add_logs(["id,dept,region,qty", "1,ops,east,5", "2,ops,west,6"])
+            await _wait(pilot, app)
+
+            new = buf.copy(pane_id=app._get_new_pane_id())
+            assert apply_view_spec(new, ViewSpec(unique=["dept", "region"])) == []
+            in_order = sorted(new.current_columns, key=lambda c: c.render_position)
+            assert [c.name for c in in_order][:3] == ["count", "dept", "region"]
+            # no two columns at the same place on screen
+            assert [c.render_position for c in in_order] == list(range(len(in_order)))
+            marked = {c.name for c in new.current_columns if "U" in c.labels}
+            assert marked == {"dept", "region"}
+            assert {c.name for c in new.current_columns if c.pinned} == {
+                "count",
+                "dept",
+                "region",
+            }
+
+    async def test_a_two_key_view_keeps_its_groups_while_rows_arrive(self, cli_args):
+        """Rows arriving reveal the hidden columns; the key must still be read
+        from the key columns."""
+        rows = [
+            f"{i},{('ops', 'sales', 'r&d')[i % 3]},{('east', 'west', '')[i % 4 % 3]},{i}"
+            for i in range(120)
+        ]
+        app = NlessApp(cli_args=cli_args, starting_stream=None)
+        async with app.run_test(size=(120, 40)) as pilot:
+            root = app.buffers[0]
+            root.add_logs(["id,dept,region,qty", *rows[:20]])
+            await _wait(pilot, app)
+            done: Future = Future()
+            spec = parse_view_spec({"unique": ["dept", "region"]})
+            app._create_view_from_spec(root, spec, "t", done)
+            await _wait(pilot, app)
+            view, warnings = done.result(timeout=10)
+            assert warnings == []
+            for start in range(20, len(rows), 5):
+                view.add_logs(rows[start : start + 5])
+                await pilot.pause()
+            await _wait(pilot, app)
+
+            expected: dict[tuple[str, str], int] = {}
+            for row in rows:
+                _, dept, region, _ = row.split(",")
+                expected[dept, region] = expected.get((dept, region), 0) + 1
+            names = [
+                c.name
+                for c in sorted(view.current_columns, key=lambda c: c.render_position)
+                if not c.hidden
+            ]
+            shown = {}
+            for row in view.displayed_rows:
+                cells = dict(zip(names, map(str, row)))
+                shown[cells["dept"], cells["region"]] = int(cells["count"])
+            assert len(view.displayed_rows) == len(expected)
+            assert shown == expected
 
     async def test_describe_and_rows(self, cli_args):
         app = NlessApp(cli_args=cli_args, starting_stream=None)
