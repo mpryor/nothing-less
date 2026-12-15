@@ -212,6 +212,28 @@ class TestBatchStopsOnAMistake:
         )
         assert capsys.readouterr().out == ""
 
+    def test_upper_and_lower_case_in_names_do_not_matter(self, tmp_path, capsys):
+        f = tmp_path / "data.csv"
+        f.write_text("NAME,CITY\nAlice,NYC\nBob,NYC\nCharlie,LA\nDan,NYC\n")
+        asked = Filter("name", re.compile("li|ob", re.IGNORECASE))
+        run_batch(
+            _cli_args(
+                filename=str(f),
+                unique_keys={"city"},
+                sort_by="City=asc",
+                filters=[asked],
+            )
+        )
+        out = capsys.readouterr().out.replace("\r\n", "\n")
+        assert out == "NAME,CITY\nCharlie,LA\nAlice,NYC\n"
+
+    def test_a_name_that_fits_two_columns_is_refused(self, tmp_path):
+        f = tmp_path / "data.csv"
+        f.write_text("Team,TEAM\na,b\n")
+        with pytest.raises(SystemExit) as stopped:
+            run_batch(_cli_args(filename=str(f), unique_keys={"team"}))
+        assert "'team'" in stopped.value.code
+
     def test_a_filter_on_any_column_names_no_column(self, tmp_path, capsys):
         f = tmp_path / "data.csv"
         f.write_text("name,city\nAlice,NYC\nBob,NYC\nCharlie,LA\n")

@@ -44,6 +44,18 @@ def to_decimal(value: str) -> Decimal:
     return Decimal(value.replace(",", ""))
 
 
+def match_column_name(name: str, names: list[str]) -> str | None:
+    """The column of *names* that a name given on the command line means.
+
+    The exact name if there is one, otherwise the only one that differs just
+    in upper and lower case.  None if there is none, or more than one.
+    """
+    if name in names:
+        return name
+    matches = [n for n in names if n.lower() == name.lower()]
+    return matches[0] if len(matches) == 1 else None
+
+
 def natural_sort_key(value: str) -> tuple:
     """Split a string into (text, int, text, int, ...) for natural ordering."""
     parts = _NATURAL_SORT_RE.split(value.lower())

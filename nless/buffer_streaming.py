@@ -21,12 +21,14 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import replace
 from itertools import repeat
 from typing import TYPE_CHECKING
 
 from .dataprocessing import (
     choose_parse_strategy,
     highlight_regex_patterns,
+    match_column_name,
 )
 from .delimiter import split_line
 from .operations import handle_mark_unique
@@ -163,7 +165,8 @@ class StreamingMixin:
             skipped = len(skipped_lines)
             if skipped > 0 and not needs_deferred:
                 self._skipped_lines = []
-                n_total = len(self.displayed_rows) + skipped
+                # Not the displayed rows: in a grouped view those are groups
+                n_total = len(self.raw_rows)
                 flash_msg = self._try_auto_switch_delimiter(
                     skipped_lines,
                     skipped,
@@ -363,6 +366,9 @@ class StreamingMixin:
         if header_consumed:
             log_lines = log_lines[1:]
 
+        if self._cli_args and self._pending_session_state is None:
+            self._resolve_cli_column_names()
+
         if self.query.unique_column_names:
             for unique_col_name in list(self.query.unique_column_names):
                 # handle_mark_unique finds the column through the caches,
@@ -385,6 +391,48 @@ class StreamingMixin:
             self._apply_initial_time_window(self._cli_args.time_window)
 
         return log_lines
+
+    def _resolve_cli_column_names(self: NlessBuffer) -> None:
+        """Match the names given with -f, -u and -s to the columns.
+
+        A name that fits no column is reported.  Its key or sort is dropped,
+        so that nothing on screen claims to be grouped or sorted by it; its
+        filter stays, and lets no row through.
+        """
+        names = [c.name for c in self.current_columns]
+        shown = [c.name for c in self.current_columns if not c.hidden]
+        missing: list[str] = []
+
+        def resolve(name: str) -> str | None:
+            match = match_column_name(name, names)
+            if match is None and name not in missing:
+                missing.append(name)
+            return match
+
+        query = self.query
+        # New objects: these are still the ones of the command line, which
+        # other files opened with it share.
+        query.filters = [
+            replace(f, column=resolve(f.column) or f.column) if f.column else f
+            for f in query.filters
+        ]
+        query.unique_column_names = {
+            match for name in query.unique_column_names if (match := resolve(name))
+        }
+        if query.sort_column is not None and not (
+            query.sort_column == MetadataColumn.COUNT.value
+            and query.unique_column_names
+        ):
+            query.sort_column = resolve(query.sort_column)
+
+        for name in missing:
+            msg = f"No column named {name!r} (columns: {', '.join(shown)})"
+            if self.app._thread_id == threading.get_ident():
+                self.notify(msg, severity="error", markup=False)
+            else:
+                self.app.call_from_thread(
+                    self.notify, msg, severity="error", markup=False
+                )
 
     @staticmethod
     def _batch_arrivals(arrivals: list[float] | None, n: int) -> list[float]:
@@ -492,11 +540,11 @@ class StreamingMixin:
             elif pivot_revealed:
                 # Track new lines so the rebuild can highlight them green
                 self._green_lines = dict(zip(filtered, filtered_timestamps))
-                self.call_after_refresh(
-                    lambda: self._deferred_update_table(
-                        restore_position=False, reason=self._reload_reason()
-                    )
-                )
+                # The table still has the columns from before.  Until it is
+                # rebuilt, further lines must wait in raw_rows: adding them
+                # would fail, and look like lines that do not fit the layout.
+                self.loading_state.reason = self._reload_reason()
+                self._needs_deferred_update = True
             elif (
                 self.line_stream
                 and not self.line_stream.done

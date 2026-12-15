@@ -7,11 +7,13 @@ import json
 import re
 import signal
 import sys
+from dataclasses import replace
 
 from .dataprocessing import (
     _detect_datetime_format,
     coerce_sort_key,
     infer_column_type,
+    match_column_name,
     matches_all_filters,
 )
 from .operations import write_rows_to_fd
@@ -172,34 +174,40 @@ def _run_batch_inner(cli_args: CliArgs) -> None:
 
     # A column name that does not exist is a mistake to stop on: carrying on
     # would give output that looks like an answer.
-    asked_for = [f.column for f in cli_args.filters if f.column is not None]
-    asked_for += list(cli_args.unique_keys)
-    if cli_args.sort_by:
-        asked_for.append(cli_args.sort_by.split("=")[0])
     names = [c.name for c in columns]
-    for name in asked_for:
-        if name not in names:
+
+    def column_named(name: str) -> str:
+        match = match_column_name(name, names)
+        if match is None:
             sys.exit(f"nless: no column named {name!r} (columns: {', '.join(names)})")
+        return match
+
+    filters = [
+        replace(f, column=column_named(f.column)) if f.column is not None else f
+        for f in cli_args.filters
+    ]
+    unique_keys = {column_named(name) for name in cli_args.unique_keys}
+    if cli_args.sort_by:
+        sort_name, direction = cli_args.sort_by.split("=")
+        sort_name = column_named(sort_name)
 
     # Apply filters
-    if cli_args.filters:
+    if filters:
 
         def col_fn(name, _render=False):
             return _col_lookup(columns, name, _render)
 
         data_rows = [
-            row
-            for row in data_rows
-            if matches_all_filters(row, cli_args.filters, col_fn)
+            row for row in data_rows if matches_all_filters(row, filters, col_fn)
         ]
 
     # Apply unique-key dedup
-    if cli_args.unique_keys:
+    if unique_keys:
         seen = set()
         deduped = []
         for row in data_rows:
             key_parts = []
-            for uk in cli_args.unique_keys:
+            for uk in unique_keys:
                 idx = _col_lookup(columns, uk)
                 if idx is not None and idx < len(row):
                     key_parts.append(row[idx])
@@ -211,8 +219,7 @@ def _run_batch_inner(cli_args: CliArgs) -> None:
 
     # Apply sort
     if cli_args.sort_by:
-        col_name, direction = cli_args.sort_by.split("=")
-        sort_idx = _col_lookup(columns, col_name)
+        sort_idx = _col_lookup(columns, sort_name)
         if sort_idx is not None:
             reverse = direction.lower() == "desc"
             # Type the column from its first rows, as the TUI does, so both

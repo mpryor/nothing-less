@@ -66,6 +66,8 @@ Once data is loaded, press `?` to view all keybindings.
 | `--session` | `-S` | Load a saved session by name |
 | `--merge` | `-m` | Merge multiple files into a single view with a `_source` column |
 
+Column names given with `-f`, `-x`, `-u` and `-s` match whatever their case: `-u namespace` finds `NAMESPACE`. An exact match wins; a name that fits no column, or several that differ only in case, is reported.
+
 ### Examples
 
 Start with a specific delimiter:
