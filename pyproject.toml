@@ -25,6 +25,7 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.poetry.scripts]
 nless = "nless.cli:main"
+nless-mcp = "nless.mcp_bridge:main"
 
 [tool.poetry.group.dev.dependencies]
 textual-dev = "^1.7.0"

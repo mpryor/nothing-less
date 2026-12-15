@@ -5,8 +5,10 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
+from concurrent.futures import Future
 from threading import Thread
 
+from rich.markup import escape
 from textual.binding import Binding
 from textual.css.query import NoMatches
 from textual.dom import DOMError
@@ -39,6 +41,8 @@ from nless.suggestions import (
 )
 
 from .config import NlessConfig, load_config, load_input_history, save_config
+from .control import ControlError, ViewSpec, apply_view_spec, describe_spec
+from .control_server import ControlServer
 from .session import (
     find_session_for_source,
     load_session_by_name,
@@ -89,6 +93,7 @@ class NlessApp(
 ):
     inherit_bindings = False
     ENABLE_COMMAND_PALETTE = False
+    _control_server: ControlServer | None = None
     _TAB_LABEL_RE = re.compile(r"((\[#[0-9a-fA-F]+\])?(\d+?)(\[/#[0-9a-fA-F]+\])?) .*")
 
     def _build_demo_key_map(self) -> dict[str, str]:
@@ -290,6 +295,8 @@ class NlessApp(
         super().exit(*args, **kwargs)
 
     def on_unmount(self) -> None:
+        if self._control_server:
+            self._control_server.stop()
         self._exit_event.set()
 
     CSS_PATH = "nless.tcss"
@@ -589,9 +596,16 @@ class NlessApp(
         add_prev_index=True,
         reason: UpdateReason = UpdateReason.LOADING,
         done_reason="Loaded",
+        source_buffer: NlessBuffer | None = None,
+        activate: bool = True,
+        on_error_fn=None,
     ):
-        """Run copy() + setup on a background thread, then add_buffer on main thread."""
-        curr_buffer = self._get_current_buffer()
+        """Run copy() + setup on a background thread, then add_buffer on main thread.
+
+        Copies the current buffer unless ``source_buffer`` is given (which must
+        belong to the active group).
+        """
+        curr_buffer = source_buffer or self._get_current_buffer()
         source_group_idx = self.curr_group_idx
         new_pane_id = self._get_new_pane_id()
         source_row_count = len(curr_buffer.displayed_rows)
@@ -608,6 +622,8 @@ class NlessApp(
                 def _on_error():
                     curr_buffer.stop_loading()
                     self.notify(f"Error: {msg}", severity="error")
+                    if on_error_fn:
+                        on_error_fn(msg)
 
                 self.call_from_thread(_on_error)
                 return
@@ -640,11 +656,91 @@ class NlessApp(
                     add_prev_index=add_prev_index,
                     on_ready=_on_ready,
                     reason=reason,
+                    activate=activate,
                 )
 
             self.call_from_thread(_finish)
 
         Thread(target=_run, daemon=True).start()
+
+    def _create_view_from_spec(
+        self,
+        source_buffer: NlessBuffer,
+        spec: ViewSpec,
+        name: str,
+        done: Future,
+        activate: bool = True,
+    ) -> None:
+        """Derive a new tab from ``source_buffer`` per a control-API view spec.
+
+        Resolves ``done`` with ``(new_buffer, warnings)`` once the tab has
+        rendered, or with an exception if the copy failed.
+        """
+        warnings: list[str] = []
+        recipe = describe_spec(spec)
+
+        def setup(new_buffer):
+            new_buffer.agent_created = True
+            new_buffer.agent_recipe = recipe
+            warnings.extend(apply_view_spec(new_buffer, spec))
+
+        def after_add(new_buffer):
+            self._show_agent_recipe(new_buffer, name, recipe, warnings)
+            if not done.done():
+                done.set_result((new_buffer, warnings))
+
+        def on_error(msg):
+            if not done.done():
+                done.set_exception(ControlError(f"failed to build view: {msg}"))
+
+        self._copy_buffer_async(
+            setup,
+            name,
+            after_add_fn=after_add,
+            add_prev_index=False,
+            reason=UpdateReason.FILTER,
+            done_reason="Agent view",
+            source_buffer=source_buffer,
+            activate=activate,
+            on_error_fn=on_error,
+        )
+
+    def _show_agent_recipe(
+        self,
+        buffer: NlessBuffer,
+        name: str,
+        recipe: list[str],
+        warnings: list[str],
+    ) -> None:
+        """Tell the user how an agent built a tab, and keep it on the tab's tooltip."""
+        lines = [f"{i}. {step}" for i, step in enumerate(recipe, 1)] or [
+            "copy of source"
+        ]
+        lines += [f"⚠ {w}" for w in warnings]
+        text = "\n".join(lines)
+        self.notify(escape(text), title=f"Agent built {name}", timeout=10)
+        for group in self.groups:
+            try:
+                tabbed = self.query_one(f"#group_{group.group_id}").query_one(
+                    TabbedContent
+                )
+                tabbed.get_tab(f"buffer{buffer.pane_id}").tooltip = text
+                return
+            except Exception:
+                continue
+
+    def _start_control_server(self) -> None:
+        self._control_server = ControlServer(self)
+        try:
+            self._control_server.start()
+        except (OSError, RuntimeError) as e:
+            self._control_server = None
+            self.notify(f"Agent control disabled: {e}", severity="error")
+            return
+        self.notify(
+            f"Agent control listening on {self._control_server.path}",
+            title="Agent control",
+        )
 
     def action_mark_unique(self) -> None:
         curr_buffer = self._get_current_buffer()
@@ -1371,24 +1467,36 @@ class NlessApp(
                 return
             self._close_current_group()
             return
+        self._close_buffer_at(self.curr_buffer_idx)
 
+    def _close_buffer_at(self, idx: int) -> None:
+        """Close the tab at ``idx`` in the active group (never the last one).
+
+        Focus only moves if the closed tab was the one being viewed.
+        """
+        if len(self.buffers) <= 1 or not 0 <= idx < len(self.buffers):
+            return
         tabbed_content = self._get_active_tabbed_content()
-        current_buffer = self._get_current_buffer()
-        if current_buffer.line_stream:
-            current_buffer.line_stream.unsubscribe(current_buffer)
+        buffer = self.buffers[idx]
+        was_active = idx == self.curr_buffer_idx
+        if buffer.line_stream:
+            buffer.line_stream.unsubscribe(buffer)
 
-        tabbed_content.remove_pane(f"buffer{current_buffer.pane_id}")
-        self.buffers.pop(self.curr_buffer_idx)
+        tabbed_content.remove_pane(f"buffer{buffer.pane_id}")
+        self.buffers.pop(idx)
 
-        if self.curr_buffer_idx >= len(self.buffers):
+        if idx < self.curr_buffer_idx:
+            self.curr_buffer_idx -= 1
+        elif self.curr_buffer_idx >= len(self.buffers):
             self.curr_buffer_idx = len(self.buffers) - 1
 
         new_curr_buffer = self.buffers[self.curr_buffer_idx]
 
-        tabbed_content.active = f"buffer{new_curr_buffer.pane_id}"
-        tabbed_content.query_one(f"#buffer{new_curr_buffer.pane_id}").query_one(
-            ".nless-view"
-        ).focus()
+        if was_active:
+            tabbed_content.active = f"buffer{new_curr_buffer.pane_id}"
+            tabbed_content.query_one(f"#buffer{new_curr_buffer.pane_id}").query_one(
+                ".nless-view"
+            ).focus()
 
         self.call_after_refresh(lambda: new_curr_buffer._update_status_bar())
         self.call_after_refresh(lambda: self._update_panes())
@@ -1515,6 +1623,9 @@ class NlessApp(
             self.push_screen(GettingStartedScreen())
         else:
             self.query_one(".nless-view").focus()
+
+        if self.cli_args.listen:
+            self._start_control_server()
 
         # Show release notes on version upgrade
         self._check_release_notes()

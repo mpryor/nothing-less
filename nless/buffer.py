@@ -266,6 +266,10 @@ class NlessBuffer(
         self._pending_session_state = None
         self._pending_cursor_position: tuple[int, int] | None = None
         self.chain = ChainTimerState()
+        # Set on tabs built via the agent control API; agents may close only these
+        self.agent_created = False
+        # Steps an agent applied to build this tab (see control.describe_spec)
+        self.agent_recipe: list[str] | None = None
 
     # ── StreamState compatibility properties ─────────────────
     @property

@@ -127,6 +127,12 @@ def parse_args(argv=None) -> CliArgs:
         default=None,
     )
     parser.add_argument(
+        "--listen",
+        action="store_true",
+        help="Open a local control socket so agents can drive this session (see nless-mcp)",
+        default=False,
+    )
+    parser.add_argument(
         "--demo",
         action="store_true",
         help="Demo mode: show a caption overlay for each keybinding action",
@@ -201,6 +207,7 @@ def parse_args(argv=None) -> CliArgs:
         output_format=args.output_format,
         format_timestamp=args.format_timestamp,
         demo=args.demo,
+        listen=args.listen,
     )
 
     filenames = args.filename or []

@@ -1,6 +1,17 @@
+import signal
+
 import pytest
 
 from nless.types import CliArgs
+
+
+@pytest.fixture(autouse=True)
+def _restore_sigpipe():
+    """Batch mode sets SIGPIPE to SIG_DFL in-process; don't let it leak into
+    later tests, where a write to a closed socket would kill pytest."""
+    previous = signal.getsignal(signal.SIGPIPE)
+    yield
+    signal.signal(signal.SIGPIPE, previous)
 
 
 @pytest.fixture
