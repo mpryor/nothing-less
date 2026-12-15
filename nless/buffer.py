@@ -184,6 +184,12 @@ class NlessBuffer(
             id="buffer.row_accounting",
         ),
         Binding(
+            "V",
+            "view_recipe",
+            "Recipe: how this view was built",
+            id="buffer.view_recipe",
+        ),
+        Binding(
             "u",
             "undo_columns",
             "Undo last column split",

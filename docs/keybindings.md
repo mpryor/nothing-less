@@ -123,6 +123,7 @@ It opens a new buffer, like a filter does. The columns sort like any other (`s`,
 | `s` | Toggle ascending/descending sort on the current column |
 | `a` | Show aggregations for the current column (count, distinct, sum, avg, min, max) |
 | `=` | Row accounting: recount the view from its source lines and show where every line went |
+| `V` | Recipe panel: how this view was built, step by step |
 
 ### How a column is ordered
 
@@ -158,6 +159,51 @@ Every source line lands in exactly one place: a header, a line that didn't parse
 - **✓ reconciles** means the recount agrees with the view.
 - **✗ DOES NOT RECONCILE** is shown as an error and lists what differs. Treat the view's numbers as wrong and please report it.
 - **? not verified** means part of the view can't be recounted, and says which part. This applies to time windows and to filters on the arrival-time or source columns, because they depend on when each line arrived.
+
+### How a view was built
+
+`V` opens a panel that says how the view in front of you was built. nless reads it off the view itself, so it is the same for a view you built by hand, one an agent built, and one that was changed after it was opened:
+
+```
+How this view was built  slow requests
+
+Source
+  /data/requests.csv, 241 lines, comma-separated
+
+Steps
+  1. extract domain from email via /.*@(?P<domain>.+)/
+  2. compute slow = latency > 600
+  3. exclude host ~ /h0/
+  4. where domain != 'mail.net'
+  5. group by domain, slow
+  6. aggregate sum(latency), distinct(host)
+  7. sort by sum(latency) ▼
+
+Derived columns
+  domain          from email, by /.*@(?P<domain>.+)/
+  slow            = latency > 600
+  sum(latency)    sum of latency, per group
+  distinct(host)  distinct values of host, per group
+
+Rows
+  241 lines read from the input
+    −1 header  → 240 left
+    −60 filter host !~ /h0/  → 180 left
+    −60 filter where domain != 'mail.net'  → 120 left
+    120 rows → 4 groups by domain, slow
+  ✓ reconciles: view shows 4 groups, counts sum to 120
+
+Export
+  :recipe [path] writes this as a replayable file
+```
+
+- **Source** is where the rows come from and how the lines are split.
+- **Steps** are listed in the order nless applies them: columns that are worked out first, then filters in the order they were added, then grouping, aggregates and sorting. Columns you hid and the current search come last.
+- **Derived columns** lists every column that isn't in the source, with the column it comes from and how.
+- **Rows** is the [row accounting](#row-accounting) for the view. It is counted after the panel opens, so on a large input it shows `counting…` for a moment.
+- The last block says whether the view can be saved as a [recipe](#recipes), and if not, why.
+
+`y` copies the panel as text. `j`/`k` scroll, and `q` or `Esc` closes it.
 
 The recount shares nless's line parser, so it checks the pipeline (streaming, caching, grouping), not how a line is split into columns. It runs in the background and costs one pass over the input.
 
@@ -429,6 +475,7 @@ The menu bar provides mouse-driven access to all major actions. Click a menu lab
 | Toggle tail mode |
 | Column aggregations |
 | Row accounting |
+| How this view was built |
 | View excluded lines |
 | Reset highlights |
 | Select theme |

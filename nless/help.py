@@ -134,6 +134,11 @@ KEYBINDING_CATEGORIES: list[tuple[str, list[tuple[str | None, str, str]]]] = [
                 "=",
                 "Row accounting (recount the view from its source)",
             ),
+            (
+                "buffer.view_recipe",
+                "V",
+                "Recipe (how this view was built, step by step)",
+            ),
             ("app.exmode", ":", "Ex mode (s/, sort, filter, w, q, ...)"),
         ],
     ),

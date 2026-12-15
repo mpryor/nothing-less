@@ -193,6 +193,7 @@ class NlessApp(
             ("Toggle tail mode", "toggle_tail"),
             ("Column aggregations", "aggregations"),
             ("Row accounting", "row_accounting"),
+            ("How this view was built", "view_recipe"),
             ("View excluded lines", "view_unparsed_logs"),
             ("Reset highlights", "reset_highlights"),
             ("Select theme", "select_theme"),

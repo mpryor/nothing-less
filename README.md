@@ -230,6 +230,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - `s` - toggle ascending/descending sort on the current column
 - `a` - show column aggregations (count, distinct, sum, avg, min, max)
 - `=` - row accounting: recount the view from its source lines and show where every line went
+- `V` - recipe panel: how this view was built, step by step, with its derived columns and row accounting
 
 **JSON**:
 - `J` - select a JSON field under the current cell to add as a column

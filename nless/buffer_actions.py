@@ -415,6 +415,12 @@ class ActionsMixin:
 
         Thread(target=work, daemon=True).start()
 
+    def action_view_recipe(self: NlessBuffer) -> None:
+        """Show how this view was built: its steps, derived columns and rows."""
+        from .recipepanel import open_recipe
+
+        open_recipe(self.app, self)
+
     def action_undo_columns(self: NlessBuffer) -> None:
         """Undo the last column split operation."""
         if not self._column_history:

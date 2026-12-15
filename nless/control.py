@@ -489,6 +489,17 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
     return warnings
 
 
+def filter_step(column: str | None, pattern: str, exclude: bool = False) -> str:
+    """A regex filter as one step of a recipe."""
+    verb = "exclude" if exclude else "filter"
+    return f"{verb} {column or 'any column'} ~ /{pattern}/"
+
+
+def where_step(condition: str) -> str:
+    """An expression filter as one step of a recipe."""
+    return f"where {condition}"
+
+
 def describe_spec(spec: ViewSpec) -> list[str]:
     """Human-readable steps that build a view, in the order they're applied."""
     steps = []
@@ -498,10 +509,9 @@ def describe_spec(spec: ViewSpec) -> list[str]:
     for c in spec.compute:
         steps.append(f"compute {c.name} = {c.expr}")
     for f in spec.filters:
-        verb = "exclude" if f.exclude else "filter"
-        steps.append(f"{verb} {f.column or 'any column'} ~ /{f.pattern}/")
+        steps.append(filter_step(f.column, f.pattern, f.exclude))
     for w in spec.where:
-        steps.append(f"where {w}")
+        steps.append(where_step(w))
     if spec.unique:
         steps.append(f"group by {', '.join(spec.unique)}")
     if spec.aggregates:

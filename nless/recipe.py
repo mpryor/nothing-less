@@ -214,6 +214,44 @@ def _spec_from_buffer(buf: NlessBuffer, unsupported: list[str]) -> dict[str, Any
     return spec
 
 
+def definition(
+    buf: NlessBuffer, kind: str, inputs: int, unsupported: list[str]
+) -> tuple[dict[str, Any], Any]:
+    """A view's spec and delimiter as a recipe would hold them.
+
+    Whatever a recipe cannot carry is added to *unsupported*, in words.
+    Call on the UI thread with the buffer's lock held.
+    """
+    if kind != SOURCE_INPUT or inputs != 1:
+        unsupported.append(
+            "its rows do not come straight from one input (merged files, "
+            "an excluded-lines tab, or a tab built from another tab's rows)"
+        )
+    if buf.loading_state.reason is not None:
+        unsupported.append("it is still being built")
+    if buf.time_window:
+        unsupported.append("a time window is set")
+
+    value = buf.delim.value
+    if buf.raw_mode:
+        delimiter = "raw"
+    elif isinstance(value, re.Pattern):
+        delimiter = value.pattern
+        if not _default_flags(value):
+            unsupported.append("its input is parsed by a regex with flags")
+    else:
+        delimiter = value
+    if delimiter is None:
+        unsupported.append("its input has no delimiter yet")
+
+    spec = _spec_from_buffer(buf, unsupported)
+    try:
+        parse_view_spec(spec)
+    except ControlError as e:
+        unsupported.append(str(e))
+    return spec, delimiter
+
+
 def capture(buf: NlessBuffer, view: str = "") -> Capture:
     """Copy a view's definition, input and output.  Call on the UI thread."""
     unsupported: list[str] = []
@@ -221,33 +259,9 @@ def capture(buf: NlessBuffer, view: str = "") -> Capture:
     try:
         kind, segments = _source_segments(buf)
         stream = buf.line_stream
-        if kind != SOURCE_INPUT or len(segments) != 1:
-            unsupported.append(
-                "its rows do not come straight from one input (merged files, "
-                "an excluded-lines tab, or a tab built from another tab's rows)"
-            )
-        if buf.loading_state.reason is not None or not locked:
+        spec, delimiter = definition(buf, kind, len(segments), unsupported)
+        if not locked and "it is still being built" not in unsupported:
             unsupported.append("it is still being built")
-        if buf.time_window:
-            unsupported.append("a time window is set")
-
-        value = buf.delim.value
-        if buf.raw_mode:
-            delimiter = "raw"
-        elif isinstance(value, re.Pattern):
-            delimiter = value.pattern
-            if not _default_flags(value):
-                unsupported.append("its input is parsed by a regex with flags")
-        else:
-            delimiter = value
-        if delimiter is None:
-            unsupported.append("its input has no delimiter yet")
-
-        spec = _spec_from_buffer(buf, unsupported)
-        try:
-            parse_view_spec(spec)
-        except ControlError as e:
-            unsupported.append(str(e))
 
         opened = getattr(stream, "_opened_file", None)
         columns, rows = _visible_table(buf)

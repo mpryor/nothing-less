@@ -105,6 +105,22 @@ def _source_segments(buf: NlessBuffer) -> tuple[str, list[list[str]]]:
     return SOURCE_VIEW, [list(buf.raw_rows)]
 
 
+def source_shape(buf: NlessBuffer) -> tuple[str, int, int]:
+    """Where a view's rows come from: (kind, inputs, lines), copying nothing.
+
+    Must agree with :func:`_source_segments`.
+    """
+    stream = buf.line_stream
+    if stream is not None and buf._source_parse_filter is None:
+        children = getattr(stream, "_children", None)
+        if children:
+            return SOURCE_INPUT, len(children), sum(len(c.lines) for c in children)
+        return SOURCE_INPUT, 1, len(stream.lines)
+    if buf._all_source_lines is not None and buf._source_parse_filter is None:
+        return SOURCE_PARENT, 1, len(buf._all_source_lines)
+    return SOURCE_VIEW, 1, len(buf.raw_rows)
+
+
 def _shown_counts(buf: NlessBuffer, rows: list) -> int | None:
     """Sum the count cells as displayed, or None if the column is not on screen."""
     visible = [
