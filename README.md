@@ -116,6 +116,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - **Sorting** — toggle ascending/descending sort on any column with `s`.
 - **Searching** — search (`/`), search by cell value (`*`), navigate matches (`n`/`p`).
 - **Pivoting** — group records by composite key with `U`, focused summary view, dive into grouped data with `enter`. Add a sum, average, minimum, maximum or distinct count per group with `:agg sum(amount)`.
+- **Time buckets** — count rows per minute, hour or day by a column of timestamps with `:bucket time 5m`, in time order, with the same buckets on every machine.
 - **Column management** — show/hide columns (`C`), reorder columns (`<`/`>`).
 - **JSON extraction** — promote nested JSON fields to columns with `J`.
 - **Shell commands** — run a shell command and pipe its output into a new buffer with `!`.

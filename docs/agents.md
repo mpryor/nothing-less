@@ -54,6 +54,8 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
   `{"extract": [{"column": "email", "pattern": ".*@(?P<domain>.+)"}], "unique": ["domain"]}`
 - **`compute`** adds columns calculated from the row's other columns, and **`where`** keeps rows that meet a condition. Both use the same [expressions](keybindings.md#expressions) as the `:let` and `:where` commands. Computed columns exist before `filters` and `where` run. For example, to list slow requests that didn't succeed, with latency in seconds:
   `{"compute": [{"name": "seconds", "expr": "latency / 1000"}], "where": ["latency > 500 && status != 200"]}`
+  To count rows per stretch of time, compute a [time bucket](keybindings.md#time-buckets) and group by it. For example, errors per minute with their average latency, in time order:
+  `{"compute": [{"name": "minute", "expr": "bucket(time, '1m')"}], "where": ["status >= 500"], "unique": ["minute"], "aggregates": ["avg(latency)"], "sort": "minute"}`
   An expression that names a missing column, or has a mistake in it, fails the whole call and no tab opens. Rows that can't be evaluated (text where a number is needed, say) are left out by `where` and get an empty value from `compute`; the [row accounting](#row-accounting) counts them as `not_evaluated` on the filter step, or in `notes` for a computed column.
 - **`unique`** groups rows by a composite key and adds a `count` column. Without a `sort`, the view is sorted by count, highest first, the same as the `U` keybinding.
 - **`aggregates`** adds a column per group besides the count: `sum`, `avg`, `min`, `max` or `distinct` of a column, the same as the [`:agg` command](keybindings.md#aggregates-per-group). It needs `unique`. For example, revenue by region, largest first:

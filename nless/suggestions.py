@@ -546,6 +546,7 @@ class ExModeSuggestionProvider(SuggestionProvider):
         "where",
         "let",
         "agg",
+        "bucket",
         "s/",
         "type",
         "clear",
@@ -577,6 +578,7 @@ class ExModeSuggestionProvider(SuggestionProvider):
         "where": "filter by condition (e.g. :where latency > 500 && status != 200)",
         "let": "add a computed column (e.g. :let secs = latency / 1000)",
         "agg": "add per-group aggregates (e.g. :agg sum(amount), avg(amount))",
+        "bucket": "group into time buckets (e.g. :bucket time 5m)",
         "recipe": "export this view as a recipe for nless --replay",
         "s/": "substitute in column(s)",
         "type": "set column type (numeric/date/string/auto)",
@@ -708,6 +710,26 @@ class ExModeSuggestionProvider(SuggestionProvider):
             lower = args.lower()
             return [
                 f"sort {self._quote_col(c)}"
+                for c in cols
+                if c.lower().startswith(lower)
+            ][: self.MAX_RESULTS]
+
+        if cmd == "bucket":
+            # The column of timestamps first, then the size of the window
+            arg_parts = args.split(None, 1)
+            col_part = arg_parts[0] if arg_parts else ""
+            cols = [c for c in self._column_names() if "(" not in c and c != "count"]
+            col_matched = col_part and any(c.lower() == col_part.lower() for c in cols)
+            if col_matched and (len(arg_parts) > 1 or args.endswith(" ")):
+                size_part = arg_parts[1].lower() if len(arg_parts) > 1 else ""
+                return [
+                    f"bucket {self._quote_col(col_part)} {size}"
+                    for size in ("1s", "10s", "1m", "5m", "15m", "1h", "1d")
+                    if size.startswith(size_part)
+                ]
+            lower = args.lower()
+            return [
+                f"bucket {self._quote_col(c)}"
                 for c in cols
                 if c.lower().startswith(lower)
             ][: self.MAX_RESULTS]

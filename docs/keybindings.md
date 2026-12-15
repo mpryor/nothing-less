@@ -70,6 +70,7 @@ nless uses vi-like keybindings. Press `?` inside the app to view this reference.
 | `U` | Mark the selected column as part of a composite key to group records by, adding a `count` column pinned to the left |
 | `enter` | While over a composite key column, dive into the data behind the pivot: exactly the rows that group counted (the whole key, case and all) |
 
+| `:bucket time 5m` | Group rows into five-minute stretches by a column of timestamps, in time order (see [Time buckets](#time-buckets)) |
 | `:agg sum(col), avg(col)` | In a pivot, add a column per group: `sum`, `avg`, `min`, `max` or `distinct` of a column (see [Aggregates per group](#aggregates-per-group)) |
 
 When a pivot is active, the view focuses on just the key columns and `count`. If new data streams in, all columns are automatically revealed so you can see the full row detail alongside the updated counts.
@@ -91,6 +92,38 @@ It opens a new buffer, like a filter does. The columns sort like any other (`s`,
 - `distinct` counts the different values in the group. An empty cell is one of them.
 - A filter can't be applied to `count` or an aggregate column, because they're worked out after the rows have been filtered. Filter the rows first, or sort by the column.
 - Removing the last key column (`U` on it) removes the aggregates with the grouping.
+
+### Time buckets
+
+`:bucket <column> <size>` counts rows per stretch of time, using a column of timestamps:
+
+```
+:bucket time 5m
+```
+
+```
+ count │ time_5m
+ ──────┼─────────────────────
+    41 │ 2026-03-09 13:55:00
+   112 │ 2026-03-09 14:00:00
+    97 │ 2026-03-09 14:05:00
+```
+
+It adds a column named after the column and the size (`time_5m`) that holds the start of the bucket each row falls in, groups by it and sorts in time order. The result is an ordinary pivot: `enter` on a bucket opens the rows it counted, `:agg sum(latency), max(latency)` adds figures per bucket, counts keep up as rows arrive, and [row accounting](#row-accounting) (`=`), the [recipe panel](#how-a-view-was-built) (`V`) and [`:recipe`](#recipes) work as they do for any other pivot. Run it on a view that is already grouped to add the bucket to the key, for example errors per status per hour.
+
+The size is a number and a unit, `s`, `m`, `h` or `d`, and units can be combined (`1h30m`). **It must divide a day evenly**, so that buckets start at midnight: `10s`, `1m`, `5m`, `15m`, `1h`, `6h` and `1d` are fine, `7m` and `2d` are refused.
+
+The same file gives the same buckets on every machine and on every day:
+
+- **The clock time written in the cell is what is rounded down.** nless never converts it to the machine's time zone. A UTC offset written in the cell is kept: `2026-03-09T14:07:31+02:00` is in the bucket `2026-03-09 14:05:00+02:00`, and `Z` or `+00:00` is shown as `Z`. Two rows written with different offsets are therefore in different buckets, even when they are the same moment.
+- **A Unix time is read as UTC**, in seconds (10 digits, with or without a fraction) or milliseconds (13 digits): `1773065251` is in `2026-03-09 14:05:00Z`.
+- **A syslog time has no year, and neither has its bucket**: `Mar  9 14:07:31` is in `Mar 09 14:05:00`. nless does not guess the year. These buckets sort as text, so a log that spans several months is not in time order.
+- The other formats read are `2026-03-09 14:07:31` (with `T`, a fraction or an offset, or the date alone), `2026/03/09 14:07:31` and the web server log form `09/Mar/2026:14:07:31 +0200`.
+- **A cell that is not a timestamp is not dropped.** Its bucket is empty, those rows are a group of their own at the top, and nless warns with the number of rows when the view opens. Row accounting repeats the count.
+
+Buckets follow each other without overlapping, and a stretch of time in which nothing happened has no row. Bucketing is by a column of the data, not by the time a row arrived: arrival times are different each time the same data is read, so a count per arrival bucket could not be recounted.
+
+`:bucket` is short for a computed column and a group key. `bucket(time, '5m')` is a function in [expressions](#expressions), so `:let slot = bucket(time, '5m')` followed by `U` on `slot` builds the same view under a name of your choosing, and `:where bucket(time, '1h') == '2026-03-09 14:00:00'` keeps one hour.
 
 ## Filtering
 
@@ -321,6 +354,7 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `where <condition>` | | Keep rows that meet a condition, e.g. `where latency > 500 && status != 200` (see [Expressions](#expressions)) |
 | `let <name> = <expr>` | `add-column` | Add a column computed from other columns, e.g. `let secs = latency / 1000` |
 | `agg <fn>(<col>), ...` | `aggregate` | In a pivot, add [aggregates per group](#aggregates-per-group), e.g. `agg sum(amount), avg(amount)` |
+| `bucket <col> <size>` | | Group rows into [time buckets](#time-buckets) by a column of timestamps, e.g. `bucket time 5m` |
 | `w [path]` | `write` | Write buffer to file (prompts if no path) |
 | `recipe [path]` | | Export the view as a [recipe](#recipes) that `nless --replay` rebuilds (default path: `<input name>.recipe.json`) |
 | `o <path>` | `open` | Open file in a new group |
@@ -359,6 +393,7 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `contains(a, b)` `startswith(a, b)` `endswith(a, b)` | Text tests, case-sensitive |
 | `len(a)` `upper(a)` `lower(a)` | Text length and case |
 | `abs(x)` `round(x, digits)` | `round` rounds halves away from zero, as a spreadsheet does |
+| `bucket(time, '5m')` | The start of the [time bucket](#time-buckets) a timestamp falls in, as text. Unknown when the cell is not a timestamp. |
 
 How values are compared:
 

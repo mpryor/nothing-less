@@ -25,6 +25,8 @@ from .control import (
     expr_resolver,
 )
 from .expr import ExprError, compile_condition
+from .operations import handle_mark_unique
+from .timebucket import WindowError, format_window, parse_window
 from .types import UpdateReason
 
 logger = logging.getLogger(__name__)
@@ -56,6 +58,7 @@ _COMMAND_ALIASES: dict[str, str] = {
     "let": "let",
     "agg": "agg",
     "aggregate": "agg",
+    "bucket": "bucket",
     "add-column": "let",
     "addcol": "let",
     "w": "write",
@@ -401,6 +404,65 @@ class ExModeMixin:
             after_add_fn=self._warn_left_out,
             reason=UpdateReason.LOADING,
             done_reason="Aggregated",
+        )
+        return None
+
+    def _cmd_bucket(self: NlessApp, args: str) -> bool | None:
+        """Group the rows into time windows by a column of timestamps.
+
+        ``bucket time 5m`` adds the column ``time_5m``, the start of the
+        five-minute window each row's time falls in, and groups by it in
+        time order.  It is ``let`` and a group key in one step, so counts,
+        aggregates, opening a group, row accounting and recipes all work as
+        they do for any other grouped view.
+        """
+        stripped = args.strip()
+        if stripped.startswith('"'):
+            col_name, size = self._split_col_args(stripped)
+        else:
+            col_name, _, size = stripped.rpartition(" ")
+        col_name = col_name.strip()
+        if not col_name or not size:
+            self.notify(
+                "Usage: bucket <column> <size>, e.g. bucket time 5m",
+                severity="error",
+            )
+            return False
+        col = self._find_column(col_name)
+        if col is None:
+            self._notify_column_not_found(col_name)
+            return False
+        try:
+            window = format_window(parse_window(size))
+            if col.aggregate is not None:
+                raise ExprError(f"'{col.name}' is worked out per group")
+            name = f"{col.name}_{window}"
+            ref = col.name
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", ref):
+                ref = f"`{ref}`"
+            source = f"bucket({ref}, '{window}')"
+            check_expr_column(self._get_current_buffer(), name, source)
+        except (WindowError, ExprError) as e:
+            self.notify(f"bucket: {e}", severity="error")
+            return False
+
+        def setup(new_buffer) -> None:
+            add_expr_column(new_buffer, name, source)
+            handle_mark_unique(new_buffer, name)
+            new_buffer.query.sort_column = name
+            new_buffer.query.sort_reverse = False
+            for column in new_buffer.current_columns:
+                column.labels.discard("▲")
+                column.labels.discard("▼")
+                if column.name == name:
+                    column.labels.add("▲")
+
+        self._copy_buffer_async(
+            setup,
+            f"+b:{name}",
+            after_add_fn=self._warn_not_evaluated,
+            reason=UpdateReason.LOADING,
+            done_reason="Grouped into time buckets",
         )
         return None
 
@@ -784,6 +846,7 @@ _COMMAND_HANDLERS: dict[str, callable] = {
     "where": ExModeMixin._cmd_where,
     "let": ExModeMixin._cmd_let,
     "agg": ExModeMixin._cmd_agg,
+    "bucket": ExModeMixin._cmd_bucket,
     "write": ExModeMixin._cmd_write,
     "recipe": ExModeMixin._cmd_recipe,
     "open": ExModeMixin._cmd_open,

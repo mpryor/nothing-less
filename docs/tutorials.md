@@ -785,6 +785,27 @@ nless server.log
 
 The autocomplete suggests column-prefixed durations (e.g. `timestamp 5m`, `timestamp 15m+`) for any detected DATETIME column.
 
+### Counting rows per stretch of time
+
+A time window narrows the view to recent rows. To see how activity is spread over time, group the rows into time buckets instead.
+
+Using the same `server.log`:
+
+1. Type `:bucket timestamp 5m` and press ++enter++ — each row is counted in the five-minute stretch its timestamp falls in, in time order:
+
+    ```
+     count │ timestamp_5m
+     ──────┼─────────────────────
+         1 │ 2024-01-15 09:50:00
+         2 │ 2024-01-15 09:55:00
+         3 │ 2024-01-15 10:00:00
+    ```
+
+2. Move to the `09:55:00` row and press ++enter++ on the `timestamp_5m` cell to see the two rows it counted
+3. Press `q` to go back, then `=` to check that every row of the file is in a bucket
+
+The bucket comes from the clock time written in the cell, never from your machine's time zone, so the counts are the same wherever the file is read. A row whose timestamp can't be read is kept in a group of its own and nless tells you how many there are. See [Time buckets](keybindings.md#time-buckets) for the sizes and timestamp formats.
+
 ### Timestamp format conversion
 
 You can convert a timestamp column to a different display format. This creates a new buffer with the converted values — sort, filter, and search all work on the converted output.

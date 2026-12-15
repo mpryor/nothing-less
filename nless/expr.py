@@ -5,6 +5,7 @@ A small language over the cells of one row::
     latency > 500 && status != 200
     contains(lower(msg), "timeout") or code =~ "^5"
     bytes / 1024
+    bucket(time, "5m")
 
 It is strict on purpose.  A cell that cannot take part in an expression (text
 where a number is needed, an empty cell, division by zero) makes the result
@@ -27,6 +28,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Context, Decimal
+
+from .timebucket import WindowError, bucket_start, parse_window
 
 Value = Decimal | str | bool | None
 Getter = Callable[[str], "str | None"]
@@ -343,6 +346,28 @@ def _num_fn(impl: Callable[[Decimal], Value]):
     return build
 
 
+def _bucket(name: str, args: list[_Node]) -> _Node:
+    """The start of the time window a timestamp falls in, as text."""
+    cell, size = args
+    if cell.kind not in (CELL, STR):
+        raise ExprError(f"{name}() needs a column of timestamps, got a {cell.kind}")
+    if size.literal is None:
+        raise ExprError(
+            f"{name}() needs its bucket size in quotes, like {name}(time, '5m')"
+        )
+    try:
+        window = parse_window(size.literal)
+    except WindowError as e:
+        raise ExprError(f"{name}(): {e}") from e
+    f = cell.fn
+
+    def fn(get: Getter) -> Value:
+        text = f(get)
+        return None if text is None else bucket_start(text, window)
+
+    return _Node(STR, fn)
+
+
 # name -> (argument count, builder).  round() is handled by the parser
 # because its second argument must be a literal.
 _FUNCTIONS: dict[str, tuple[int, Callable[[str, list[_Node]], _Node]]] = {
@@ -353,6 +378,7 @@ _FUNCTIONS: dict[str, tuple[int, Callable[[str, list[_Node]], _Node]]] = {
     "upper": (1, _text_fn(STR, lambda a: a.upper())),
     "lower": (1, _text_fn(STR, lambda a: a.lower())),
     "abs": (1, _num_fn(abs)),
+    "bucket": (2, _bucket),
 }
 FUNCTION_NAMES = (*_FUNCTIONS, "round")
 

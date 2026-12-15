@@ -378,11 +378,18 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
     # (text where a number was needed, an empty cell), per filter.
     not_evaluated = [0] * len(countable)
     not_evaluated_examples: list[list[str]] = [[] for _ in countable]
-    # Computed columns whose empty cells mean "could not be evaluated"
+    # Computed columns.  An empty cell in a number or a condition means
+    # "could not be evaluated"; text may be empty in its own right, so there
+    # the expression is asked again.
     expr_columns = [
-        {"name": c.name, "expr": c.expr, "idx": c.data_position - shift}
+        {
+            "name": c.name,
+            "expr": c.expr,
+            "idx": c.data_position - shift,
+            "ask": c.expr.kind not in (NUM, BOOL),
+        }
         for c in columns
-        if c.expr is not None and c.expr.kind in (NUM, BOOL)
+        if c.expr is not None
     ]
     expr_empty = [0] * len(expr_columns)
     kept = 0
@@ -421,7 +428,10 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
                 continue
         kept += 1
         for n, entry in enumerate(expr_columns):
-            if cells[entry["idx"]] == "":
+            if cells[entry["idx"]] == "" and (
+                not entry["ask"]
+                or entry["expr"].evaluate(cell_getter(cells, lookup, shift)) is None
+            ):
                 expr_empty[n] += 1
         for entry in extracts.values():
             if entry["pattern"].match(cells[entry["idx"]]) is None:

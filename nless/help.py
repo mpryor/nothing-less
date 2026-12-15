@@ -337,6 +337,16 @@ class HelpScreen(ModalScreen):
                 "add-column",
                 "Add a computed column: secs = ms / 1000",
             ),
+            (
+                "agg <fn>(<col>), ...",
+                "aggregate",
+                "Per-group sum, avg, min, max, distinct",
+            ),
+            (
+                "bucket <col> <size>",
+                "",
+                "Group into time buckets: bucket time 5m",
+            ),
             ("clear", "reset", "Reset sort, search, and columns"),
             ("", "", ""),
             ("Columns", "", ""),
