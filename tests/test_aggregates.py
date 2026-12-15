@@ -921,6 +921,47 @@ class TestRules:
                     f"Cannot filter on '{column}'" in m for m in _messages(app)
                 ), column
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "where `sum(quantity)` > 1",
+            "where `SUM(Quantity)` > 1",
+            "where price > 0 && `sum(quantity)` > 1",
+            "let double = `sum(quantity)` * 2",
+        ],
+    )
+    async def test_no_expression_over_an_aggregate(self, workdir, command):
+        app, stream = _file_app(_write(workdir, ORDERS))
+        async with app.run_test(size=SIZE) as pilot:
+            threading.Thread(target=stream.run, daemon=True).start()
+            await _settle(pilot, app)
+            await _view(
+                pilot, app, {"unique": ["status"], "aggregates": ["sum(quantity)"]}
+            )
+            before = len(app.buffers)
+            await _ex(pilot, app, command)
+            assert len(app.buffers) == before
+            assert any(
+                "'sum(quantity)' is worked out per group" in m for m in _messages(app)
+            )
+
+    async def test_no_agent_condition_on_an_aggregate(self, workdir):
+        app, stream = _file_app(_write(workdir, ORDERS))
+        async with app.run_test(size=SIZE) as pilot:
+            threading.Thread(target=stream.run, daemon=True).start()
+            await _settle(pilot, app)
+            grouped = await _view(
+                pilot, app, {"unique": ["status"], "aggregates": ["sum(quantity)"]}
+            )
+            before = len(app.buffers)
+            done: Future = Future()
+            spec = parse_view_spec({"where": ["`sum(quantity)` > 1"]})
+            app._create_view_from_spec(grouped, spec, "t", done)
+            await _settle(pilot, app)
+            with pytest.raises(ControlError, match="is worked out per group"):
+                done.result(timeout=10)
+            assert len(app.buffers) == before
+
     async def test_no_grouping_by_an_aggregate(self, workdir):
         app, stream = _file_app(_write(workdir, ORDERS))
         async with app.run_test(size=SIZE) as pilot:

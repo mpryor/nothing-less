@@ -413,7 +413,7 @@ Expressions are strict, so a wrong number is never produced quietly:
 - Mistakes are rejected when you press Enter. For example `status > "500"` is refused, because quoted text would be compared alphabetically (where `1000` sorts before `500`).
 - When a row can't be evaluated (text or an empty cell where a number is needed, or division by zero), the result is unknown. `:where` leaves that row out and `:let` leaves the cell empty. nless warns you when this happens, and [row accounting](#row-accounting) (`=`) reports how many rows it affected, with examples.
 - A cell that isn't a number is never equal to a number, so `status != 200` keeps a row whose status is `n/a`. Whether it is greater or less is unknown, so `status > 200` leaves that row out and reports it.
-- Of the columns nless adds itself, `_arrival` (when the row was read, in UTC) can be used in expressions, e.g. `bucket(_arrival, '1m')`. `count` and `_source` can't.
+- Of the columns nless adds itself, `_arrival` (when the row was read, in UTC) can be used in expressions, e.g. `bucket(_arrival, '1m')`. `count`, `_source` and [aggregate](#aggregates-per-group) columns can't.
 
 ---
 
