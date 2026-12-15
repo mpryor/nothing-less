@@ -11,29 +11,11 @@ from nless.dataprocessing import (
     highlight_regex_patterns,
     highlight_search_matches,
     matches_all_filters,
-    strip_markup,
     update_dedup_indices_after_insertion,
     update_dedup_indices_after_removal,
     update_sort_keys_for_line,
 )
 from nless.types import Filter
-
-
-class TestStripMarkup:
-    def test_plain_text(self):
-        assert strip_markup("hello") == "hello"
-
-    def test_bold_markup(self):
-        assert strip_markup("[bold]hello[/bold]") == "hello"
-
-    def test_nested_markup(self):
-        assert strip_markup("[bold][red]hello[/red][/bold]") == "hello"
-
-    def test_color_markup(self):
-        assert strip_markup("[#00ff00]value[/#00ff00]") == "value"
-
-    def test_reverse_markup(self):
-        assert strip_markup("[reverse]match[/reverse]") == "match"
 
 
 class TestCoerceToNumeric:
@@ -83,55 +65,47 @@ class TestCoerceSortKey:
 
 
 class TestBuildCompositeKey:
-    def _identity(self, text):
-        return text
-
     def _lookup(self, col_name, render_position):
         return {"name": 0, "city": 1}.get(col_name)
 
     def test_single_column(self):
-        key = build_composite_key(
-            ["Alice", "NYC"], {"name"}, self._lookup, self._identity
-        )
-        assert key == "Alice"
+        key = build_composite_key(["Alice", "NYC"], {"name"}, self._lookup)
+        assert key == ("Alice",)
 
     def test_multiple_columns(self):
-        key = build_composite_key(
-            ["Alice", "NYC"], {"name", "city"}, self._lookup, self._identity
-        )
+        key = build_composite_key(["Alice", "NYC"], {"name", "city"}, self._lookup)
         # Order depends on set iteration, but both values present
-        parts = key.split(",")
-        assert set(parts) == {"Alice", "NYC"}
+        assert set(key) == {"Alice", "NYC"}
+        assert len(key) == 2
 
     def test_missing_column(self):
-        key = build_composite_key(
-            ["Alice", "NYC"], {"missing"}, self._lookup, self._identity
-        )
-        assert key == ""
+        key = build_composite_key(["Alice", "NYC"], {"missing"}, self._lookup)
+        assert key == ()
+
+    def test_a_delimiter_inside_a_cell_does_not_merge_groups(self):
+        names = {"name", "city"}
+        one = build_composite_key(["a,b", "c"], names, self._lookup)
+        other = build_composite_key(["a", "b,c"], names, self._lookup)
+        assert one != other
 
 
 class TestFindSortedInsertIndex:
     def _lookup(self, col_name, render_position):
         return 0
 
-    def _identity(self, text):
-        return text
-
     def test_no_sort_column(self):
-        idx = find_sorted_insert_index(
-            ["x"], [], None, False, self._lookup, self._identity, 5
-        )
+        idx = find_sorted_insert_index(["x"], [], None, False, self._lookup, 5)
         assert idx == 5
 
     def test_ascending_insert(self):
         idx = find_sorted_insert_index(
-            ["3"], [1, 2, 4, 5], "col", False, self._lookup, self._identity, 4
+            ["3"], [1, 2, 4, 5], "col", False, self._lookup, 4
         )
         assert idx == 2
 
     def test_reverse_insert(self):
         idx = find_sorted_insert_index(
-            ["3"], [1, 2, 4, 5], "col", True, self._lookup, self._identity, 4
+            ["3"], [1, 2, 4, 5], "col", True, self._lookup, 4
         )
         assert idx == 2  # len(sort_keys) - bisect_left = 4 - 2 = 2
 
@@ -139,32 +113,31 @@ class TestFindSortedInsertIndex:
         # A full (stable) sort leaves equal rows in arrival order, so a row
         # inserted later must land after its ties, not before them.
         idx = find_sorted_insert_index(
-            ["2"], [1, 2, 2, 5], "col", False, self._lookup, self._identity, 4
+            ["2"], [1, 2, 2, 5], "col", False, self._lookup, 4
         )
         assert idx == 3
 
     def test_descending_tie_goes_after_the_rows_it_ties_with(self):
         # Displayed 5, 2, 2, 1: the new 2 goes below the two already shown.
         idx = find_sorted_insert_index(
-            ["2"], [1, 2, 2, 5], "col", True, self._lookup, self._identity, 4
+            ["2"], [1, 2, 2, 5], "col", True, self._lookup, 4
         )
         assert idx == 3
 
     def test_tie_range(self):
         args = (["2"], [1, 2, 2, 5], "col")
-        assert sorted_tie_range(*args, False, self._lookup, self._identity, 4) == (1, 3)
-        assert sorted_tie_range(*args, True, self._lookup, self._identity, 4) == (1, 3)
-        assert sorted_tie_range(
-            ["3"], [1, 2, 2, 5], "col", True, self._lookup, self._identity, 4
-        ) == (1, 1)
+        assert sorted_tie_range(*args, False, self._lookup, 4) == (1, 3)
+        assert sorted_tie_range(*args, True, self._lookup, 4) == (1, 3)
+        assert sorted_tie_range(["3"], [1, 2, 2, 5], "col", True, self._lookup, 4) == (
+            1,
+            1,
+        )
         # With no sort every row ties.
-        assert sorted_tie_range(
-            ["x"], [], None, False, self._lookup, self._identity, 7
-        ) == (0, 7)
+        assert sorted_tie_range(["x"], [], None, False, self._lookup, 7) == (0, 7)
 
     def test_numeric_coercion(self):
         idx = find_sorted_insert_index(
-            ["10"], [2, 5, 20], "col", False, self._lookup, self._identity, 3
+            ["10"], [2, 5, 20], "col", False, self._lookup, 3
         )
         assert idx == 2
 
@@ -193,26 +166,19 @@ class TestUpdateSortKeysForLine:
     def _lookup(self, col_name, render_position):
         return 0
 
-    def _identity(self, text):
-        return text
-
     def test_no_sort_column_is_noop(self):
         keys = [1, 2, 3]
-        update_sort_keys_for_line(["x"], None, None, keys, self._lookup, self._identity)
+        update_sort_keys_for_line(["x"], None, None, keys, self._lookup)
         assert keys == [1, 2, 3]
 
     def test_insert_new_key(self):
         keys = [1, 3, 5]
-        update_sort_keys_for_line(
-            ["4"], None, "col", keys, self._lookup, self._identity
-        )
+        update_sort_keys_for_line(["4"], None, "col", keys, self._lookup)
         assert keys == [1, 3, 4, 5]
 
     def test_replace_old_key(self):
         keys = [1, 3, 5]
-        update_sort_keys_for_line(
-            ["4"], ["3"], "col", keys, self._lookup, self._identity
-        )
+        update_sort_keys_for_line(["4"], ["3"], "col", keys, self._lookup)
         assert keys == [1, 4, 5]
 
 
@@ -227,7 +193,8 @@ class TestHighlightSearchMatches:
         rows = [["hello", "world"]]
         pattern = re.compile("hello", re.IGNORECASE)
         result, matches = highlight_search_matches(rows, pattern, 0)
-        assert "[reverse]hello[/reverse]" in result[0][0]
+        assert result[0][0] == "hello"  # the text itself is untouched
+        assert result[0][0].spans == ((0, 5, "reverse"),)
         assert matches == [(0, 0)]
 
     def test_skips_fixed_columns(self):
@@ -257,7 +224,7 @@ class TestHighlightSearchMatches:
         result, matches = highlight_search_matches(
             rows, pattern, 0, search_match_style="#fff on #ff9e64"
         )
-        assert "[#fff on #ff9e64]hello[/#fff on #ff9e64]" in result[0][0]
+        assert result[0][0].spans == ((0, 5, "#fff on #ff9e64"),)
         assert matches == [(0, 0)]
 
 
@@ -271,8 +238,9 @@ class TestHighlightRegexPatterns:
         rows = [["hello", "world"]]
         pattern = re.compile("hello")
         result = highlight_regex_patterns(rows, [(pattern, "#ff5555")], 0)
-        assert result[0][0] == "[#ff5555]hello[/#ff5555]"
-        assert result[0][1] == "world"
+        assert result[0] == ["hello", "world"]
+        assert result[0][0].spans == ((0, 5, "#ff5555"),)
+        assert type(result[0][1]) is str
 
     def test_multiple_patterns(self):
         rows = [["hello world", "foo"]]
@@ -281,8 +249,8 @@ class TestHighlightRegexPatterns:
             (re.compile("world"), "#ffb86c"),
         ]
         result = highlight_regex_patterns(rows, patterns, 0)
-        assert "[#ff5555]hello[/#ff5555]" in result[0][0]
-        assert "[#ffb86c]world[/#ffb86c]" in result[0][0]
+        assert result[0][0] == "hello world"
+        assert result[0][0].spans == ((0, 5, "#ff5555"), (6, 11, "#ffb86c"))
 
     def test_skips_fixed_columns(self):
         rows = [["hello", "world"]]
@@ -294,8 +262,8 @@ class TestHighlightRegexPatterns:
         rows = [["ERROR foo", "bar"], ["baz", "ERROR qux"]]
         pattern = re.compile("ERROR")
         result = highlight_regex_patterns(rows, [(pattern, "#ff5555")], 0)
-        assert "[#ff5555]ERROR[/#ff5555]" in result[0][0]
-        assert "[#ff5555]ERROR[/#ff5555]" in result[1][1]
+        assert result[0][0].spans == ((0, 5, "#ff5555"),)
+        assert result[1][1].spans == ((0, 5, "#ff5555"),)
 
     def test_no_match_unchanged(self):
         rows = [["abc", "def"]]
@@ -307,7 +275,23 @@ class TestHighlightRegexPatterns:
         rows = [["foobar", "baz"]]
         pattern = re.compile("bar")
         result = highlight_regex_patterns(rows, [(pattern, "#ff5555")], 0)
-        assert result[0][0] == "foo[#ff5555]bar[/#ff5555]"
+        assert result[0][0] == "foobar"
+        assert result[0][0].spans == ((3, 6, "#ff5555"),)
+
+    def test_one_highlight_does_not_change_what_another_matches(self):
+        # "e" must match the cell's own letters, not the name of a style
+        # that an earlier highlight added.
+        rows = [["red"]]
+        patterns = [(re.compile("r"), "reverse"), (re.compile("e"), "#ff5555")]
+        result = highlight_regex_patterns(rows, patterns, 0)
+        assert result[0][0] == "red"
+        assert result[0][0].spans == ((0, 1, "reverse"), (1, 2, "#ff5555"))
+
+    def test_brackets_in_the_data_are_matched_as_text(self):
+        rows = [["[ERROR] arr[0] [/b]"]]
+        result = highlight_regex_patterns(rows, [(re.compile(r"\[\w+\]"), "red")], 0)
+        assert result[0][0] == "[ERROR] arr[0] [/b]"
+        assert result[0][0].spans == ((0, 7, "red"), (11, 14, "red"))
 
 
 class TestMatchesAllFilters:
@@ -343,8 +327,8 @@ class TestMatchesAllFilters:
         f = Filter(column="unknown", pattern=re.compile("x"))
         assert matches_all_filters(["a", "b"], [f], self._lookup) is False
 
-    def test_strips_markup(self):
-        f = Filter(column="name", pattern=re.compile("Alice"))
+    def test_brackets_are_part_of_the_text(self):
+        f = Filter(column="name", pattern=re.compile(r"^\[bold\]"))
         assert (
             matches_all_filters(["[bold]Alice[/bold]", "NYC"], [f], self._lookup)
             is True

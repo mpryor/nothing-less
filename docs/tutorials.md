@@ -890,6 +890,14 @@ nless events.csv --no-tui -F 'timestamp -> epoch' -o json
 cat events.csv | nless --no-tui -F 'timestamp -> %H:%M'
 ```
 
+Batch mode reads a file the way the TUI does. A line is a row when it splits into as many cells as the header; other lines are left out of the output, never padded or cut to fit, and reported on stderr:
+
+```
+nless: 3 lines left out: not 5 columns like the header (first: line 1042)
+```
+
+In the TUI the same lines are in the `~` view, and `=` counts them.
+
 ### Interactive pipe mode
 
 When stdout is a pipe but no CLI transforms are specified, nless opens the TUI normally. When you quit (`q`), the current buffer is automatically written to stdout:

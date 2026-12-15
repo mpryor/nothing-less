@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING
 
 import pyperclip
 
-from .dataprocessing import matches_all_filters, strip_markup
+from .cellstyle import without_base
+from .dataprocessing import matches_all_filters
 from .delimiter import split_line
 from .nlessselect import NlessSelect
 from .types import MetadataColumn, UpdateReason
@@ -33,7 +34,6 @@ class ActionsMixin:
         coordinate = data_table.cursor_coordinate
         try:
             cell_value = data_table.get_cell_at(coordinate)
-            cell_value = strip_markup(cell_value)
         except (IndexError, TypeError):
             self.notify("Cannot get cell value.", severity="error")
             return
@@ -134,7 +134,7 @@ class ActionsMixin:
     def action_jump_columns(self: NlessBuffer) -> None:
         """Show columns by user input."""
         column_options = [
-            (strip_markup(c.name), c.render_position)
+            (c.name, c.render_position)
             for c in sorted(self.current_columns, key=lambda c: c.render_position)
             if not c.hidden
         ]
@@ -301,9 +301,8 @@ class ActionsMixin:
     def action_reset_highlights(self: NlessBuffer) -> None:
         """Remove new-line highlights from all displayed rows."""
         data_table = self.query_one(".nless-view")
-        highlight_re = self._get_theme().highlight_re
         for row_idx, row in enumerate(self.displayed_rows):
-            new_row = [highlight_re.sub(r"\1", cell) for cell in row]
+            new_row = [without_base(cell) for cell in row]
             self.displayed_rows[row_idx] = new_row
             data_table.rows[row_idx] = new_row
         data_table.refresh()
@@ -325,7 +324,7 @@ class ActionsMixin:
                 self.notify("No column selected for sorting", severity="error")
                 return
 
-            new_sort_column_name = strip_markup(selected_column.name)
+            new_sort_column_name = selected_column.name
 
             if (
                 self.query.sort_column == new_sort_column_name
@@ -369,7 +368,7 @@ class ActionsMixin:
             self.notify("No column selected", severity="error")
             return
 
-        col_name = strip_markup(selected_column.name)
+        col_name = selected_column.name
 
         # Infer type if not yet detected so aggregations are type-aware
         from .types import ColumnType
@@ -379,7 +378,7 @@ class ActionsMixin:
 
             render_idx_for_sample = data_table.cursor_column
             sample = [
-                strip_markup(str(row[render_idx_for_sample]))
+                str(row[render_idx_for_sample])
                 for row in self.displayed_rows[:100]
                 if render_idx_for_sample < len(row)
             ]

@@ -11,23 +11,15 @@ import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable
 
+from .cellstyle import Span, with_spans
+
 if TYPE_CHECKING:
     from .types import ColumnType, Filter
 
 # Type aliases for callbacks passed from NlessBuffer
 ColLookupFn = Callable[[str, bool], int | None]
-StripMarkupFn = Callable[[str], str]
-
-_MARKUP_TAG_RE = re.compile(r"\[/?[^\]]*\]")
 _NUMERIC_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 _NATURAL_SORT_RE = re.compile(r"(\d+)")
-
-
-def strip_markup(cell_value: str) -> str:
-    """Extract plain text from a cell value, removing any Rich markup tags."""
-    if "[" not in cell_value:
-        return cell_value
-    return _MARKUP_TAG_RE.sub("", cell_value)
 
 
 def _looks_numeric(value: str) -> bool:
@@ -383,54 +375,103 @@ def coerce_datetime_sort_key(value: str, fmt_hint: str | None = None) -> float |
     return value
 
 
+class _TextKey(str):
+    """Sort key for text in a numeric or date column: after every number."""
+
+    __slots__ = ()
+
+    def __lt__(self, other: object) -> bool:
+        return type(other) is _TextKey and str.__lt__(self, other)
+
+    def __gt__(self, other: object) -> bool:
+        return type(other) is not _TextKey or str.__gt__(self, other)
+
+    __hash__ = str.__hash__
+
+
+class _BlankKey(str):
+    """Sort key for an empty cell: before everything else."""
+
+    __slots__ = ()
+
+    def __lt__(self, other: object) -> bool:
+        return type(other) is not _BlankKey
+
+    def __gt__(self, other: object) -> bool:
+        return False
+
+    __hash__ = str.__hash__
+
+
+_BLANK_KEY = _BlankKey("")
+
+
 def coerce_sort_key(
     value: str,
     column_type: ColumnType | None = None,
     fmt_hint: str | None = None,
 ) -> int | float | str | tuple:
-    """Coerce a string to an appropriate sort key based on column type."""
-    if not value:
-        return value
+    """Coerce a string to a sort key based on column type.
+
+    Keys for one column always compare with each other, whatever the column
+    holds.  A text column sorts naturally (``file2`` before ``file10``,
+    ignoring case).  A numeric or date column sorts empty cells first, then
+    numbers or dates by value, then any other text, which is the order SQLite
+    gives NULL, numbers and text.  Without this a single empty cell made the
+    whole column impossible to compare, and it was sorted as plain text.
+    """
     if column_type is not None:
         from .types import ColumnType as CT
 
+        if column_type == CT.STRING:
+            return natural_sort_key(value)
         if column_type == CT.DATETIME:
+            if not value:
+                return _BLANK_KEY
             result = coerce_datetime_sort_key(value, fmt_hint)
             if isinstance(result, float):
                 return result
-            return value
-        if column_type == CT.STRING:
-            return natural_sort_key(value)
-    # Default/NUMERIC: existing behavior
-    c = value[0]
-    if c not in "0123456789+-.":
-        return value
-    try:
-        return int(value)
-    except (ValueError, TypeError):
-        pass
-    try:
-        return float(value)
-    except (ValueError, TypeError):
-        pass
-    return value
+            return _TextKey(value)
+    # Default/NUMERIC
+    if not value:
+        return _BLANK_KEY
+    if value[0] in "0123456789+-.":
+        try:
+            number = int(value)
+        except ValueError:
+            # float() also reads "-inf", "+nan" and "1_0.5"; a NaN key would
+            # leave the sort order undefined.
+            if _NUMERIC_RE.match(value):
+                try:
+                    return float(value)
+                except ValueError:
+                    pass
+        else:
+            # int() also reads "1_000" and "5 ", which are not numbers to the
+            # rest of nless (see _looks_numeric).
+            if "_" not in value and not value[-1].isspace():
+                return number
+    return _TextKey(value)
 
 
 def build_composite_key(
     cells: list[str],
     unique_column_names: set[str],
     col_lookup_fn: ColLookupFn,
-    strip_markup_fn: StripMarkupFn = strip_markup,
     render_position: bool = False,
-) -> str:
-    """Build a composite key from unique column values in a row."""
+) -> tuple[str, ...]:
+    """The group a row belongs to: its cells in the unique columns.
+
+    A tuple, not the cells joined into one string: joined, the pairs
+    ``("a,b", "c")`` and ``("a", "b,c")`` would be one group.
+    """
     parts = []
     for col_name in unique_column_names:
         col_idx = col_lookup_fn(col_name, render_position)
         if col_idx is None:
             continue
-        parts.append(strip_markup_fn(cells[col_idx]))
-    return ",".join(parts)
+        parts.append(cells[col_idx])
+    return tuple(parts)
 
 
 def sorted_tie_range(
@@ -439,7 +480,6 @@ def sorted_tie_range(
     sort_column: str | None,
     sort_reverse: bool,
     col_lookup_fn: ColLookupFn,
-    strip_markup_fn: StripMarkupFn = strip_markup,
     num_displayed_rows: int = 0,
     column_type: ColumnType | None = None,
     fmt_hint: str | None = None,
@@ -453,7 +493,7 @@ def sorted_tie_range(
 
     data_sort_col_idx = col_lookup_fn(sort_column, False)
 
-    raw_key = strip_markup_fn(str(cells[data_sort_col_idx]))
+    raw_key = str(cells[data_sort_col_idx])
     sort_key = coerce_sort_key(raw_key, column_type, fmt_hint)
 
     lo = bisect.bisect_left(sort_keys, sort_key)
@@ -469,7 +509,6 @@ def find_sorted_insert_index(
     sort_column: str | None,
     sort_reverse: bool,
     col_lookup_fn: ColLookupFn,
-    strip_markup_fn: StripMarkupFn = strip_markup,
     num_displayed_rows: int = 0,
     column_type: ColumnType | None = None,
     fmt_hint: str | None = None,
@@ -487,7 +526,6 @@ def find_sorted_insert_index(
         sort_column,
         sort_reverse,
         col_lookup_fn,
-        strip_markup_fn,
         num_displayed_rows,
         column_type,
         fmt_hint,
@@ -495,7 +533,7 @@ def find_sorted_insert_index(
 
 
 def update_dedup_indices_after_removal(
-    dedup_key_to_row_idx: dict[str, int], old_index: int
+    dedup_key_to_row_idx: dict[tuple[str, ...], int], old_index: int
 ) -> None:
     """Shift dedup index entries down after a row removal."""
     for k, idx in dedup_key_to_row_idx.items():
@@ -504,7 +542,9 @@ def update_dedup_indices_after_removal(
 
 
 def update_dedup_indices_after_insertion(
-    dedup_key_to_row_idx: dict[str, int], dedup_key: str, new_index: int
+    dedup_key_to_row_idx: dict[tuple[str, ...], int],
+    dedup_key: tuple[str, ...],
+    new_index: int,
 ) -> None:
     """Shift dedup index entries up after a row insertion, then record the new key."""
     for k, idx in dedup_key_to_row_idx.items():
@@ -519,7 +559,6 @@ def update_sort_keys_for_line(
     sort_column: str | None,
     sort_keys: list,
     col_lookup_fn: ColLookupFn,
-    strip_markup_fn: StripMarkupFn = strip_markup,
     column_type: ColumnType | None = None,
     fmt_hint: str | None = None,
 ) -> None:
@@ -531,7 +570,6 @@ def update_sort_keys_for_line(
         sort_column: Current sort column name, or None.
         sort_keys: The maintained list of sort keys (ascending).
         col_lookup_fn: Function(col_name, render_position) → index.
-        strip_markup_fn: Function(text) → plain text.
         column_type: The detected type of the sort column, if known.
         fmt_hint: Cached datetime format hint for the sort column.
     """
@@ -545,14 +583,14 @@ def update_sort_keys_for_line(
     if old_row is not None:
         render_sort_col_idx = col_lookup_fn(sort_column, True)
         if render_sort_col_idx is not None and render_sort_col_idx < len(old_row):
-            old_raw = strip_markup_fn(str(old_row[render_sort_col_idx]))
+            old_raw = str(old_row[render_sort_col_idx])
             old_key = coerce_sort_key(old_raw, column_type, fmt_hint)
             ki = bisect.bisect_left(sort_keys, old_key)
             if ki < len(sort_keys) and sort_keys[ki] == old_key:
                 sort_keys.pop(ki)
 
     # Insert new sort key from data-position cells
-    new_raw = strip_markup_fn(str(data_cells[data_sort_col_idx]))
+    new_raw = str(data_cells[data_sort_col_idx])
     bisect.insort_left(sort_keys, coerce_sort_key(new_raw, column_type, fmt_hint))
 
 
@@ -566,27 +604,22 @@ def highlight_search_matches(
     """Apply search highlighting to rows.
 
     Returns (highlighted_rows, new_matches) where each match is a
-    ``(row, col)`` tuple.
+    ``(row, col)`` tuple.  A highlighted cell keeps its text and carries the
+    matched ranges beside it (see :mod:`nless.cellstyle`).
     """
     if not search_term:
         return rows, []
     result = []
     new_matches: list[tuple[int, int]] = []
-    open_tag = f"[{search_match_style}]"
-    close_tag = f"[/{search_match_style}]"
     for i, cells in enumerate(rows):
         highlighted_cells = []
         for col_idx, cell in enumerate(cells):
-            if search_term.search(str(cell)) and col_idx > fixed_columns - 1:
-                cell = re.sub(
-                    search_term,
-                    lambda m: f"{open_tag}{m.group(0)}{close_tag}",
-                    cell,
+            if col_idx >= fixed_columns and search_term.search(cell):
+                cell = with_spans(
+                    cell, _match_spans(search_term, cell, search_match_style)
                 )
-                highlighted_cells.append(cell)
                 new_matches.append((row_offset + i, col_idx))
-            else:
-                highlighted_cells.append(cell)
+            highlighted_cells.append(cell)
         result.append(highlighted_cells)
     return result, new_matches
 
@@ -598,8 +631,9 @@ def highlight_regex_patterns(
 ) -> list[list[str]]:
     """Apply multiple regex highlights with distinct colors.
 
-    Each entry in *patterns* is a ``(compiled_regex, color)`` pair.
-    Matches are wrapped in Rich markup tags with the corresponding color.
+    Each entry in *patterns* is a ``(compiled_regex, color)`` pair.  Every
+    pattern is matched against the cell's own text, so one highlight never
+    changes what another matches.
     """
     if not patterns:
         return rows
@@ -610,16 +644,22 @@ def highlight_regex_patterns(
             if col_idx < fixed_columns:
                 continue
             for pattern, color in patterns:
-                if pattern.search(str(cell)):
-                    open_tag = f"[{color}]"
-                    close_tag = f"[/{color}]"
-                    highlighted_cells[col_idx] = re.sub(
-                        pattern,
-                        lambda m, ot=open_tag, ct=close_tag: f"{ot}{m.group(0)}{ct}",
+                if pattern.search(cell):
+                    highlighted_cells[col_idx] = with_spans(
                         highlighted_cells[col_idx],
+                        _match_spans(pattern, cell, color),
                     )
         result.append(highlighted_cells)
     return result
+
+
+def _match_spans(pattern: re.Pattern, text: str, style: str) -> list[Span]:
+    """The non-empty matches of *pattern* in *text*, as styled ranges."""
+    return [
+        (m.start(), m.end(), style)
+        for m in pattern.finditer(text)
+        if m.end() > m.start()
+    ]
 
 
 def cell_getter(
@@ -757,11 +797,9 @@ def choose_parse_strategy(delimiter, has_nested, columns, column_positions=None)
         return lambda line: line.split(delimiter), True
 
     if delimiter == "raw":
-        from rich.markup import escape as _rich_escape
 
         def parse_raw(line):
-            s = line.rstrip("\n\r").expandtabs()
-            return [_rich_escape(s) if "[" in s else s]
+            return [line.rstrip("\n\r").expandtabs()]
 
         return parse_raw, False
 

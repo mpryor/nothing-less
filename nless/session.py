@@ -391,11 +391,10 @@ def _apply_session_unique_columns(
             skipped.append(f"unique on '{name}'")
     buf.query.unique_column_names = set(state.unique_column_names)
     if buf.query.unique_column_names:
-        from .dataprocessing import strip_markup
         from .types import Column, MetadataColumn
 
         for col in buf.current_columns:
-            if strip_markup(col.name) in buf.query.unique_column_names:
+            if col.name in buf.query.unique_column_names:
                 col.labels.add("U")
         if MetadataColumn.COUNT.value not in [c.name for c in buf.current_columns]:
             buf.current_columns = [

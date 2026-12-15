@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 import signal
 import sys
 
-from .dataprocessing import coerce_sort_key, matches_all_filters, strip_markup
+from .dataprocessing import (
+    _detect_datetime_format,
+    coerce_sort_key,
+    infer_column_type,
+    matches_all_filters,
+)
 from .operations import write_rows_to_fd
 from .delimiter import (
     detect_space_splitting_strategy,
@@ -19,15 +25,21 @@ from .delimiter import (
     split_line,
 )
 from .buffer_columns import ColumnMixin
-from .types import CliArgs, Column
+from .input import BOM
+from .types import CliArgs, Column, ColumnType
 
 
 def _read_all_lines(cli_args: CliArgs) -> list[str]:
     """Read all input lines from file or stdin."""
     if cli_args.filename:
         with open(cli_args.filename) as f:
-            return f.readlines()
-    return sys.stdin.readlines()
+            lines = f.readlines()
+    else:
+        lines = sys.stdin.readlines()
+    # A byte order mark is not part of the first column's name.
+    if lines and lines[0].startswith(BOM):
+        lines[0] = lines[0][len(BOM) :]
+    return lines
 
 
 def _build_columns(header_cells: list[str]) -> list[Column]:
@@ -38,7 +50,7 @@ def _build_columns(header_cells: list[str]) -> list[Column]:
 def _col_lookup(columns: list[Column], name: str, _render: bool = False) -> int | None:
     """Look up a column index by name."""
     for c in columns:
-        if strip_markup(c.name) == name:
+        if c.name == name:
             return c.data_position
     return None
 
@@ -129,15 +141,45 @@ def _run_batch_inner(cli_args: CliArgs) -> None:
             header_cells = split_line(header_line, delimiter, [])
         columns = _build_columns(header_cells)
 
+        # A line is a row when it splits into as many cells as the header,
+        # the rule the TUI uses.  Other lines are left out and reported, not
+        # padded or cut to fit.
         data_rows = []
-        for line in lines[header_idx + 1 :]:
+        left_out = 0
+        first_left_out = 0
+        for line_no, line in enumerate(lines[header_idx + 1 :], header_idx + 2):
             stripped = line.rstrip("\n\r")
-            if not stripped:
+            if not stripped.strip():
                 continue
-            cells = split_line(
-                stripped, delimiter, columns, column_positions=column_positions
-            )
+            try:
+                cells = split_line(
+                    stripped, delimiter, columns, column_positions=column_positions
+                )
+            except (csv.Error, ValueError):
+                cells = None
+            if cells is None or len(cells) != len(columns):
+                left_out += 1
+                first_left_out = first_left_out or line_no
+                continue
             data_rows.append(cells)
+        if left_out:
+            print(
+                f"nless: {left_out} line{'s' if left_out != 1 else ''} left out: "
+                f"not {len(columns)} column{'s' if len(columns) != 1 else ''} "
+                f"like the header (first: line {first_left_out})",
+                file=sys.stderr,
+            )
+
+    # A column name that does not exist is a mistake to stop on: carrying on
+    # would give output that looks like an answer.
+    asked_for = [f.column for f in cli_args.filters if f.column is not None]
+    asked_for += list(cli_args.unique_keys)
+    if cli_args.sort_by:
+        asked_for.append(cli_args.sort_by.split("=")[0])
+    names = [c.name for c in columns]
+    for name in asked_for:
+        if name not in names:
+            sys.exit(f"nless: no column named {name!r} (columns: {', '.join(names)})")
 
     # Apply filters
     if cli_args.filters:
@@ -160,8 +202,8 @@ def _run_batch_inner(cli_args: CliArgs) -> None:
             for uk in cli_args.unique_keys:
                 idx = _col_lookup(columns, uk)
                 if idx is not None and idx < len(row):
-                    key_parts.append(strip_markup(row[idx]))
-            key = "|".join(key_parts)
+                    key_parts.append(row[idx])
+            key = tuple(key_parts)
             if key not in seen:
                 seen.add(key)
                 deduped.append(row)
@@ -173,9 +215,20 @@ def _run_batch_inner(cli_args: CliArgs) -> None:
         sort_idx = _col_lookup(columns, col_name)
         if sort_idx is not None:
             reverse = direction.lower() == "desc"
+            # Type the column from its first rows, as the TUI does, so both
+            # give the same order.
+            sample = [row[sort_idx] for row in data_rows[:100] if sort_idx < len(row)]
+            col_type = infer_column_type(sample)
+            fmt_hint = (
+                _detect_datetime_format(sample)
+                if col_type == ColumnType.DATETIME
+                else None
+            )
             data_rows.sort(
                 key=lambda row: coerce_sort_key(
-                    strip_markup(row[sort_idx]) if sort_idx < len(row) else ""
+                    row[sort_idx] if sort_idx < len(row) else "",
+                    col_type,
+                    fmt_hint,
                 ),
                 reverse=reverse,
             )
@@ -187,16 +240,9 @@ def _run_batch_inner(cli_args: CliArgs) -> None:
         target_fmt = fmt_part.strip()
         fmt_col_idx = _col_lookup(columns, fmt_col_name)
         if fmt_col_idx is not None and target_fmt and data_rows:
-            from .dataprocessing import (
-                _detect_datetime_format,
-                format_datetime_value,
-            )
+            from .dataprocessing import format_datetime_value
 
-            sample = [
-                strip_markup(r[fmt_col_idx])
-                for r in data_rows[:100]
-                if fmt_col_idx < len(r)
-            ]
+            sample = [r[fmt_col_idx] for r in data_rows[:100] if fmt_col_idx < len(r)]
             fmt_hint = _detect_datetime_format(sample)
             for row in data_rows:
                 if fmt_col_idx < len(row):
@@ -206,17 +252,14 @@ def _run_batch_inner(cli_args: CliArgs) -> None:
 
     # Apply column filter
     visible_indices = list(range(len(columns)))
-    visible_headers = [strip_markup(c.name) for c in columns]
+    visible_headers = [c.name for c in columns]
     if cli_args.columns:
         col_re = re.compile(cli_args.columns, re.IGNORECASE)
-        visible_indices = [
-            i for i, c in enumerate(columns) if col_re.search(strip_markup(c.name))
-        ]
-        visible_headers = [strip_markup(columns[i].name) for i in visible_indices]
+        visible_indices = [i for i, c in enumerate(columns) if col_re.search(c.name)]
+        visible_headers = [columns[i].name for i in visible_indices]
 
     # Write output
     cleaned_rows = [
-        [strip_markup(row[i]) if i < len(row) else "" for i in visible_indices]
-        for row in data_rows
+        [row[i] if i < len(row) else "" for i in visible_indices] for row in data_rows
     ]
     write_rows_to_fd(visible_headers, cleaned_rows, sys.stdout, cli_args.output_format)

@@ -109,9 +109,8 @@ class ColumnDelimiterSuggestionProvider(SuggestionProvider):
         results: list[tuple[str, list[str]]] = []
 
         # Check for JSON
-        stripped = cell.replace("\\[", "[")
         try:
-            parsed = json.loads(stripped)
+            parsed = json.loads(cell)
             if isinstance(parsed, dict):
                 keys = list(parsed.keys())
                 if keys:
@@ -612,23 +611,20 @@ class ExModeSuggestionProvider(SuggestionProvider):
         return f'"{name}"' if " " in name else name
 
     def _column_names(self) -> list[str]:
-        from .dataprocessing import strip_markup
-
         try:
             buf = self._app._get_current_buffer()
-            return [strip_markup(c.name) for c in buf.current_columns if not c.hidden]
+            return [c.name for c in buf.current_columns if not c.hidden]
         except Exception:
             return []
 
     def _column_values(self, col_name: str) -> list[str]:
         """Return sorted distinct values for a column from the current buffer."""
-        from .dataprocessing import strip_markup
 
         try:
             buf = self._app._get_current_buffer()
             col_idx = None
             for i, c in enumerate(buf.current_columns):
-                if strip_markup(c.name).lower() == col_name.lower():
+                if c.name.lower() == col_name.lower():
                     col_idx = i
                     break
             if col_idx is None:
@@ -636,7 +632,7 @@ class ExModeSuggestionProvider(SuggestionProvider):
             seen: set[str] = set()
             for row in buf.displayed_rows:
                 if col_idx < len(row):
-                    val = strip_markup(str(row[col_idx])).strip()
+                    val = str(row[col_idx]).strip()
                     if val:
                         seen.add(val)
             return sorted(seen)

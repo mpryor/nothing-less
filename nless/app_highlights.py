@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from .dataprocessing import strip_markup
 from .nlessselect import NlessSelect
 from .types import UpdateReason
 
@@ -86,7 +85,7 @@ class HighlightMixin:
         count = 0
         for row in buf.displayed_rows:
             for cell in row:
-                if pattern.search(strip_markup(cell)):
+                if pattern.search(cell):
                     count += 1
                     break  # count rows, not individual cell matches
         return count

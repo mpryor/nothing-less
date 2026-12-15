@@ -68,7 +68,7 @@ nless uses vi-like keybindings. Press `?` inside the app to view this reference.
 | Key | Action |
 |-----|--------|
 | `U` | Mark the selected column as part of a composite key to group records by, adding a `count` column pinned to the left |
-| `enter` | While over a composite key column, dive into the data behind the pivot |
+| `enter` | While over a composite key column, dive into the data behind the pivot: exactly the rows that group counted (the whole key, case and all) |
 
 When a pivot is active, the view focuses on just the key columns and `count`. If new data streams in, all columns are automatically revealed so you can see the full row detail alongside the updated counts.
 
@@ -103,6 +103,20 @@ When a pivot is active, the view focuses on just the key columns and `count`. If
 | `s` | Toggle ascending/descending sort on the current column |
 | `a` | Show aggregations for the current column (count, distinct, sum, avg, min, max) |
 | `=` | Row accounting: recount the view from its source lines and show where every line went |
+
+### How a column is ordered
+
+A column is read as numbers, dates or text from its first 100 rows.
+
+- **Numbers and dates**: empty cells first, then the values in order, then any cells that are not a number (or a date) in text order. A cell counts as a number when it is written as one: `007`, `-3`, `.5`, `5.`, `1e3`. `1,200`, `$5`, `5%`, `0x10`, `NaN` and `inf` are text.
+- **Text**: empty cells first, then natural order without regard to case, so `Ops-2` comes before `Ops-10`.
+- Descending is ascending reversed. Rows that tie stay in the order they arrived.
+
+`--no-tui -s` gives the same order.
+
+### Aggregations are exact
+
+`a` adds up decimal numbers as decimals: `0.1` + `0.2` is `0.3`, and a sum of large integers keeps every digit. A figure that had to be rounded to fit is marked with `≈`. Cells that are not numbers are left out of the sum and counted (`6 non-numeric skipped`).
 
 ### Row accounting
 

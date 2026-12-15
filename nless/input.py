@@ -32,6 +32,9 @@ AddLinesCallback = Callable[[list[str]], None]
 IsReadyCallback = Callable[[], bool]
 
 
+BOM = "\ufeff"
+
+
 class LineStream:
     def __init__(self):
         self.subscribers = []
@@ -288,7 +291,15 @@ class StdinLineStream(LineStream):
         else:
             return lines[:-1], lines[-1]
 
+    # Nothing has been read yet.
+    _at_start = True
+
     def handle_input(self, lines: list[str]) -> None:
+        if lines and self._at_start:
+            self._at_start = False
+            # A byte order mark is not part of the first column's name.
+            if lines[0].startswith(BOM):
+                lines = [lines[0][len(BOM) :], *lines[1:]]
         if lines:
             if self.delimiter == "json" or (
                 not self.delimiter and self._looks_like_json(lines)

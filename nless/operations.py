@@ -6,10 +6,11 @@ import csv
 import json
 import os
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from decimal import Decimal, Inexact, localcontext
 from typing import IO, TYPE_CHECKING
 
-from .dataprocessing import _looks_numeric, strip_markup
+from .dataprocessing import _looks_numeric
 from .types import Column, MetadataColumn
 
 if TYPE_CHECKING:
@@ -82,7 +83,7 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
     if new_unique_column_name in new_buffer.query.unique_column_names:
         old_position = new_unique_column.render_position
         for col in new_buffer.current_columns:
-            col_name = strip_markup(col.name)
+            col_name = col.name
             if col_name == new_unique_column_name:
                 col.render_position = (
                     pinned_columns_visible  # bubble to just after last pinned column
@@ -99,7 +100,7 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
         old_position = new_unique_column.render_position
         pinned_columns_visible -= 1
         for col in new_buffer.current_columns:
-            col_name = strip_markup(col.name)
+            col_name = col.name
             if col_name == new_unique_column_name:
                 col.pinned = False
                 col.render_position = (
@@ -112,7 +113,7 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
     metadata_names = {mc.value for mc in MetadataColumn}
     if new_buffer.query.unique_column_names:
         for col in new_buffer.current_columns:
-            col_name = strip_markup(col.name)
+            col_name = col.name
             if (
                 col_name not in new_buffer.query.unique_column_names
                 and col_name not in metadata_names
@@ -122,7 +123,7 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
                 new_buffer._pivot_hidden_columns.add(col_name)
     else:
         for col in new_buffer.current_columns:
-            col_name = strip_markup(col.name)
+            col_name = col.name
             if col_name in new_buffer._pivot_hidden_columns:
                 col.hidden = False
         new_buffer._pivot_hidden_columns.clear()
@@ -182,10 +183,7 @@ def write_buffer_to_fd(
     immediately, intended for use during app exit (pipe output).
     """
     headers = current_buffer._get_visible_column_labels()
-    rows = [
-        [strip_markup(str(cell)) for cell in row]
-        for row in current_buffer.displayed_rows
-    ]
+    rows = [[str(cell) for cell in row] for row in current_buffer.displayed_rows]
     try:
         write_rows_to_fd(headers, rows, fd, output_format)
     except BrokenPipeError:
@@ -224,6 +222,76 @@ def write_buffer(
         write_buffer_to_fd(current_buffer, f, output_format)
 
 
+@dataclass(frozen=True)
+class NumericStatistics:
+    """Sum, mean and range of the numeric cells in a list of cells."""
+
+    count: int  # numeric cells; the others are left out
+    total: Decimal
+    total_exact: bool  # False only when the sum needed more than 200 digits
+    mean: Decimal  # to 50 significant digits
+    minimum: Decimal
+    maximum: Decimal
+    decimal_places: int  # the most places any cell was written with
+
+
+def numeric_statistics(values: list[str]) -> NumericStatistics | None:
+    """Statistics over the cells of *values* that are numbers, or None.
+
+    Decimal arithmetic, so the sum is the sum of the cells as written: 0.1 +
+    0.2 is 0.3, and a total in the millions keeps its cents.
+    """
+    numbers = [Decimal(v) for v in values if _looks_numeric(v)]
+    if not numbers:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 200
+        ctx.clear_flags()
+        total = sum(numbers, Decimal(0))
+        total_exact = not ctx.flags[Inexact]
+        ctx.prec = 50
+        mean = total / len(numbers)
+    places = max(max(-n.as_tuple().exponent, 0) for n in numbers)
+    return NumericStatistics(
+        count=len(numbers),
+        total=total,
+        total_exact=total_exact,
+        mean=mean,
+        minimum=min(numbers),
+        maximum=max(numbers),
+        decimal_places=places,
+    )
+
+
+def format_statistic(value: Decimal, exact: bool = True) -> str:
+    """Every digit of *value*, with thousands separators; ``≈`` if rounded."""
+    if value and not -30 < value.adjusted() < 30:
+        text = f"{value.normalize():E}"  # 1e300 is not written out in full
+    else:
+        text = f"{value:,f}"
+    return text if exact else f"≈{text}"
+
+
+def format_average(stats: NumericStatistics) -> str:
+    """The mean, to four more decimal places than the cells (at least six).
+
+    Marked ``≈`` when that is not the whole value, as for 1/3.
+    """
+    with localcontext() as ctx:
+        if stats.mean.adjusted() >= 30:
+            ctx.prec = 34
+            rounded = +stats.mean
+        else:
+            ctx.prec = 250
+            places = max(stats.decimal_places + 4, 6)
+            rounded = stats.mean.quantize(Decimal(1).scaleb(-places))
+    exact = stats.total_exact and rounded == stats.mean
+    text = f"{rounded:f}"
+    if "." in text:
+        rounded = Decimal(text.rstrip("0").rstrip("."))
+    return format_statistic(rounded, exact)
+
+
 def compute_column_aggregations(
     current_buffer: NlessBuffer, column_index: int, column: Column | None = None
 ) -> str | None:
@@ -242,7 +310,7 @@ def compute_column_aggregations(
     raw_values = []
     for row in rows:
         if column_index < len(row):
-            raw_values.append(strip_markup(str(row[column_index])))
+            raw_values.append(str(row[column_index]))
 
     if not raw_values:
         return None
@@ -273,32 +341,17 @@ def compute_column_aggregations(
             if len(parsed_dates) < total:
                 parts.append(f"({total - len(parsed_dates):,} non-date skipped)")
     else:
-        numeric_values = []
-        for v in raw_values:
-            if _looks_numeric(v):
-                try:
-                    numeric_values.append(float(v))
-                except (ValueError, TypeError):
-                    pass
-
-        if numeric_values:
-            s = sum(numeric_values)
-            avg = s / len(numeric_values)
-            mn = min(numeric_values)
-            mx = max(numeric_values)
-
-            def _fmt(n: float) -> str:
-                return f"{n:,.0f}" if n == int(n) else f"{n:,.4g}"
-
+        stats = numeric_statistics(raw_values)
+        if stats is not None:
             parts.extend(
                 [
-                    f"Sum: {_fmt(s)}",
-                    f"Avg: {_fmt(avg)}",
-                    f"Min: {_fmt(mn)}",
-                    f"Max: {_fmt(mx)}",
+                    f"Sum: {format_statistic(stats.total, stats.total_exact)}",
+                    f"Avg: {format_average(stats)}",
+                    f"Min: {format_statistic(stats.minimum)}",
+                    f"Max: {format_statistic(stats.maximum)}",
                 ]
             )
-            if len(numeric_values) < total:
-                parts.append(f"({total - len(numeric_values):,} non-numeric skipped)")
+            if stats.count < total:
+                parts.append(f"({total - stats.count:,} non-numeric skipped)")
 
     return " | ".join(parts)

@@ -27,7 +27,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
-from .dataprocessing import cell_getter, first_rejecting_filter, strip_markup
+from .dataprocessing import cell_getter, first_rejecting_filter
 from .delimiter import flatten_json_lines, split_line
 from .expr import BOOL, NUM
 from .types import Column, Filter, MetadataColumn
@@ -67,7 +67,7 @@ class ViewSnapshot:
     time_window: bool
     shown_rows: int
     shown_count_sum: int | None
-    live_group_counts: dict[str, int] | None
+    live_group_counts: dict[tuple[str, ...], int] | None
     metadata_on_screen: list[str]  # visible arrival / source columns
     busy: bool  # a rebuild is in flight, or the buffer lock could not be taken
     streaming: bool  # the input has not reached its end
@@ -98,7 +98,7 @@ def _source_segments(buf: NlessBuffer) -> tuple[str, list[list[str]]]:
 def _shown_counts(buf: NlessBuffer, rows: list) -> int | None:
     """Sum the count cells as displayed, or None if the column is not on screen."""
     visible = [
-        strip_markup(c.name)
+        c.name
         for c in sorted(buf.current_columns, key=lambda c: c.render_position)
         if not c.hidden
     ]
@@ -108,7 +108,7 @@ def _shown_counts(buf: NlessBuffer, rows: list) -> int | None:
     total = 0
     try:
         for row in rows:
-            total += int(strip_markup(str(row[idx])))
+            total += int(str(row[idx]))
     except (ValueError, IndexError):
         return None
     return total
@@ -260,7 +260,7 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
     expected = len([c for c in columns if c.name not in _METADATA])
     # Parsed cells have no count cell; the view's positions include it
     shift = 1 if any(c.name == _COUNT for c in columns) else 0
-    data_idx = {strip_markup(c.name): c.data_position for c in columns}
+    data_idx = {c.name: c.data_position for c in columns}
 
     def lookup(name: str, _render: bool = False) -> int | None:
         return data_idx.get(name)
@@ -298,10 +298,10 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
                 (c.delimiter.pattern, c.col_ref),
                 {"pattern": c.delimiter, "idx": ref_pos - shift, "columns": [], "n": 0},
             )
-            entry["columns"].append(strip_markup(c.name))
+            entry["columns"].append(c.name)
 
     group_idx = [data_idx[name] - shift for name in s.unique if name in data_idx]
-    groups: Counter[str] = Counter()
+    groups: Counter[tuple[str, ...]] = Counter()
     n_unparsed = n_blank = 0
     unparsed_examples: list[str] = []
     filter_drops = [0] * len(countable)
@@ -311,7 +311,7 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
     not_evaluated_examples: list[list[str]] = [[] for _ in countable]
     # Computed columns whose empty cells mean "could not be evaluated"
     expr_columns = [
-        {"name": strip_markup(c.name), "expr": c.expr, "idx": c.data_position - shift}
+        {"name": c.name, "expr": c.expr, "idx": c.data_position - shift}
         for c in columns
         if c.expr is not None and c.expr.kind in (NUM, BOOL)
     ]
@@ -358,7 +358,7 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             if entry["pattern"].match(cells[entry["idx"]]) is None:
                 entry["n"] += 1
         if s.unique:
-            groups[",".join(strip_markup(cells[i]) for i in group_idx)] += 1
+            groups[tuple(cells[i] for i in group_idx)] += 1
 
     detail = f"split on {_delimiter_label(delimiter)}"
     extra: dict[str, Any] = {}
@@ -430,7 +430,7 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             live = {k: v for k, v in (s.live_group_counts or {}).items() if v}
             if live != dict(groups):
                 diffs = [
-                    f"'{k}': view {live.get(k, 0):,}, recount {groups.get(k, 0):,}"
+                    f"'{', '.join(k)}': view {live.get(k, 0):,}, recount {groups.get(k, 0):,}"
                     for k in sorted(set(live) | set(groups))
                     if live.get(k, 0) != groups.get(k, 0)
                 ]

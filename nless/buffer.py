@@ -9,7 +9,6 @@ from collections import defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 
-from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
@@ -26,11 +25,11 @@ from .dataprocessing import (
     sorted_tie_range,
     highlight_regex_patterns,
     matches_all_filters,
-    strip_markup,
     update_dedup_indices_after_insertion,
     update_dedup_indices_after_removal,
     update_sort_keys_for_line,
 )
+from .cellstyle import with_base
 from .statusbar import build_status_text
 from .types import (
     CliArgs,
@@ -754,8 +753,8 @@ class NlessBuffer(
                 if col_idx is None:
                     continue
                 col_idx -= 1  # account for count column
-                composite_key.append(strip_markup(cells[col_idx]))
-            key = ",".join(composite_key)
+                composite_key.append(cells[col_idx])
+            key = tuple(composite_key)
             dedup_map[key] = cells
             self.query.count_by_column_key[key] += 1
         deduped_rows = []
@@ -789,9 +788,7 @@ class NlessBuffer(
         if sort_col is not None:
             if sort_col.effective_type == ColumnType.AUTO and rows:
                 sample = [
-                    strip_markup(r[sort_column_idx])
-                    for r in rows[:100]
-                    if sort_column_idx < len(r)
+                    r[sort_column_idx] for r in rows[:100] if sort_column_idx < len(r)
                 ]
                 sort_col.detected_type = infer_column_type(sample)
                 self._update_type_label(sort_col)
@@ -806,8 +803,7 @@ class NlessBuffer(
             # Precompute sort keys in one O(N) pass to avoid calling
             # coerce_to_numeric O(N log N) times inside the sort comparator.
             keys = [
-                coerce_sort_key(strip_markup(r[sort_column_idx]), col_type, fmt_hint)
-                for r in rows
+                coerce_sort_key(r[sort_column_idx], col_type, fmt_hint) for r in rows
             ]
             indices = sorted(
                 range(len(rows)), key=keys.__getitem__, reverse=self.query.sort_reverse
@@ -835,7 +831,7 @@ class NlessBuffer(
         if self.query.sort_column is None:
             return None
         for col in self.current_columns:
-            if strip_markup(col.name) == self.query.sort_column:
+            if col.name == self.query.sort_column:
                 return col
         return None
 
@@ -870,7 +866,7 @@ class NlessBuffer(
         from .types import ColumnType
 
         return [
-            strip_markup(c.name)
+            c.name
             for c in self.current_columns
             if c.effective_type == ColumnType.DATETIME
         ]
@@ -893,7 +889,7 @@ class NlessBuffer(
             if col.name in metadata_names:
                 continue
             if col.effective_type == ColumnType.AUTO:
-                if strip_markup(col.name).lower() in self._DATETIME_COLUMN_NAMES:
+                if col.name.lower() in self._DATETIME_COLUMN_NAMES:
                     col.detected_type = ColumnType.DATETIME
                     self._update_type_label(col)
 
@@ -907,11 +903,11 @@ class NlessBuffer(
                     and col.datetime_fmt_hint is None
                 ):
                     idx = col.data_position
-                    sample = [strip_markup(r[idx]) for r in rows[:100] if idx < len(r)]
+                    sample = [r[idx] for r in rows[:100] if idx < len(r)]
                     col.datetime_fmt_hint = _detect_datetime_format(sample)
                 continue
             idx = col.data_position
-            sample = [strip_markup(r[idx]) for r in rows[:100] if idx < len(r)]
+            sample = [r[idx] for r in rows[:100] if idx < len(r)]
             col.detected_type = infer_column_type(sample)
             self._update_type_label(col)
             if col.detected_type == ColumnType.DATETIME:
@@ -936,7 +932,7 @@ class NlessBuffer(
             if col.effective_type not in (ColumnType.STRING, ColumnType.AUTO):
                 continue
             idx = col.data_position
-            sample = [strip_markup(r[idx]) for r in rows[:100] if idx < len(r)]
+            sample = [r[idx] for r in rows[:100] if idx < len(r)]
             non_empty = [s for s in sample if s.strip()]
             if len(non_empty) < 3:
                 continue
@@ -961,9 +957,7 @@ class NlessBuffer(
                 continue
             if col.effective_type not in (ColumnType.STRING, ColumnType.AUTO):
                 continue
-            sample = [
-                strip_markup(r[render_idx]) for r in rows[:100] if render_idx < len(r)
-            ]
+            sample = [r[render_idx] for r in rows[:100] if render_idx < len(r)]
             non_empty = [s for s in sample if s.strip()]
             if len(non_empty) < 3:
                 continue
@@ -992,7 +986,7 @@ class NlessBuffer(
             if col.name in metadata_names:
                 continue
             if col.effective_type == ColumnType.AUTO:
-                if strip_markup(col.name).lower() in self._DATETIME_COLUMN_NAMES:
+                if col.name.lower() in self._DATETIME_COLUMN_NAMES:
                     col.detected_type = ColumnType.DATETIME
                     self._update_type_label(col)
                     changed = True
@@ -1007,16 +1001,14 @@ class NlessBuffer(
                     and col.datetime_fmt_hint is None
                 ):
                     sample = [
-                        strip_markup(r[render_idx])
+                        r[render_idx]
                         for r in self.displayed_rows[:100]
                         if render_idx < len(r)
                     ]
                     col.datetime_fmt_hint = _detect_datetime_format(sample)
                 continue
             sample = [
-                strip_markup(r[render_idx])
-                for r in self.displayed_rows[:100]
-                if render_idx < len(r)
+                r[render_idx] for r in self.displayed_rows[:100] if render_idx < len(r)
             ]
             col.detected_type = infer_column_type(sample)
             self._update_type_label(col)
@@ -1043,7 +1035,7 @@ class NlessBuffer(
         if not target_fmt:
             return
         for c in self.current_columns:
-            if strip_markup(c.name) == col_name and c.datetime_display_fmt is None:
+            if c.name == col_name and c.datetime_display_fmt is None:
                 c.datetime_display_fmt = target_fmt
                 self._rebuild_column_caches()
                 break
@@ -1146,7 +1138,7 @@ class NlessBuffer(
                 for i, row in enumerate(styled_rows):
                     key = self._build_composite_key(row, render_position=True)
                     if key in green_keys:
-                        styled_rows[i] = [self._highlight_markup(c) for c in row]
+                        styled_rows[i] = [self._mark_new(c) for c in row]
                 self._green_lines = None
 
             self._last_flushed_idx = len(self.raw_rows)
@@ -1170,13 +1162,7 @@ class NlessBuffer(
             col_widths = [len(c) for c in column_labels]
             for row in styled_rows:
                 for i, cell_str in enumerate(row):
-                    if "[" in cell_str:
-                        try:
-                            str_len = Text.from_markup(cell_str).cell_len
-                        except Exception:
-                            str_len = len(cell_str)
-                    else:
-                        str_len = len(cell_str)
+                    str_len = len(cell_str)
                     if str_len > col_widths[i]:
                         col_widths[i] = str_len
             with self._lock:
@@ -1601,15 +1587,13 @@ class NlessBuffer(
 
             return BUILTIN_THEMES["default"]
 
-    def _highlight_markup(self, text: str) -> str:
-        """Wrap text in the current theme's highlight color markup."""
+    def _mark_new(self, cell: str) -> str:
+        """Return *cell* drawn in the theme's color for new or changed rows."""
         try:
-            open_tag, close_tag = self._highlight_tags
+            style = self._highlight_style
         except AttributeError:
-            color = self._get_theme().highlight
-            self._highlight_tags = (f"[{color}]", f"[/{color}]")
-            open_tag, close_tag = self._highlight_tags
-        return f"{open_tag}{text}{close_tag}"
+            style = self._highlight_style = self._get_theme().highlight
+        return with_base(cell, style)
 
     # ── Utilities (formatting, caches, incremental ops) ────────────
     _arrival_format_cache: dict[int, str] = {}
@@ -1636,7 +1620,7 @@ class NlessBuffer(
 
     def _build_composite_key(
         self, cells: list[str], render_position: bool = False
-    ) -> str:
+    ) -> tuple[str, ...]:
         """Build a composite key from the unique column values in a row."""
         return build_composite_key(
             cells,
@@ -1666,10 +1650,8 @@ class NlessBuffer(
             for col_idx, cell in enumerate(cells):
                 if col_idx == 0:
                     self.query.count_by_column_key[new_key] += 1
-                    cell = self.query.count_by_column_key[new_key]
-                else:
-                    cell = strip_markup(cell)
-                new_cells.append(self._highlight_markup(str(cell)))
+                    cell = str(self.query.count_by_column_key[new_key])
+                new_cells.append(self._mark_new(cell))
             return new_cells, row_idx, self.displayed_rows[row_idx]
 
         self.query.count_by_column_key[new_key] = 1

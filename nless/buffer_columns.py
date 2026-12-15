@@ -6,7 +6,6 @@ import json
 import re
 from typing import TYPE_CHECKING
 
-from .dataprocessing import strip_markup
 from .delimiter import (
     split_aligned_row,
     split_aligned_row_preserve_single_spaces,
@@ -125,7 +124,7 @@ class ColumnMixin:
         self.cache.col_data_idx = {}
         self.cache.col_render_idx = {}
         for col in self.current_columns:
-            plain = strip_markup(col.name)
+            plain = col.name
             self.cache.col_data_idx[plain] = col.data_position
             self.cache.col_render_idx[plain] = col.render_position
         self.cache.sorted_visible_columns = sorted(
@@ -194,7 +193,7 @@ class ColumnMixin:
         for col in self.current_columns:
             if col.name in metadata_names or col.pinned:
                 continue
-            plain_name = strip_markup(col.name)
+            plain_name = col.name
             matched = False
             for i, regex in enumerate(regexes):
                 if regex.search(plain_name):

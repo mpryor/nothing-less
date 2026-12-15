@@ -482,11 +482,7 @@ class _Parser:
             self.columns.append(name)
 
         def fn(get: Getter) -> Value:
-            cell = get(name)
-            # Cells are stored escaped for Rich; compare the real text
-            if cell and "\\[" in cell:
-                return cell.replace("\\[", "[")
-            return cell
+            return get(name)
 
         return _Node(CELL, fn)
 

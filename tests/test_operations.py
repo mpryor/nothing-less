@@ -5,7 +5,6 @@ import re
 import pytest
 
 from nless.app import NlessApp
-from nless.dataprocessing import strip_markup
 from nless.datatable import Datatable
 from nless.types import CliArgs, MetadataColumn
 
@@ -252,9 +251,7 @@ class TestFilter:
             # Verify the filter actually created a new buffer with correct rows
             assert len(app.buffers) == 2
             filtered_buf = app.buffers[1]
-            plain_rows = [
-                [strip_markup(c) for c in r] for r in filtered_buf.displayed_rows
-            ]
+            plain_rows = [[c for c in r] for r in filtered_buf.displayed_rows]
             assert all(r[0] == "Alice" for r in plain_rows)
 
 
@@ -460,35 +457,27 @@ class TestMarkUnique:
             assert len(new_buf.displayed_rows) == 2  # NYC and SF
 
             # Get initial count for NYC (should be 2)
-            initial_rows = {
-                strip_markup(r[1]): strip_markup(r[0]) for r in new_buf.displayed_rows
-            }
+            initial_rows = {r[1]: r[0] for r in new_buf.displayed_rows}
             assert initial_rows["NYC"] == "2"
 
             # Stream one duplicate at a time to isolate failures
             stream.notify(["NYC,300"])
             await _wait(pilot, app)
-            rows_after_1 = {
-                strip_markup(r[1]): strip_markup(r[0]) for r in new_buf.displayed_rows
-            }
+            rows_after_1 = {r[1]: r[0] for r in new_buf.displayed_rows}
             assert rows_after_1["NYC"] == "3", (
                 f"After 1st stream: NYC should be 3, got {rows_after_1['NYC']}"
             )
 
             stream.notify(["NYC,400"])
             await _wait(pilot, app)
-            rows_after_2 = {
-                strip_markup(r[1]): strip_markup(r[0]) for r in new_buf.displayed_rows
-            }
+            rows_after_2 = {r[1]: r[0] for r in new_buf.displayed_rows}
             assert rows_after_2["NYC"] == "4", (
                 f"After 2nd stream: NYC should be 4, got {rows_after_2['NYC']}"
             )
 
             stream.notify(["SF,60"])
             await _wait(pilot, app)
-            rows_after_3 = {
-                strip_markup(r[1]): strip_markup(r[0]) for r in new_buf.displayed_rows
-            }
+            rows_after_3 = {r[1]: r[0] for r in new_buf.displayed_rows}
             assert rows_after_3["SF"] == "2", (
                 f"After 3rd stream: SF should be 2, got {rows_after_3['SF']}"
             )
@@ -702,7 +691,7 @@ class TestDeferredGeneration:
             assert buf.query.sort_column is None
             assert not buf.loading_state.reason
             # Rows should be in original insertion order (unsorted)
-            names = [strip_markup(r[0]) for r in buf.displayed_rows]
+            names = [r[0] for r in buf.displayed_rows]
             assert names == ["Charlie", "Alice", "Bob"]
 
 
@@ -730,7 +719,7 @@ class TestEagerTypeInference:
             await _wait(pilot, app)
 
             # No sort was triggered — labels should still be present
-            col_map = {strip_markup(c.name): c for c in buf.current_columns}
+            col_map = {c.name: c for c in buf.current_columns}
             assert "#" in col_map["age"].labels
             assert "@" in col_map["date"].labels
             assert "#" not in col_map["name"].labels
@@ -951,7 +940,7 @@ class TestDelimiterChange:
             )
             await _wait(pilot, app)
             assert buf.delim.value == "raw"
-            displayed = [strip_markup(r[0]) for r in buf.displayed_rows]
+            displayed = [r[0] for r in buf.displayed_rows]
             assert len(displayed) == 3, f"Expected 3, got {len(displayed)}: {displayed}"
             assert len(set(displayed)) == 3, f"Duplicates found: {displayed}"
             assert "not json preamble" in displayed
@@ -1033,7 +1022,7 @@ class TestDelimiterChange:
             assert buf.first_log_line in buf.raw_rows
 
             # All 5 lines (header + 4 data) must appear in displayed_rows
-            displayed_text = [strip_markup(r[0]) for r in buf.displayed_rows]
+            displayed_text = [r[0] for r in buf.displayed_rows]
             assert len(displayed_text) == 5, (
                 f"Expected 5 rows, got {len(displayed_text)}: {displayed_text}"
             )
@@ -1066,7 +1055,7 @@ class TestDelimiterChange:
             )
             await _wait(pilot, app)
 
-            displayed_text = [strip_markup(r[0]) for r in buf.displayed_rows]
+            displayed_text = [r[0] for r in buf.displayed_rows]
             # Original header must appear somewhere in displayed output
             assert original_header in displayed_text, (
                 f"Header '{original_header}' missing from displayed_rows: {displayed_text}"
@@ -1104,7 +1093,7 @@ class TestDelimiterChange:
             )
             await _wait(pilot, app)
 
-            displayed_text = [strip_markup(r[0]) for r in buf.displayed_rows]
+            displayed_text = [r[0] for r in buf.displayed_rows]
             assert header in displayed_text, (
                 f"Preamble header missing from raw output: {displayed_text[:3]}"
             )
@@ -1140,7 +1129,7 @@ class TestDelimiterChange:
             # Preamble should now be the header
             assert buf.first_log_line == header
             col_names = [
-                strip_markup(c.name)
+                c.name
                 for c in buf.current_columns
                 if not c.hidden and c.name != MetadataColumn.ARRIVAL.value
             ]
@@ -1422,7 +1411,7 @@ class TestJsonHeader:
             # After deferred update, the new column should have extracted values
             new_col = buf.current_columns[-1]
             new_col_idx = new_col.render_position
-            values = [strip_markup(r[new_col_idx]) for r in buf.displayed_rows]
+            values = [r[new_col_idx] for r in buf.displayed_rows]
             assert "red" in values
             assert "blue" in values
 
@@ -2405,9 +2394,9 @@ class TestRawPagerMode:
 
             pager = buf.query_one(RawPager)
             assert len(pager.rows) == 3
-            # Brackets should be escaped so Rich doesn't interpret them
-            assert "\\[" in pager.rows[0][0]
-            assert "\\[" in pager.rows[2][0]
+            # Lines are kept exactly as read and drawn as plain text
+            assert pager.rows[0][0] == 'f"[/{color}]"'
+            assert pager.rows[2][0] == "[bold]not markup"
 
     @pytest.mark.asyncio
     async def test_raw_mode_column_split_switches_to_datatable(self):
@@ -2704,6 +2693,63 @@ class TestColumnAggregations:
         assert "Count: 3" in result
         assert "Sum: 75" in result
         assert "1 non-numeric skipped" in result
+
+    @pytest.mark.parametrize(
+        "values, expected",
+        [
+            # binary floats give 0.30000000000000004
+            (["0.1", "0.2"], "Sum: 0.3 | Avg: 0.15 | Min: 0.1 | Max: 0.2"),
+            # past 2**53 a float sum drops the last digit
+            (
+                ["9007199254740993", "1"],
+                "Sum: 9,007,199,254,740,994 | Avg: 4,503,599,627,370,497"
+                " | Min: 1 | Max: 9,007,199,254,740,993",
+            ),
+            # a total keeps the cents the cells were written with
+            (
+                ["1234567.89", "0.01"],
+                "Sum: 1,234,567.90 | Avg: 617,283.95 | Min: 0.01 | Max: 1,234,567.89",
+            ),
+            (["-5", "5"], "Sum: 0 | Avg: 0 | Min: -5 | Max: 5"),
+        ],
+    )
+    def test_aggregations_are_exact(self, values, expected):
+        from nless.operations import compute_column_aggregations
+
+        class FakeBuffer:
+            displayed_rows = [[v] for v in values]
+
+        assert expected in compute_column_aggregations(FakeBuffer(), 0)
+
+    def test_a_rounded_average_is_marked(self):
+        from nless.operations import compute_column_aggregations
+
+        class FakeBuffer:
+            displayed_rows = [["1"], ["2"], ["2"]]
+
+        result = compute_column_aggregations(FakeBuffer(), 0)
+        assert "Sum: 5 |" in result
+        assert "Avg: ≈1.666667" in result
+
+    def test_a_sum_too_long_to_show_in_full_is_marked(self):
+        from nless.operations import compute_column_aggregations
+
+        class FakeBuffer:
+            displayed_rows = [["1e300"], ["1"]]
+
+        assert "Sum: ≈1E+300" in compute_column_aggregations(FakeBuffer(), 0)
+
+    def test_only_cells_written_as_numbers_are_added_up(self):
+        from nless.operations import compute_column_aggregations
+
+        cells = ["1e3", "5.", "+5", ".5", "0x10", "NaN", "inf", "-inf", "1_000", ""]
+
+        class FakeBuffer:
+            displayed_rows = [[v] for v in cells]
+
+        result = compute_column_aggregations(FakeBuffer(), 0)
+        assert "Sum: 1,010.5 | Avg: 252.625 | Min: 0.5 | Max: 1,000" in result
+        assert "(6 non-numeric skipped)" in result
 
     def test_empty_buffer(self):
         from nless.operations import compute_column_aggregations

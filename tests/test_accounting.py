@@ -26,7 +26,6 @@ from nless.control_server import ControlServer
 from nless.dataprocessing import (
     first_rejecting_filter,
     matches_all_filters,
-    strip_markup,
 )
 from nless.delimiter import split_line
 from nless.input import StdinLineStream
@@ -397,7 +396,7 @@ class TestFileViews:
             await _settle(pilot, app)
             await pilot.press("A")  # show the arrival-time column
             await _settle(pilot, app)
-            arrival = strip_markup(app.buffers[0].displayed_rows[0][-1])
+            arrival = app.buffers[0].displayed_rows[0][-1]
             view = await _view(
                 pilot, app, app.buffers[0], {"filters": [{"pattern": arrival[:10]}]}
             )
@@ -437,7 +436,7 @@ class TestFileViews:
 
             # Simulate a pipeline bug that loses a row / miscounts a group
             base.displayed_rows.pop()
-            grouped.query.count_by_column_key["200"] -= 7
+            grouped.query.count_by_column_key[("200",)] -= 7
 
             lost = _check(base)
             assert lost["reconciles"] is False
@@ -525,7 +524,7 @@ class TestGroupedStreaming:
             ]
             shown = Counter()
             for row in buf.displayed_rows:
-                cells = dict(zip(names, (strip_markup(c) for c in row)))
+                cells = dict(zip(names, (c for c in row)))
                 shown[tuple(cells[k] for k in keys)] += int(cells["count"])
 
             assert len(buf.displayed_rows) == len(expected)

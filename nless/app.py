@@ -48,7 +48,6 @@ from .session import (
     load_session_by_name,
 )
 from .procutil import get_stdin_source
-from .dataprocessing import strip_markup
 from .help import HelpScreen
 from .input import LineStream, ShellCommandLineStream, StdinLineStream
 from .nlessselect import NlessSelect
@@ -803,7 +802,7 @@ class NlessApp(
             self.notify("Cannot mark 'count' column as unique", severity="error")
             return
 
-        unique_column_name = strip_markup(selected_column.name)
+        unique_column_name = selected_column.name
 
         def setup(new_buffer):
             handle_mark_unique(new_buffer, unique_column_name)
@@ -828,7 +827,7 @@ class NlessApp(
             for i, col in enumerate(
                 sorted(new_buffer.current_columns, key=lambda c: c.render_position)
             ):
-                if strip_markup(col.name) == unique_column_name:
+                if col.name == unique_column_name:
                     new_cursor_position = i
                     break
             pos = new_cursor_position
@@ -995,22 +994,24 @@ class NlessApp(
         data_table = current_buffer.query_one(".nless-view")
         # Pre-read cell values on main thread (widget access)
         filters = []
+        shown = []
         unique_columns = list(current_buffer.query.unique_column_names)
         for column in unique_columns:
             col_idx = current_buffer._get_col_idx_by_name(column, render_position=True)
             cell_value = data_table.get_cell_at(
                 NlessCoordinate(data_table.cursor_row, col_idx)
             )
-            cell_value = strip_markup(cell_value) if cell_value else ""
+            cell_value = cell_value or ""
+            # The rows of this group and no others: the whole cell, case and
+            # all, so the rows shown are the rows the count counted.  Written
+            # as a scoped flag so the filter is an ordinary one everywhere
+            # else (recipes, sessions, the filter list).
+            exact = rf"(?-i:^{re.escape(cell_value)}\Z)"
             filters.append(
-                Filter(
-                    column=strip_markup(column),
-                    pattern=re.compile(re.escape(cell_value), re.IGNORECASE),
-                )
+                Filter(column=column, pattern=re.compile(exact, re.IGNORECASE))
             )
-        buffer_name = (
-            f"+f:{','.join([f'{f.column}={f.pattern.pattern}' for f in filters])}"
-        )
+            shown.append(f"{column}={cell_value}")
+        buffer_name = f"+f:{','.join(shown)}"
 
         def setup(new_buffer):
             # Toggle off pivot columns — reveals raw data
@@ -1234,7 +1235,7 @@ class NlessApp(
         counts: dict[str, int] = {}
         for row in data_table.rows:
             if column_index < len(row):
-                val = strip_markup(row[column_index])
+                val = row[column_index]
                 if val:
                     counts[val] = counts.get(val, 0) + 1
         return sorted(counts, key=lambda v: counts[v], reverse=True)
@@ -1316,7 +1317,7 @@ class NlessApp(
         target_names = set()
         source_hint = None
         for c in curr.current_columns:
-            if strip_markup(c.name) == col_name:
+            if c.name == col_name:
                 target_names.add(c.name)
                 source_hint = c.datetime_fmt_hint
                 break
@@ -2066,7 +2067,7 @@ class NlessApp(
         for buf in self.all_buffers:
             try:
                 # Clear cached highlight tags so they pick up the new color
-                buf.__dict__.pop("_highlight_tags", None)
+                buf.__dict__.pop("_highlight_style", None)
                 data_table = buf.query_one(".nless-view")
                 data_table.apply_theme(new_theme)
                 buf._deferred_update_table(

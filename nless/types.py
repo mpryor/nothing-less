@@ -438,7 +438,9 @@ class FilterSortState:
     search_matches: list = field(default_factory=list)
     current_match_index: int = -1
     unique_column_names: set[str] = field(default_factory=set)
-    count_by_column_key: dict = field(default_factory=lambda: defaultdict(lambda: 0))
+    count_by_column_key: dict[tuple[str, ...], int] = field(
+        default_factory=lambda: defaultdict(lambda: 0)
+    )
 
     def clear_all(self) -> None:
         """Reset all query state. Called on delimiter change."""
@@ -494,10 +496,10 @@ class CacheState:
     col_data_idx: dict[str, int] = field(default_factory=dict)
     col_render_idx: dict[str, int] = field(default_factory=dict)
     sorted_visible_columns: list = field(default_factory=list)
-    dedup_key_to_row_idx: dict[str, int] = field(default_factory=dict)
+    dedup_key_to_row_idx: dict[tuple[str, ...], int] = field(default_factory=dict)
     # Group key -> the order groups were first seen in.  Groups that tie on
     # the sort key are kept in this order.
-    group_rank: dict[str, int] = field(default_factory=dict)
+    group_rank: dict[tuple[str, ...], int] = field(default_factory=dict)
 
     def invalidate(self) -> None:
         """Full invalidation. Forces reparse on next rebuild.

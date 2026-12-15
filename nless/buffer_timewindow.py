@@ -56,12 +56,11 @@ class TimeWindowMixin:
         col_name = None
         parts = value.rsplit(None, 1)
         if len(parts) == 2:
-            from .dataprocessing import strip_markup
             from .types import ColumnType
 
             candidate_col, duration_part = parts
             dt_names = {
-                strip_markup(c.name)
+                c.name
                 for c in self.current_columns
                 if c.effective_type == ColumnType.DATETIME
             }
@@ -137,14 +136,14 @@ class TimeWindowMixin:
 
         # Try using parsed datetime column
         if self._time_window_column is not None:
-            from .dataprocessing import coerce_datetime_sort_key, strip_markup
+            from .dataprocessing import coerce_datetime_sort_key
 
             col_idx = self._get_col_idx_by_name(self._time_window_column, False)
             if col_idx is not None:
                 # Find the Column object for fmt_hint
                 fmt_hint = None
                 for col in self.current_columns:
-                    if strip_markup(col.name) == self._time_window_column:
+                    if col.name == self._time_window_column:
                         fmt_hint = col.datetime_fmt_hint
                         break
 
@@ -152,9 +151,7 @@ class TimeWindowMixin:
                 parsed_ts = []
                 for row in rows:
                     if col_idx < len(row):
-                        ts = coerce_datetime_sort_key(
-                            strip_markup(row[col_idx]), fmt_hint
-                        )
+                        ts = coerce_datetime_sort_key(row[col_idx], fmt_hint)
                         parsed_ts.append(ts if isinstance(ts, float) else None)
                     else:
                         parsed_ts.append(None)

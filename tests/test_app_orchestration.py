@@ -6,7 +6,6 @@ import re
 import pytest
 
 from nless.app import NlessApp
-from nless.dataprocessing import strip_markup
 from nless.operations import handle_mark_unique
 from nless.session import (
     apply_buffer_state,
@@ -298,7 +297,7 @@ class TestMarkUniqueDirect:
             buf._deferred_update_table(reason="Sorting")
             await _wait(pilot, app)
 
-            counts = [strip_markup(str(r[0])) for r in buf.displayed_rows]
+            counts = [str(r[0]) for r in buf.displayed_rows]
             # NYC=3, SF=1, LA=1 -> sorted desc: ["3", "1", "1"]
             assert counts[0] == "3"
             assert sorted(counts[1:]) == ["1", "1"]
@@ -316,7 +315,7 @@ class TestMarkUniqueDirect:
 
             # pop and region should be hidden
             for col in buf.current_columns:
-                name = strip_markup(col.name)
+                name = col.name
                 if name in ("pop", "region"):
                     assert col.hidden, f"Column '{name}' should be hidden during pivot"
                 elif name in ("city", MetadataColumn.COUNT.value):

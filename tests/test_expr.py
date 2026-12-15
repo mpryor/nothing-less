@@ -46,7 +46,7 @@ from nless.types import CliArgs, Column, Filter
 ROW = {
     "latency": "612",
     "status": "200",
-    "msg": "Timeout \\[x]",  # stored escaped for Rich; the text is "Timeout [x]"
+    "msg": "Timeout [x]",
     "a": "0.1",
     "b": "0.2",
     "empty": "",
@@ -312,9 +312,9 @@ class TestComputedColumn:
         cols = self._cols(secs="latency / 1000", slow="secs > 1")
         assert split_line("h1,1500,ok", ",", cols)[-2:] == ["1.5", "true"]
 
-    def test_text_result_is_escaped_for_rich(self):
+    def test_brackets_in_a_text_result_are_kept_as_they_are(self):
         cols = self._cols(loud="upper(msg)")
-        assert split_line("h1,1,[warn]", ",", cols)[-1] == "\\[WARN]"
+        assert split_line("h1,1,[warn]", ",", cols)[-1] == "[WARN]"
 
 
 # ── through the app ──────────────────────────────────────────────────

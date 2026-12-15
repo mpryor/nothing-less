@@ -27,7 +27,6 @@ from typing import IO, TYPE_CHECKING, Any, Callable
 
 from .accounting import LOCK_TIMEOUT_S, SOURCE_INPUT, _source_segments, account_buffer
 from .control import ControlError, _derivation, describe_spec, parse_view_spec
-from .dataprocessing import strip_markup
 from .types import MetadataColumn
 
 if TYPE_CHECKING:
@@ -93,11 +92,11 @@ def hash_table(columns: list[str], rows: list[list[str]]) -> str:
 
 def _visible_table(buf: NlessBuffer) -> tuple[list[str], list[list[str]]]:
     columns = [
-        strip_markup(c.name)
+        c.name
         for c in sorted(buf.current_columns, key=lambda c: c.render_position)
         if not c.hidden
     ]
-    rows = [[strip_markup(str(cell)) for cell in row] for row in buf.displayed_rows]
+    rows = [[str(cell) for cell in row] for row in buf.displayed_rows]
     return columns, rows
 
 
@@ -112,7 +111,7 @@ def _spec_from_buffer(buf: NlessBuffer, unsupported: list[str]) -> dict[str, Any
     expr_columns: set[str] = set()
 
     for col in sorted(buf.current_columns, key=lambda c: c.data_position):
-        name = strip_markup(col.name)
+        name = col.name
         # These change what a column shows or how it sorts, the count column
         # included, and the spec has no way to say so.
         if col.substitution is not None:
@@ -142,7 +141,7 @@ def _spec_from_buffer(buf: NlessBuffer, unsupported: list[str]) -> dict[str, Any
     extract: list[dict[str, str]] = []
     for (source, pattern), cols in extracts.items():
         groups = list(re.compile(pattern).groupindex)
-        made = {strip_markup(c.name): c.col_ref_index for c in cols}
+        made = {c.name: c.col_ref_index for c in cols}
         if made != {g: i for i, g in enumerate(groups)}:
             unsupported.append(
                 f"the columns taken from '{source}' by /{pattern}/ are not "
@@ -174,7 +173,7 @@ def _spec_from_buffer(buf: NlessBuffer, unsupported: list[str]) -> dict[str, Any
         filters.append(entry)
 
     visible = [
-        strip_markup(c.name)
+        c.name
         for c in sorted(buf.current_columns, key=lambda c: c.render_position)
         if not c.hidden
     ]

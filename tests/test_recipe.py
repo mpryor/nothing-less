@@ -280,6 +280,15 @@ async def _moved_column(pilot, app):
     await _ex(pilot, app, "filter status 503")
 
 
+async def _opened_group(pilot, app):
+    """Enter on a group's row: the rows behind that group."""
+    await _spec(pilot, app, {"unique": ["host", "status"]})
+    grouped = app._get_current_buffer()
+    grouped.query_one(".nless-view").move_cursor(row=1, column=0)
+    app._filter_composite_key(grouped)
+    await _settle(pilot, app)
+
+
 async def _everything(pilot, app):
     await _ex(pilot, app, "filter msg ok")
     await _spec(
@@ -314,6 +323,7 @@ BUILDERS = [
     _sort_asc,
     _hidden_columns,
     _moved_column,
+    _opened_group,
     _everything,
 ]
 

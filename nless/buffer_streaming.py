@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING
 from .dataprocessing import (
     choose_parse_strategy,
     highlight_regex_patterns,
-    strip_markup,
 )
 from .delimiter import split_line
 from .operations import handle_mark_unique
@@ -451,7 +450,7 @@ class StreamingMixin:
         pivot_revealed = False
         if filtered and self._pivot_hidden_columns:
             for col in self.current_columns:
-                col_name = strip_markup(col.name)
+                col_name = col.name
                 if col_name in self._pivot_hidden_columns:
                     col.hidden = False
             self._pivot_hidden_columns.clear()
@@ -570,7 +569,7 @@ class StreamingMixin:
 
         # Highlight new streaming rows green (skip initial load)
         if highlight and self.displayed_rows:
-            styled = [[self._highlight_markup(c) for c in row] for row in styled]
+            styled = [[self._mark_new(c) for c in row] for row in styled]
 
         self.displayed_rows.extend(styled)
         data_table.add_rows_precomputed(styled)
@@ -612,6 +611,7 @@ class StreamingMixin:
             column_positions=self.delim.column_positions,
         )
 
+        clean_tabs = self.delim.value != "\t"  # no tabs inside tab-split cells
         WIDTH_SAMPLE = COLUMN_WIDTH_SAMPLE_SIZE
         already_displayed = len(self.displayed_rows)
         track_widths = already_displayed < WIDTH_SAMPLE
@@ -641,9 +641,14 @@ class StreamingMixin:
             # Append source label if source column exists
             if self._has_source_column:
                 cells.append(self._current_source or "")
-            # Strip for fast-path parsers to match split_line output
+            # Clean cells for fast-path parsers exactly as split_line does.
+            # A cell must read the same whichever path parsed its line, or
+            # one value becomes two groups.
             if needs_cleanup:
-                cells = [_strip(c) for c in cells]
+                if clean_tabs and "\t" in line:
+                    cells = [_strip(c.replace("\t", "  ")) for c in cells]
+                else:
+                    cells = [_strip(c) for c in cells]
             cached_cells.append(cells)
             # Align to visible columns
             row = [cells[p] for p in col_positions]
@@ -731,7 +736,7 @@ class StreamingMixin:
 
         # Highlight new/updated rows green (dedup updates already have green from _handle_dedup_for_line)
         if not is_dedup_update and self.displayed_rows:
-            cells = [self._highlight_markup(c) for c in cells]
+            cells = [self._mark_new(c) for c in cells]
 
         if old_index is not None:
             self._update_dedup_indices_after_removal(old_index)

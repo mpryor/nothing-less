@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from dataclasses import asdict, dataclass, fields
 
 
@@ -53,19 +52,6 @@ class NlessTheme:
         """Wrap *text* in Rich markup using the color from *slot*."""
         color = getattr(self, slot)
         return f"[{color}]{text}[/{color}]"
-
-    @property
-    def highlight_re(self) -> re.Pattern[str]:
-        """Compiled regex matching Rich markup tags for the highlight color."""
-        # Cache on the instance to avoid recompiling on every access.
-        # Use object.__setattr__ because the dataclass is frozen.
-        try:
-            return object.__getattribute__(self, "_highlight_re_cache")
-        except AttributeError:
-            escaped = re.escape(self.highlight)
-            pat = re.compile(rf"\[{escaped}\](.*?)\[/{escaped}\]")
-            object.__setattr__(self, "_highlight_re_cache", pat)
-            return pat
 
 
 # ── Built-in themes ──────────────────────────────────────────────────────────

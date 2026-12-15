@@ -3,9 +3,7 @@ import json
 import re
 from io import StringIO
 
-from rich.markup import escape as rich_escape
 
-from .dataprocessing import strip_markup
 from .types import Column, MetadataColumn
 
 
@@ -67,12 +65,10 @@ def split_line(
         cells = split_csv_row(line)
     elif delimiter == "raw":
         stripped = line.rstrip("\n\r").expandtabs()
-        cells = [rich_escape(stripped) if "[" in stripped else stripped]
+        cells = [stripped]
     elif delimiter == "json":
         cells = [
-            (json.dumps(v) if isinstance(v, (dict, list)) else str(v)).replace(
-                "[", "\\["
-            )
+            json.dumps(v) if isinstance(v, (dict, list)) else str(v)
             for v in json.loads(line).values()
         ]
     elif isinstance(delimiter, re.Pattern):
@@ -132,7 +128,7 @@ def split_line(
                 if name in computed_values:
                     return computed_values[name]
                 for c in sorted_columns:
-                    if c.name == name or strip_markup(c.name) == name:
+                    if c.name == name or c.name == name:
                         idx = c.data_position - count_metadata_columns
                         if c.computed or not 0 <= idx < len(cells):
                             return None
@@ -141,7 +137,7 @@ def split_line(
 
             # An expression that cannot be evaluated for this row (text
             # where a number is needed, say) leaves the cell empty.
-            value = col.expr.text(get).replace("[", "\\[").replace("\t", "  ")
+            value = col.expr.text(get).replace("\t", "  ")
             computed_values[col.name] = value
             computed.append((pos, value))
             continue
@@ -157,7 +153,7 @@ def split_line(
             if ref_cell is None:
                 continue
             try:
-                json_data = json.loads(ref_cell.replace("\\[", "["))
+                json_data = json.loads(ref_cell)
                 for key in json_path[1:]:
                     if isinstance(json_data, dict):
                         json_data = json_data.get(key, "")
@@ -174,7 +170,7 @@ def split_line(
                 json.dumps(json_data)
                 if isinstance(json_data, (dict, list))
                 else str(json_data)
-            ).replace("[", "\\[")
+            )
             computed_values[col.name] = value
             computed.append((pos, value))
         elif col.delimiter == "kv" and col.kv_key:

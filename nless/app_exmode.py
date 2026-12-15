@@ -16,7 +16,6 @@ from .control import (
     check_expr_column,
     expr_resolver,
 )
-from .dataprocessing import strip_markup
 from .expr import ExprError, compile_condition
 from .types import UpdateReason
 
@@ -193,16 +192,14 @@ class ExModeMixin:
         curr_buffer = self._get_current_buffer()
         col_name_lower = col_name.lower()
         for col in curr_buffer.current_columns:
-            if strip_markup(col.name).lower() == col_name_lower:
+            if col.name.lower() == col_name_lower:
                 return col
         return None
 
     def _column_names_list(self: NlessApp) -> list[str]:
         """Return visible column names for fuzzy matching."""
         curr_buffer = self._get_current_buffer()
-        return [
-            strip_markup(c.name) for c in curr_buffer.current_columns if not c.hidden
-        ]
+        return [c.name for c in curr_buffer.current_columns if not c.hidden]
 
     def _notify_column_not_found(self: NlessApp, col_name: str) -> None:
         """Notify column not found with fuzzy suggestions."""
@@ -244,7 +241,7 @@ class ExModeMixin:
             self._notify_column_not_found(col_name)
             return False
 
-        sort_name = strip_markup(target_col.name)
+        sort_name = target_col.name
 
         with curr_buffer._try_lock("sort") as acquired:
             if not acquired:
@@ -298,7 +295,7 @@ class ExModeMixin:
         if col is None:
             self._notify_column_not_found(col_name)
             return False
-        self._perform_filter(pattern, strip_markup(col.name))
+        self._perform_filter(pattern, col.name)
         return None
 
     def _cmd_exclude(self: NlessApp, args: str) -> bool | None:
@@ -311,7 +308,7 @@ class ExModeMixin:
         if col is None:
             self._notify_column_not_found(col_name)
             return False
-        self._perform_filter(pattern, strip_markup(col.name), exclude=True)
+        self._perform_filter(pattern, col.name, exclude=True)
         return None
 
     def _cmd_where(self: NlessApp, args: str) -> bool | None:
@@ -616,9 +613,9 @@ class ExModeMixin:
 
         curr_buffer = self._get_current_buffer()
         type_name = new_type.value if new_type else "auto"
-        self.notify(f"Column '{strip_markup(col.name)}' type set to {type_name}")
+        self.notify(f"Column '{col.name}' type set to {type_name}")
 
-        if curr_buffer.query.sort_column == strip_markup(col.name):
+        if curr_buffer.query.sort_column == col.name:
             curr_buffer.cache.reset_sort_keys()
             curr_buffer._deferred_update_table(reason=UpdateReason.SORT)
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from .dataprocessing import strip_markup
 from .operations import handle_mark_unique
 from .suggestions import ColumnValueSuggestionProvider
 from .types import Filter, UpdateReason
@@ -53,7 +52,7 @@ class FilterMixin:
             if not column:
                 self.notify("No column selected for filtering")
                 return
-            column_label = strip_markup(column.name)
+            column_label = column.name
             self._perform_filter(filter_value, column_label, exclude=exclude)
 
     def _perform_filter(
@@ -132,7 +131,6 @@ class FilterMixin:
         coordinate = data_table.cursor_coordinate
         try:
             cell_value = data_table.get_cell_at(coordinate)
-            cell_value = strip_markup(cell_value)
             cell_value = re.escape(cell_value)  # Validate regex
             selected_column = curr_buffer._get_column_at_position(coordinate.column)
             if not selected_column:
@@ -140,7 +138,7 @@ class FilterMixin:
                 return
             self._perform_filter(
                 f"^{cell_value}$",
-                strip_markup(selected_column.name),
+                selected_column.name,
             )
         except (IndexError, TypeError):
             self.notify("Cannot get cell value.", severity="error")
@@ -164,7 +162,6 @@ class FilterMixin:
         coordinate = data_table.cursor_coordinate
         try:
             cell_value = data_table.get_cell_at(coordinate)
-            cell_value = strip_markup(cell_value)
             cell_value = re.escape(cell_value)
             selected_column = curr_buffer._get_column_at_position(coordinate.column)
             if not selected_column:
@@ -172,7 +169,7 @@ class FilterMixin:
                 return
             self._perform_filter(
                 f"^{cell_value}$",
-                strip_markup(selected_column.name),
+                selected_column.name,
                 exclude=True,
             )
         except (IndexError, TypeError):

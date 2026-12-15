@@ -19,7 +19,6 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .dataprocessing import strip_markup
 from .expr import Expr, ExprError, Resolver, compile_condition, compile_expr
 from .operations import handle_mark_unique
 from .types import Column, Filter, MetadataColumn
@@ -212,7 +211,7 @@ def parse_view_spec(data: Any) -> ViewSpec:
 
 
 def _column_names(buf: NlessBuffer) -> set[str]:
-    return {strip_markup(c.name) for c in buf.current_columns}
+    return {c.name for c in buf.current_columns}
 
 
 def default_view_name(spec: ViewSpec) -> str:
@@ -242,7 +241,7 @@ def _apply_extract(buf: NlessBuffer, extract: ExtractSpec) -> list[str]:
     from .app_columns import ColumnOpsMixin  # avoid import cycle at module load
 
     source = next(
-        (c for c in buf.current_columns if strip_markup(c.name) == extract.column),
+        (c for c in buf.current_columns if c.name == extract.column),
         None,
     )
     if source is None:
@@ -404,7 +403,7 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
     # handle_mark_unique hides non-key columns as each key is added, so earlier
     # keys hide later ones; every key column of a composite key must be visible.
     for col in buf.current_columns:
-        col_name = strip_markup(col.name)
+        col_name = col.name
         if col_name in buf.query.unique_column_names:
             col.hidden = False
             buf._pivot_hidden_columns.discard(col_name)
@@ -420,7 +419,7 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
             for col in buf.current_columns:
                 col.labels.discard("▲")
                 col.labels.discard("▼")
-                if strip_markup(col.name) == sort_col:
+                if col.name == sort_col:
                     col.labels.add("▼" if sort_desc else "▲")
         else:
             warnings.append(f"sort skipped: no column '{sort_col}'")
@@ -434,7 +433,7 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
             warnings.append("columns skipped: none of the requested columns exist")
         else:
             for col in buf.current_columns:
-                col.hidden = strip_markup(col.name) not in keep
+                col.hidden = col.name not in keep
 
     if spec.search:
         buf.query.search_term = _compile(spec.search, "search")
@@ -485,7 +484,7 @@ def _derivation(col: Column) -> dict[str, Any] | None:
         }
     if not col.col_ref:
         return None
-    source = strip_markup(col.col_ref)
+    source = col.col_ref
     if col.kv_key:
         return {"source": source, "via": "kv", "key": col.kv_key}
     if isinstance(col.delimiter, re.Pattern):
@@ -504,7 +503,7 @@ def describe_buffer(buf: NlessBuffer) -> dict[str, Any]:
     columns = []
     for col in sorted(buf.current_columns, key=lambda c: c.render_position):
         entry = {
-            "name": strip_markup(col.name),
+            "name": col.name,
             "type": col.effective_type.value,
             "hidden": col.hidden,
             "pinned": col.pinned,
@@ -554,7 +553,7 @@ def buffer_rows(
         raise ControlError("offset must be >= 0")
     limit = max(0, min(limit, MAX_ROW_LIMIT))
     visible = [
-        strip_markup(c.name)
+        c.name
         for c in sorted(buf.current_columns, key=lambda c: c.render_position)
         if not c.hidden
     ]
@@ -572,7 +571,7 @@ def buffer_rows(
     window = buf.displayed_rows[offset : offset + limit]
     rows = []
     for row in window:
-        cells = [strip_markup(str(cell)) for cell in row]
+        cells = [str(cell) for cell in row]
         rows.append([cells[i] if i < len(cells) else "" for i in idxs])
     return {
         "columns": [visible[i] for i in idxs],

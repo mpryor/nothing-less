@@ -2,12 +2,13 @@
 
 import io
 import json
+import re
 import sys
 
+import pytest
 
 from nless.batch import run_batch
 from nless.types import CliArgs, Filter
-import re
 
 
 def _cli_args(**overrides) -> CliArgs:
@@ -134,6 +135,46 @@ class TestBatchSort:
         assert "Alice" in lines[2]
         assert "Bob" in lines[3]
 
+    def _sorted_names(self, tmp_path, rows, sort_by):
+        f = tmp_path / "data.csv"
+        f.write_text("name,value\n" + "".join(f"{n},{v}\n" for n, v in rows))
+        buf = io.StringIO()
+        sys.stdout = buf
+        try:
+            run_batch(_cli_args(filename=str(f), sort_by=sort_by))
+        finally:
+            sys.stdout = sys.__stdout__
+        lines = buf.getvalue().strip().replace("\r\n", "\n").split("\n")
+        return [line.split(",")[0] for line in lines[1:]]
+
+    def test_blank_and_text_cells_in_a_numeric_column(self, tmp_path):
+        rows = [
+            ("ten", "10"),
+            ("blank", ""),
+            ("text", "n/a"),
+            ("nine", "9"),
+            ("hundred", "100"),
+            ("minus", "-1"),
+        ]
+        ascending = ["blank", "minus", "nine", "ten", "hundred", "text"]
+        assert self._sorted_names(tmp_path, rows, "value=asc") == ascending
+        assert self._sorted_names(tmp_path, rows, "value=desc") == ascending[::-1]
+
+    def test_dates_sort_by_date(self, tmp_path):
+        rows = [
+            ("march", "2024-03-01 10:00:00"),
+            ("december", "2023-12-31 23:59:59"),
+            ("blank", ""),
+            ("january", "2024-01-15 08:30:00"),
+        ]
+        ascending = ["blank", "december", "january", "march"]
+        assert self._sorted_names(tmp_path, rows, "value=asc") == ascending
+        assert self._sorted_names(tmp_path, rows, "value=desc") == ascending[::-1]
+
+    def test_ties_stay_in_input_order(self, tmp_path):
+        rows = [("a", "1"), ("b", "2"), ("c", "1"), ("d", "2"), ("e", "1")]
+        assert self._sorted_names(tmp_path, rows, "value=asc") == list("acebd")
+
 
 class TestBatchUnique:
     def test_unique_dedup(self, tmp_path):
@@ -147,6 +188,49 @@ class TestBatchUnique:
             sys.stdout = sys.__stdout__
         lines = buf.getvalue().strip().replace("\r\n", "\n").split("\n")
         assert len(lines) == 3  # header + 2 unique cities
+
+
+class TestBatchStopsOnAMistake:
+    """Output that looks like an answer is worse than no output."""
+
+    @pytest.mark.parametrize(
+        "asked",
+        [
+            {"unique_keys": {"nope"}},
+            {"sort_by": "nope=asc"},
+            {"filters": [Filter("nope", re.compile("x", re.IGNORECASE))]},
+        ],
+        ids=["unique", "sort", "filter"],
+    )
+    def test_a_column_that_does_not_exist(self, tmp_path, capsys, asked):
+        f = tmp_path / "data.csv"
+        f.write_text("name,city\nAlice,NYC\nBob,NYC\nCharlie,LA\n")
+        with pytest.raises(SystemExit) as stopped:
+            run_batch(_cli_args(filename=str(f), **asked))
+        assert (
+            stopped.value.code == "nless: no column named 'nope' (columns: name, city)"
+        )
+        assert capsys.readouterr().out == ""
+
+    def test_a_filter_on_any_column_names_no_column(self, tmp_path, capsys):
+        f = tmp_path / "data.csv"
+        f.write_text("name,city\nAlice,NYC\nBob,NYC\nCharlie,LA\n")
+        run_batch(
+            _cli_args(
+                filename=str(f), filters=[Filter(None, re.compile("la", re.IGNORECASE))]
+            )
+        )
+        assert capsys.readouterr().out.splitlines() == ["name,city", "Charlie,LA"]
+
+    def test_lines_that_are_not_rows_are_left_out_and_reported(self, tmp_path, capsys):
+        f = tmp_path / "data.csv"
+        f.write_text("name,city\nAlice,NYC\nBob\nCharlie,LA,extra\n\nDana,SF\n")
+        run_batch(_cli_args(filename=str(f), delimiter=","))
+        said = capsys.readouterr()
+        assert said.out.splitlines() == ["name,city", "Alice,NYC", "Dana,SF"]
+        assert said.err == (
+            "nless: 2 lines left out: not 2 columns like the header (first: line 3)\n"
+        )
 
 
 class TestBatchColumns:
