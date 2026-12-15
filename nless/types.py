@@ -222,6 +222,7 @@ class CliArgs:
     format_timestamp: str | None = None  # "colname -> format" conversion
     demo: bool = False  # show keybinding captions on every action
     listen: bool = False  # open a local control socket for agents (nless-mcp)
+    replay: str | None = None  # recipe file to replay without the TUI
 
 
 @dataclass

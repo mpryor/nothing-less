@@ -37,6 +37,9 @@ class LineStream:
         self.subscribers = []
         self.lines = []
         self.done = False
+        # A file is followed for appended lines, so it is never `done`;
+        # this says everything it holds right now has been read.
+        self.caught_up = False
 
     def _initial_notify(
         self,
@@ -268,8 +271,10 @@ class StdinLineStream(LineStream):
                 else:
                     lines = stdin.readlines()
                     if len(lines) > 0:
+                        self.caught_up = False
                         self.handle_input(lines)
                     else:
+                        self.caught_up = True
                         time.sleep(1)
         finally:
             stdin.close()

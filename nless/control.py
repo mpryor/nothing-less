@@ -66,6 +66,9 @@ class ViewSpec:
     sort_desc: bool = False
     columns: list[str] | None = None  # visible columns; None = leave as-is
     search: str | None = None
+    # Sort a new grouping by count when no sort is given, as the pivot key
+    # does.  A recipe turns this off: it records exactly how a view is sorted.
+    default_sort: bool = True
 
 
 def _compile(pattern: str, what: str) -> re.Pattern[str]:
@@ -407,7 +410,7 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
             buf._pivot_hidden_columns.discard(col_name)
 
     sort_col, sort_desc = spec.sort, spec.sort_desc
-    if sort_col is None and added_unique:
+    if sort_col is None and added_unique and spec.default_sort:
         # Same default as the pivot keybinding: most frequent first
         sort_col, sort_desc = MetadataColumn.COUNT.value, True
     if sort_col is not None:

@@ -344,6 +344,7 @@ class HelpScreen(ModalScreen):
             ("", "", ""),
             ("Files & Buffers", "", ""),
             ("w [path]", "write", "Write buffer to file (prompts if no path)"),
+            ("recipe [path]", "", "Export this view for nless --replay"),
             ("o <path>", "open", "Open file in new group"),
             ("q", "quit", "Close buffer or quit"),
             ("q!", "quit!", "Pipe to stdout and exit"),

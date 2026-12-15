@@ -323,6 +323,25 @@ TOOLS: list[dict] = [
         },
     },
     {
+        "name": "nless_export_recipe",
+        "description": (
+            "Export a tab's view as a recipe: a JSON document that rebuilds the view "
+            "from its input without the TUI. Save the result to a file and run "
+            "`nless --replay <file> [input]`; replay checks the input against the "
+            "recorded line count and sha256, recounts the rows from the input, and "
+            "compares the output with the recorded row count and sha256 before "
+            "writing the table. The recipe holds the delimiter, the view spec, the "
+            "accounting and those fingerprints, and no rows. Use it to hand a result "
+            "to someone who needs to reproduce it. Fails, saying why, for a view the "
+            "spec cannot express (JSON or split columns, substitutions, time windows, "
+            "merged inputs)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"pid": _PID, "tab": _TAB},
+        },
+    },
+    {
         "name": "nless_focus_tab",
         "description": "Switch the user's nless to a tab in the active group.",
         "inputSchema": {
@@ -372,6 +391,8 @@ def call_tool(name: str, args: dict) -> Any:
         return client.call("create_view", params)
     if name == "nless_close_tab":
         return client.call("close_tab", {"tab": args.get("tab")})
+    if name == "nless_export_recipe":
+        return client.call("export_recipe", {"tab": args.get("tab")})
     if name == "nless_focus_tab":
         return client.call("focus_tab", {"tab": args.get("tab")})
     raise ControlClientError(f"unknown tool: {name}")

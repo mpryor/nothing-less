@@ -219,6 +219,10 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - `:let seconds = latency / 1000` - add a computed column (exact decimal arithmetic)
 - rows an expression can't evaluate are counted and reported, never dropped quietly
 
+**Recipes**:
+- `:recipe [path]` - export the view as a recipe: how it's built from the input, plus hashes of the input and the result
+- `nless --replay view.recipe.json [file]` - rebuild the table without the TUI, checked against the recording
+
 **Excluded Lines**:
 - `~` - view excluded lines (parse failures + filtered rows), with chained accumulation
 

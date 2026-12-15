@@ -196,6 +196,7 @@ class ControlServer:
             "create_view": self._create_view,
             "focus_tab": self._focus_tab,
             "close_tab": self._close_tab,
+            "export_recipe": self._export_recipe,
         }
 
     def _on_ui(self, fn: Callable[[], Any]) -> Any:
@@ -323,6 +324,22 @@ class ControlServer:
             return {"tab": idx}
 
         return self._on_ui(_run)
+
+    def _export_recipe(self, params: dict) -> dict:
+        """The recipe for a tab's view.  Nothing is written to disk here."""
+        from .recipe import RecipeError, export_buffer
+
+        def _run():
+            buf = self._resolve_tab(params)
+            idx = self.app.buffers.index(buf)
+            names = self.app._get_tab_names(self.app._current_group)
+            return buf, names[idx] if idx < len(names) else ""
+
+        buf, view = self._on_ui(_run)
+        try:
+            return export_buffer(buf, self._on_ui, view)
+        except RecipeError as e:
+            raise ControlError(str(e)) from e
 
     def _close_tab(self, params: dict) -> dict:
         if not isinstance(params.get("tab"), int):

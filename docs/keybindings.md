@@ -133,6 +133,45 @@ The recount shares nless's line parser, so it checks the pipeline (streaming, ca
 |-----|--------|
 | `W` | Prompt for a file to write the current buffer to — format is inferred from extension (`.csv`, `.tsv`, `.json`, `.jsonl`, `.txt`, `.log`); `-` writes CSV to stdout |
 | `y` | Copy the contents of the currently highlighted cell to the clipboard |
+| `:recipe [path]` | Export the view as a recipe: a file that rebuilds it from the input without the TUI |
+
+### Recipes
+
+A recipe is how you hand someone a result they can reproduce. `:recipe` writes a small JSON file describing how the current view is made from its input: the delimiter, the extracted and computed columns, the filters, the grouping, the sort and the visible columns. It holds no rows from your data.
+
+```
+:recipe slow-requests.recipe.json
+```
+
+Rebuild the view from the file alone:
+
+```bash
+nless --replay slow-requests.recipe.json                 # the input it was exported from
+nless --replay slow-requests.recipe.json other.csv       # another file
+cat other.csv | nless --replay slow-requests.recipe.json -   # standard input
+nless --replay slow-requests.recipe.json -o json > out.jsonl
+```
+
+Replay runs the same code the TUI runs, writes the table to stdout, and reports three checks on stderr:
+
+```
+nless: replayed 'slow by domain' against /data/requests.csv
+  ✓ input matches the recording: 200,001 lines, sha256 1fe691f8c782…
+  ✓ reconciles: view shows 3 groups, counts sum to 147,328
+  ✓ result matches the recording: 3 rows, sha256 b5c3725f6cee…
+```
+
+- **Input.** The recipe records the input's line count and sha256 (for a plain UTF-8 file with Unix line endings this is what `sha256sum` prints), along with its path and size. If the input has changed, replay says so and carries on: the table then describes the new input.
+- **Rows.** Replay runs [row accounting](#row-accounting) on what it built. If the rows don't add up, it writes no table.
+- **Result.** The recipe records the row count and sha256 of the table you exported. If the input is the same and the result is not, replay writes no table and exits with an error, naming the nless version that exported the recipe and the one running now.
+
+| Exit status | Meaning |
+|---|---|
+| `0` | Table written. The input may differ from the recording; stderr says if it does. |
+| `1` | The recipe couldn't be read or doesn't fit the input (a missing column, for example). |
+| `2` | The view was built but couldn't be verified. No table is written. |
+
+A recipe describes one view built from one input. `:recipe` refuses, and lists why, when the view uses something a recipe can't describe yet: columns taken from JSON fields or split by a column delimiter, substitutions (`s/…/…/`), a column type set by hand, converted timestamps, time windows, merged files, an excluded-lines tab, or the arrival-time or source column on screen. It exports the view as it stands, so for input that is still arriving the recipe records the lines read so far.
 
 ## Shell Commands
 
@@ -202,6 +241,7 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `where <condition>` | | Keep rows that meet a condition, e.g. `where latency > 500 && status != 200` (see [Expressions](#expressions)) |
 | `let <name> = <expr>` | `add-column` | Add a column computed from other columns, e.g. `let secs = latency / 1000` |
 | `w [path]` | `write` | Write buffer to file (prompts if no path) |
+| `recipe [path]` | | Export the view as a [recipe](#recipes) that `nless --replay` rebuilds (default path: `<input name>.recipe.json`) |
 | `o <path>` | `open` | Open file in a new group |
 | `q` | `quit` | Close buffer or quit |
 | `q!` | `quit!` | Pipe to stdout and exit |

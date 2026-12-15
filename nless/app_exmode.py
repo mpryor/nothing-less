@@ -45,6 +45,7 @@ _COMMAND_ALIASES: dict[str, str] = {
     "exclude": "exclude",
     "e": "exclude",
     "where": "where",
+    "recipe": "recipe",
     "let": "let",
     "add-column": "let",
     "addcol": "let",
@@ -460,6 +461,46 @@ class ExModeMixin:
 
         Thread(target=_write_and_notify, daemon=True).start()
 
+    def _cmd_recipe(self: NlessApp, args: str) -> None:
+        """Export the current view as a recipe that `nless --replay` rebuilds."""
+        from threading import Thread
+
+        from .recipe import (
+            RecipeError,
+            default_recipe_path,
+            export_buffer,
+            save_recipe,
+        )
+
+        buf = self._get_current_buffer()
+        names = self._get_tab_names(self._current_group)
+        idx = self.buffers.index(buf)
+        view = names[idx] if idx < len(names) else ""
+        opened = getattr(buf.line_stream, "_opened_file", None)
+        path = args.strip() or default_recipe_path(opened.name if opened else None)
+
+        def _export():
+            try:
+                recipe = export_buffer(buf, self.call_from_thread, view)
+                save_recipe(recipe, path)
+            except (RecipeError, OSError) as e:
+                msg = str(e)
+                self.call_from_thread(
+                    lambda: buf.notify(
+                        msg, title="Recipe", severity="error", timeout=12
+                    )
+                )
+                return
+            out = recipe["output"]
+            msg = (
+                f"Wrote recipe to {path}: {out['rows']:,} rows from "
+                f"{recipe['source']['lines']:,} lines, checked against the input.\n"
+                f"Rebuild it with: nless --replay {path}"
+            )
+            self.call_from_thread(lambda: buf.notify(msg, title="Recipe", timeout=8))
+
+        Thread(target=_export, daemon=True).start()
+
     def _cmd_open(self: NlessApp, args: str) -> None:
         """Open a file in a new group."""
         path = args.strip()
@@ -669,6 +710,7 @@ _COMMAND_HANDLERS: dict[str, callable] = {
     "where": ExModeMixin._cmd_where,
     "let": ExModeMixin._cmd_let,
     "write": ExModeMixin._cmd_write,
+    "recipe": ExModeMixin._cmd_recipe,
     "open": ExModeMixin._cmd_open,
     "quit": ExModeMixin._cmd_quit,
     "quit!": ExModeMixin._cmd_quit_force,

@@ -266,6 +266,8 @@ class NlessApp(
         self.curr_group_idx = 0
         self._pending_file_groups: list[tuple[str, StdinLineStream]] = []
         self._exit_event = __import__("threading").Event()
+        # Set by `nless --replay`: nothing is restored from saved sessions
+        self.replay_mode = False
         self.demo_mode = cli_args.demo
         if self.demo_mode:
             self._demo_key_map = self._build_demo_key_map()
@@ -1651,7 +1653,7 @@ class NlessApp(
                         f"Session '{self.cli_args.session}' not found", severity="error"
                     ),
                 )
-        else:
+        elif not self.replay_mode:
             source = self._get_data_source()
             if source:
                 session = find_session_for_source(source)

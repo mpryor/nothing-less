@@ -29,6 +29,7 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
 | `nless_get_view` | A tab's columns and types, filters, unique keys, sort, row count, your cursor position and its [row accounting](#row-accounting). No row data. |
 | `nless_get_rows` | Rows exactly as displayed, with a limit (default 50, max 1000) |
 | `nless_create_view` | Open a new tab derived from a source tab |
+| `nless_export_recipe` | A tab's view as a [recipe](keybindings.md#recipes): the spec, the input's line count and hash, the accounting and the result's hash. Saved to a file, `nless --replay` rebuilds and checks the view without the TUI. |
 | `nless_focus_tab` | Switch your nless to a tab |
 | `nless_close_tab` | Close a tab the agent created (`✦`). The agent can't close your tabs. |
 
@@ -64,6 +65,10 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
   ```
   `nless_get_view` returns the same list as `recipe`. It also marks every derived column with `derived_from`, giving its source column and how it's extracted, so an agent can tell where a column came from.
 - Anything that can't be applied, such as an unknown column, is skipped and reported in `warnings`. It doesn't fail the request.
+
+### Recipes
+
+`nless_export_recipe` returns the recipe for a tab, whoever built it. The recipe's `spec` has the same shape as the view spec above, written out in full from the original input, so it also covers views you built by hand and views made in several steps. nless writes nothing to disk for this call: the agent saves the JSON, and anyone can then run `nless --replay <file>` to rebuild the table and have it checked against the recorded input and result. See [Recipes](keybindings.md#recipes) for the checks and for what a recipe can't describe; in those cases the call fails and lists the reasons.
 
 ## Row accounting
 
