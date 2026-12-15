@@ -30,7 +30,12 @@ from .dataprocessing import (
 )
 from .delimiter import split_line
 from .operations import handle_mark_unique
-from .types import MetadataColumn, RowLengthMismatchError, UpdateReason
+from .types import (
+    MetadataColumn,
+    RowLengthMismatchError,
+    SortKeyMismatchError,
+    UpdateReason,
+)
 
 
 if TYPE_CHECKING:
@@ -357,7 +362,11 @@ class StreamingMixin:
             log_lines = log_lines[1:]
 
         if self.query.unique_column_names:
-            for unique_col_name in self.query.unique_column_names:
+            for unique_col_name in list(self.query.unique_column_names):
+                # handle_mark_unique finds the column through the caches,
+                # which are stale after each key (the count column shifts
+                # every position) and empty before the first.
+                self._rebuild_column_caches()
                 handle_mark_unique(self, unique_col_name)
             data_table.clear(columns=True)
             data_table.add_columns(self._get_visible_column_labels())
@@ -487,6 +496,11 @@ class StreamingMixin:
                 for line in filtered:
                     try:
                         self._add_log_line(line, arrival_ts=now)
+                    except SortKeyMismatchError:
+                        # Not a bad row: the rows are already in raw_rows,
+                        # so rebuild the view rather than leave them off it.
+                        self._needs_deferred_update = True
+                        break
                     except (
                         RowLengthMismatchError,
                         json.JSONDecodeError,
@@ -692,7 +706,16 @@ class StreamingMixin:
         cells, old_index, old_row = self._handle_dedup_for_line(cells)
         is_dedup_update = old_index is not None
         data_cells = list(cells)  # snapshot before alignment (data-position order)
-        new_index = self._find_sorted_insert_index(cells)
+        try:
+            new_index = self._find_sorted_insert_index(cells)
+        except TypeError as e:
+            raise SortKeyMismatchError() from e
+        if old_index is not None and old_index < new_index:
+            # The index was found with the group's old row still in place.
+            # That row is removed before the insert, so everything after it
+            # moves up one.  Without this the group index points one past
+            # the row, and the next line for the group adds a duplicate.
+            new_index -= 1
 
         try:
             cells = self._align_cells_to_visible_columns([cells])[0]
@@ -719,7 +742,10 @@ class StreamingMixin:
         data_table.add_row_at(index=new_index, row_data=cells)
         self.displayed_rows.insert(new_index, cells)
 
-        self._update_sort_keys_for_line(data_cells, old_row)
+        try:
+            self._update_sort_keys_for_line(data_cells, old_row)
+        except TypeError as e:
+            raise SortKeyMismatchError() from e
 
         if self.query.unique_column_names:
             dedup_key = self._build_composite_key(cells, render_position=True)

@@ -71,6 +71,15 @@ class RowLengthMismatchError(Exception):
     pass
 
 
+class SortKeyMismatchError(Exception):
+    """A new row's sort key cannot be compared with the keys already held.
+
+    The view's sort keys were built under one column type and the type has
+    since changed, so the row cannot be placed incrementally.  The row is
+    valid; the view needs a rebuild.
+    """
+
+
 class MetadataColumn(Enum):
     COUNT = "count"
     ARRIVAL = "_arrival"
@@ -135,6 +144,7 @@ class BufferProtocol(Protocol):
     current_columns: list["Column"]
     _has_nested_delimiters: bool
     _has_source_column: bool
+    _any_filter_skip: frozenset[int]
 
     def notify(self, message: str, severity: str = ...) -> None: ...
     def query_one(self, selector: str) -> object: ...
