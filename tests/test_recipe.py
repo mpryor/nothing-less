@@ -726,6 +726,22 @@ class TestReplayChecks:
         assert out == ""
         assert "result differs from the recording although the input is the same" in err
         assert "no table written" in err
+        assert "the difference is in the text of a cell or the order" in err
+        assert "the same version as this one" in err
+
+    def test_a_different_result_names_an_edited_step(self, workdir):
+        source = _write(workdir, _requests())
+        exp = _export(workdir, source, _where)
+        (was,) = exp.recipe["spec"]["where"]
+        exp.recipe["spec"]["where"] = ["latency < 0"]
+        exp.recipe["nless_version"] = "0.0.1"
+        R.save_recipe(exp.recipe, exp.path)
+
+        code, out, err = _replay(exp.path)
+        assert (code, out) == (R.UNVERIFIED, "")
+        assert f"now 'where latency < 0', exported as 'where {was}'" in err
+        assert "filter where latency < 0: 0 rows left, " in err
+        assert "exported by nless 0.0.1; this is nless " in err
 
     def test_input_without_the_recipes_columns(self, workdir):
         source = _write(workdir, _requests())
@@ -969,3 +985,43 @@ class TestSurfaces:
     def test_tool_is_listed(self):
         names = [t["name"] for t in mcp_bridge.TOOLS]
         assert "nless_export_recipe" in names
+
+
+class TestDifferences:
+    LEFT_OUT = "sum(a): 1 cell is not a number and is left out (in 1 group, e.g. 'x')"
+
+    def _lines(self, recorded, now, steps=("where a > 1",)):
+        recipe = {"spec": {"where": ["a > 1"]}, "steps": steps, "accounting": recorded}
+        if isinstance(steps, tuple):
+            recipe["steps"] = list(steps)
+        return R.differences(recipe, R.Replay(accounting=now))
+
+    def test_cells_left_out_in_one_run_only(self):
+        assert self._lines({"notes": [self.LEFT_OUT]}, {"notes": []}) == [
+            f"in the recording but not now: {self.LEFT_OUT}"
+        ]
+        assert self._lines({"notes": []}, {"notes": [self.LEFT_OUT]}) == [
+            f"now but not in the recording: {self.LEFT_OUT}"
+        ]
+
+    def test_only_the_first_step_that_differs(self):
+        def steps(left, groups):
+            return {
+                "steps": [
+                    {"step": "header", "detail": "column names", "rows_out": 9},
+                    {"step": "filter", "detail": "where a > 1", "rows_out": left},
+                    {"step": "group", "detail": "by b", "groups": groups},
+                ]
+            }
+
+        assert self._lines(steps(4, 3), steps(5, 4)) == [
+            "filter where a > 1: 5 rows left, 4 in the recording"
+        ]
+        assert self._lines(steps(4, 3), steps(4, 2)) == [
+            "group by b: 2 groups, 3 in the recording"
+        ]
+
+    @pytest.mark.parametrize("damaged", [None, [], "x", {"steps": 3, "notes": [1]}])
+    def test_a_damaged_recording_still_gets_an_answer(self, damaged):
+        (line,) = self._lines(damaged, {"steps": [], "notes": []}, steps=damaged)
+        assert "the difference is in the text of a cell" in line

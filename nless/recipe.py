@@ -552,6 +552,67 @@ def _count(value: Any) -> str:
     return f"{value:,}" if isinstance(value, int) else "an unknown number of"
 
 
+def _strings(value: Any) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _step_counts(accounting: Any) -> list[tuple[Any, Any, Any, str]]:
+    """(step, detail, count, what is counted) for each step of an accounting."""
+    steps = accounting.get("steps") if isinstance(accounting, dict) else None
+    return [
+        (s.get("step"), s.get("detail"), s[key], unit)
+        for s in (steps if isinstance(steps, list) else [])
+        if isinstance(s, dict)
+        for key, unit in (("rows_out", "rows left"), ("groups", "groups"))
+        if key in s
+    ]
+
+
+def differences(recipe: dict[str, Any], out: Replay) -> list[str]:
+    """Why the same input gave another result, from what the recipe recorded.
+
+    The recipe holds hashes rather than the table, so this compares the rest
+    of the recording: the steps in words, the rows each step left and the
+    notes about cells that could not be used.
+    """
+    found = []
+    exported = _strings(recipe.get("steps"))
+    steps = describe_spec(parse_view_spec(recipe["spec"]))
+    if exported and steps != exported:
+        was = "; ".join(s for s in exported if s not in steps)
+        now = "; ".join(s for s in steps if s not in exported)
+        if was or now:
+            found.append(
+                f"the steps are not the ones that were exported: "
+                f"now '{now or 'none'}', exported as '{was or 'none'}'"
+            )
+        else:
+            found.append("the steps are not in the order they were exported in")
+
+    recorded = recipe.get("accounting")
+    for before, after in zip(_step_counts(recorded), _step_counts(out.accounting)):
+        if before[0] == after[0] and before[2] != after[2]:
+            name = f"{after[0]} {after[1]}" if after[1] else after[0]
+            found.append(
+                f"{name}: {_count(after[2])} {after[3]}, "
+                f"{_count(before[2])} in the recording"
+            )
+            break  # the steps after it differ because this one does
+
+    was_notes = _strings(recorded.get("notes") if isinstance(recorded, dict) else None)
+    now_notes = _strings(out.accounting.get("notes"))
+    found += [
+        f"in the recording but not now: {n}" for n in was_notes if n not in now_notes
+    ]
+    found += [
+        f"now but not in the recording: {n}" for n in now_notes if n not in was_notes
+    ]
+    return found or [
+        "the steps, row counts and left-out cells are the same, so the "
+        "difference is in the text of a cell or the order of the rows"
+    ]
+
+
 def report(recipe: dict[str, Any], out: Replay, source_label: str) -> list[str]:
     """What replay did and whether the result can be stood behind."""
     from .accounting import summary
@@ -591,13 +652,18 @@ def report(recipe: dict[str, Any], out: Replay, source_label: str) -> list[str]:
             f"sha256 {_short(out.output_sha256)}"
         )
     elif out.source_matches:
+        before, now = recipe.get("nless_version"), get_version()
         lines.append(
             f"✗ result differs from the recording although the input is the "
             f"same: {len(out.rows):,} rows, sha256 {_short(out.output_sha256)} "
             f"(recorded {_count(was.get('rows'))} rows, "
-            f"sha256 {_short(was.get('sha256'))}). "
-            f"The recipe was exported by nless {recipe.get('nless_version')}; "
-            f"this is nless {get_version()}."
+            f"sha256 {_short(was.get('sha256'))})"
+        )
+        lines += [f"    {line}" for line in differences(recipe, out)]
+        lines.append(
+            f"    exported by nless {before}, the same version as this one"
+            if before == now
+            else f"    exported by nless {before}; this is nless {now}"
         )
     else:
         lines.append(
