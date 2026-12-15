@@ -593,16 +593,30 @@ def matches_all_filters(
     col_lookup_fn: ColLookupFn,
     adjust_for_count: bool = False,
     has_unique_columns: bool = False,
+    any_column_skip: frozenset[int] = frozenset(),
 ) -> bool:
     """Check if a row matches all filters.
 
     Returns ``True`` if every filter matches (or there are no filters).
+
+    *any_column_skip* holds the data positions an any-column filter must not
+    search: the count cell and metadata cells that are not on screen.  Without
+    it a pattern like ``2026`` matches every row through the hidden arrival
+    timestamp.
     """
     if not filters:
         return True
     for f in filters:
         if f.column is None:
-            matched = any(f.pattern.search(cell) for cell in cells)
+            if any_column_skip:
+                offset = 1 if adjust_for_count and has_unique_columns else 0
+                matched = any(
+                    f.pattern.search(cell)
+                    for i, cell in enumerate(cells)
+                    if i + offset not in any_column_skip
+                )
+            else:
+                matched = any(f.pattern.search(cell) for cell in cells)
         else:
             col_idx = col_lookup_fn(f.column, False)
             if col_idx is None:
@@ -613,6 +627,41 @@ def matches_all_filters(
         if matched == f.exclude:
             return False
     return True
+
+
+def first_rejecting_filter(
+    cells: list[str],
+    filters: list[Filter],
+    col_lookup_fn: ColLookupFn,
+    adjust_for_count: bool = False,
+    has_unique_columns: bool = False,
+    any_column_skip: frozenset[int] = frozenset(),
+) -> int | None:
+    """Return the index of the first filter that rejects a row, or ``None``.
+
+    Same decision as :func:`matches_all_filters`, which stays separate because
+    it runs once per row on every rebuild; this one is for row accounting,
+    which needs to say *which* filter removed a row.  The two must agree
+    (``tests/test_accounting.py`` checks that they do).
+    """
+    offset = 1 if adjust_for_count and has_unique_columns else 0
+    for i, f in enumerate(filters):
+        if f.column is None:
+            matched = any(
+                f.pattern.search(cell)
+                for pos, cell in enumerate(cells)
+                if pos + offset not in any_column_skip
+            )
+        else:
+            col_idx = col_lookup_fn(f.column, False)
+            if col_idx is None:
+                return i
+            if adjust_for_count and has_unique_columns:
+                col_idx -= 1
+            matched = bool(f.pattern.search(cells[col_idx]))
+        if matched == f.exclude:
+            return i
+    return None
 
 
 def choose_parse_strategy(delimiter, has_nested, columns, column_positions=None):

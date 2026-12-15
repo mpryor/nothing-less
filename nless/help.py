@@ -129,6 +129,11 @@ KEYBINDING_CATEGORIES: list[tuple[str, list[tuple[str | None, str, str]]]] = [
                 "a",
                 "Column aggregations (count, sum, avg, min, max)",
             ),
+            (
+                "buffer.row_accounting",
+                "=",
+                "Row accounting (recount the view from its source)",
+            ),
             ("app.exmode", ":", "Ex mode (s/, sort, filter, w, q, ...)"),
         ],
     ),

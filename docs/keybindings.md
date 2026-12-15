@@ -101,6 +101,30 @@ When a pivot is active, the view focuses on just the key columns and `count`. If
 |-----|--------|
 | `s` | Toggle ascending/descending sort on the current column |
 | `a` | Show aggregations for the current column (count, distinct, sum, avg, min, max) |
+| `=` | Row accounting: recount the view from its source lines and show where every line went |
+
+### Row accounting
+
+`=` answers the question *"do these numbers add up?"* nless takes the source lines and the view's definition (delimiter, columns, filters, grouping), counts again from scratch, and compares the result with what the view shows:
+
+```
+1,004 lines read from the input
+  −1 header  → 1,003 left
+  −2 not parsed into columns, 1 of them blank  → 1,001 left
+      e.g. broken line
+  −200 filter status =~ /200/  → 801 left
+  801 rows → 3 groups by domain
+  note: extract 'domain': 1 of 801 rows did not match the pattern and have an empty value
+✓ reconciles: view shows 3 groups, counts sum to 801
+```
+
+Every source line lands in exactly one place: a header, a line that didn't parse, a row removed by a named filter, or a row in the view. For grouped views the counts must also sum to the rows that reached the grouping step, group by group.
+
+- **✓ reconciles** means the recount agrees with the view.
+- **✗ DOES NOT RECONCILE** is shown as an error and lists what differs. Treat the view's numbers as wrong and please report it.
+- **? not verified** means part of the view can't be recounted, and says which part. This applies to time windows and to filters on the arrival-time or source columns, because they depend on when each line arrived.
+
+The recount shares nless's line parser, so it checks the pipeline (streaming, caching, grouping), not how a line is split into columns. It runs in the background and costs one pass over the input.
 
 ## Output
 
@@ -289,6 +313,7 @@ The menu bar provides mouse-driven access to all major actions. Click a menu lab
 | Toggle arrival timestamps |
 | Toggle tail mode |
 | Column aggregations |
+| Row accounting |
 | View excluded lines |
 | Reset highlights |
 | Select theme |

@@ -177,6 +177,12 @@ class NlessBuffer(
             id="buffer.aggregations",
         ),
         Binding(
+            "=",
+            "row_accounting",
+            "Row accounting: reconcile this view against its source",
+            id="buffer.row_accounting",
+        ),
+        Binding(
             "u",
             "undo_columns",
             "Undo last column split",
@@ -237,6 +243,11 @@ class NlessBuffer(
         self._pivot_hidden_columns: set[str] = set()
         self._current_source: str | None = None
         self._has_source_column: bool = False
+        # Data positions an any-column filter must not search (see
+        # matches_all_filters); rebuilt with the column caches.
+        self._any_filter_skip: frozenset[int] = frozenset()
+        # (fingerprint, result) of the last row accounting; see accounting.py
+        self._accounting_cache: tuple[tuple, dict] | None = None
 
         self.time_window: float | None = None
         self.rolling_time_window: bool = False
@@ -1044,6 +1055,7 @@ class NlessBuffer(
             self._get_col_idx_by_name,
             adjust_for_count=adjust_for_count,
             has_unique_columns=bool(self.query.unique_column_names),
+            any_column_skip=self._any_filter_skip,
         )
 
     # ── Deferred Rebuild Pipeline ──────────────────────────────────

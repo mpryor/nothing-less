@@ -143,6 +143,12 @@ class ColumnMixin:
         self._has_source_column = any(
             c.name == MetadataColumn.SOURCE.value for c in self.current_columns
         )
+        metadata = {mc.value for mc in MetadataColumn}
+        self._any_filter_skip = frozenset(
+            c.data_position
+            for c in self.current_columns
+            if c.name in metadata and (c.hidden or c.name == MetadataColumn.COUNT.value)
+        )
 
     def _get_col_idx_by_name(
         self: NlessBuffer, col_name: str, render_position: bool = False

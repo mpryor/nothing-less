@@ -144,6 +144,7 @@ class NlessApp(
                     "plus": "+",
                     "minus": "-",
                     "tilde": "~",
+                    "equals_sign": "=",
                 }.get(key, key)
             )
             try:
@@ -192,6 +193,7 @@ class NlessApp(
             ("Toggle arrival timestamps", "toggle_arrival"),
             ("Toggle tail mode", "toggle_tail"),
             ("Column aggregations", "aggregations"),
+            ("Row accounting", "row_accounting"),
             ("View excluded lines", "view_unparsed_logs"),
             ("Reset highlights", "reset_highlights"),
             ("Select theme", "select_theme"),
@@ -719,15 +721,58 @@ class NlessApp(
         lines += [f"⚠ {w}" for w in warnings]
         text = "\n".join(lines)
         self.notify(escape(text), title=f"Agent built {name}", timeout=10)
+        tab = self._tab_for_buffer(buffer)
+        if tab is not None:
+            tab.tooltip = text
+
+    def _tab_for_buffer(self, buffer: NlessBuffer):
         for group in self.groups:
             try:
                 tabbed = self.query_one(f"#group_{group.group_id}").query_one(
                     TabbedContent
                 )
-                tabbed.get_tab(f"buffer{buffer.pane_id}").tooltip = text
-                return
+                return tabbed.get_tab(f"buffer{buffer.pane_id}")
             except Exception:
                 continue
+        return None
+
+    def _show_accounting(
+        self, buffer: NlessBuffer, result: dict, full: bool = False
+    ) -> None:
+        """Show whether a view's rows add up against its source.
+
+        A view that does not reconcile is always shown in full as an error.
+        Otherwise *full* picks between the whole breakdown (asked for with
+        ``=``) and a one-line summary (after an agent builds a view).  For
+        agent-built tabs the breakdown also goes on the tab tooltip, under the
+        recipe.
+        """
+        from .accounting import format_accounting, summary
+
+        breakdown = "\n".join(format_accounting(result))
+        reconciles = result["reconciles"]
+        if reconciles is False:
+            self.notify(
+                escape(breakdown),
+                title="Row accounting: numbers do not add up",
+                severity="error",
+                timeout=30,
+            )
+        else:
+            self.notify(
+                escape(breakdown if full else summary(result)),
+                title="Row accounting",
+                severity="information" if reconciles else "warning",
+                timeout=20 if full else 8,
+            )
+        if buffer.agent_created:
+            tab = self._tab_for_buffer(buffer)
+            if tab is not None:
+                recipe = [
+                    f"{i}. {step}"
+                    for i, step in enumerate(buffer.agent_recipe or [], 1)
+                ] or ["copy of source"]
+                tab.tooltip = "\n".join(recipe) + "\n\n" + breakdown
 
     def _start_control_server(self) -> None:
         self._control_server = ControlServer(self)

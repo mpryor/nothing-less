@@ -25,6 +25,7 @@ from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import TYPE_CHECKING, Any
 
+from .accounting import account_buffer
 from .control import (
     DEFAULT_ROW_LIMIT,
     ControlError,
@@ -271,9 +272,16 @@ class ControlServer:
 
         return self._on_ui(_run)
 
+    def _account(self, buf: NlessBuffer) -> dict:
+        """Recount a view from its source on this (non-UI) thread."""
+        return account_buffer(buf, self._on_ui)
+
     def _get_view(self, params: dict) -> dict:
+        found: list[NlessBuffer] = []
+
         def _run():
             buf = self._resolve_tab(params)
+            found.append(buf)
             view = describe_buffer(buf) | self._locate(buf)
             try:
                 dt = buf.query_one(".nless-view")
@@ -286,7 +294,10 @@ class ControlServer:
                 view["cursor"] = None
             return view
 
-        return self._on_ui(_run)
+        view = self._on_ui(_run)
+        if params.get("accounting", True):
+            view["accounting"] = self._account(found[0])
+        return view
 
     def _get_rows(self, params: dict) -> dict:
         offset = params.get("offset", 0)
@@ -361,9 +372,13 @@ class ControlServer:
         except FutureTimeout:
             raise ControlError("timed out waiting for the view to build") from None
 
+        accounting = self._account(new_buf)
+
         def _summarise():
+            self.app._show_accounting(new_buf, accounting)
             view = describe_buffer(new_buf) | self._locate(new_buf)
             view["warnings"] = warnings
+            view["accounting"] = accounting
             view["preview"] = buffer_rows(new_buf, 0, PREVIEW_ROWS)
             return view
 

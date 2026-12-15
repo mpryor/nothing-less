@@ -113,6 +113,15 @@ _TAB = {
     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing",
 }
 
+_ACCOUNTING_HELP = (
+    "'accounting' is an independent recount from the source lines: every line is either a "
+    "header, not parsed, removed by a named filter, or in the view. 'steps' gives rows in / "
+    "out / dropped for each; 'notes' names rows an extract pattern did not match. "
+    "'reconciles' is true when the recount agrees with what the tab shows, false when it does "
+    "not (see 'problems'), null when it could not be checked (see 'unverified'). Report "
+    "counts to the user only from a view that reconciles, and say so when it does not."
+)
+
 TOOLS: list[dict] = [
     {
         "name": "nless_list_sessions",
@@ -123,11 +132,23 @@ TOOLS: list[dict] = [
         "name": "nless_get_view",
         "description": (
             "Describe a tab: columns (name, type, hidden), active filters, unique keys, sort, "
-            "search, row count, and the user's cursor position. No row data."
+            "search, row count, and the user's cursor position. No row data. "
+            + _ACCOUNTING_HELP
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"pid": _PID, "tab": _TAB},
+            "properties": {
+                "pid": _PID,
+                "tab": _TAB,
+                "accounting": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": (
+                        "Recount the view from its source lines. Costs one pass over "
+                        "the input the first time; set false to skip on very large inputs."
+                    ),
+                },
+            },
         },
     },
     {
@@ -164,7 +185,8 @@ TOOLS: list[dict] = [
             "'unique' groups rows by those columns into a composite key and adds a 'count' column "
             "(sorted by count desc unless 'sort' is given). Patterns are case-insensitive regexes. "
             "Returns the new tab's state, warnings for anything skipped, and a preview of rows. "
-            "The tab is marked ✦ so the user knows an agent made it."
+            "The tab is marked ✦ so the user knows an agent made it. "
+            + _ACCOUNTING_HELP
         ),
         "inputSchema": {
             "type": "object",
@@ -294,7 +316,10 @@ def call_tool(name: str, args: dict) -> Any:
         ]
     client = _client_for(args.get("pid"))
     if name == "nless_get_view":
-        return client.call("get_view", {"tab": args.get("tab")})
+        params = {"tab": args.get("tab")}
+        if "accounting" in args:
+            params["accounting"] = bool(args["accounting"])
+        return client.call("get_view", params)
     if name == "nless_get_rows":
         params = {
             k: args[k] for k in ("tab", "offset", "limit", "columns") if k in args

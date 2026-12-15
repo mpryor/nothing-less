@@ -186,15 +186,17 @@ def split_line(
             if ref_cell is None:
                 continue
             match = col.delimiter.match(ref_cell)
+            # A non-match yields an empty cell, like the other computed
+            # kinds.  Omitting the cell would shorten the row, and a short
+            # row is dropped from the view as a column-count mismatch.
+            value = ""
             if match:
-                subcells = [txt.replace("\t", "  ") for txt in match.groups()]
-                value = (
-                    subcells[col.col_ref_index]
-                    if col.col_ref_index < len(subcells)
-                    else ""
-                )
-                computed_values[col.name] = value
-                computed.append((pos, value))
+                groups = match.groups()
+                # An optional group that took no part in the match is None
+                if col.col_ref_index < len(groups) and groups[col.col_ref_index]:
+                    value = groups[col.col_ref_index].replace("\t", "  ")
+            computed_values[col.name] = value
+            computed.append((pos, value))
         else:
             ref_cell = _find_ref_column_cell(
                 col.col_ref,

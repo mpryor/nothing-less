@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -19,6 +20,8 @@ if TYPE_CHECKING:
     from .buffer import NlessBuffer
 
     from textual.widgets import Select
+
+logger = logging.getLogger(__name__)
 
 
 class ActionsMixin:
@@ -65,6 +68,8 @@ class ActionsMixin:
         expected = len([c for c in columns if c.name not in metadata])
         filters = list(self.query.filters)
         col_lookup = dict(self.cache.col_data_idx)
+        has_unique = bool(self.query.unique_column_names)
+        any_skip = self._any_filter_skip
         parent = self._source_parse_filter if include_ancestors else None
 
         def shown(line: str) -> bool:
@@ -83,7 +88,12 @@ class ActionsMixin:
             # Append a dummy arrival timestamp for filter column alignment
             cells.append("")
             return matches_all_filters(
-                cells, filters, lambda name, _rp=False: col_lookup.get(name)
+                cells,
+                filters,
+                lambda name, _rp=False: col_lookup.get(name),
+                adjust_for_count=True,
+                has_unique_columns=has_unique,
+                any_column_skip=any_skip,
             )
 
         return shown
@@ -383,6 +393,26 @@ class ActionsMixin:
             return
 
         self.notify(f"[bold]{col_name}[/bold]: {result}", timeout=10)
+
+    def action_row_accounting(self: NlessBuffer) -> None:
+        """Recount this view from its source lines and show how it adds up."""
+        from threading import Thread
+
+        from .accounting import account_buffer
+
+        app = self.app
+        self._flash_status("Counting rows…")
+
+        def work() -> None:
+            try:
+                result = account_buffer(self, app.call_from_thread)
+                app.call_from_thread(
+                    lambda: app._show_accounting(self, result, full=True)
+                )
+            except Exception:  # noqa: BLE001 — the app may be shutting down
+                logger.debug("Row accounting failed", exc_info=True)
+
+        Thread(target=work, daemon=True).start()
 
     def action_undo_columns(self: NlessBuffer) -> None:
         """Undo the last column split operation."""

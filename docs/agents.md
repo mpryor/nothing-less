@@ -26,7 +26,7 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
 | Tool | Purpose |
 |---|---|
 | `nless_list_sessions` | Running `--listen` sessions, their groups and tabs |
-| `nless_get_view` | A tab's columns and types, filters, unique keys, sort, row count and your cursor position. No row data. |
+| `nless_get_view` | A tab's columns and types, filters, unique keys, sort, row count, your cursor position and its [row accounting](#row-accounting). No row data. |
 | `nless_get_rows` | Rows exactly as displayed, with a limit (default 50, max 1000) |
 | `nless_create_view` | Open a new tab derived from a source tab |
 | `nless_focus_tab` | Switch your nless to a tab |
@@ -61,6 +61,35 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
   ```
   `nless_get_view` returns the same list as `recipe`. It also marks every derived column with `derived_from`, giving its source column and how it's extracted, so an agent can tell where a column came from.
 - Anything that can't be applied, such as an unknown column, is skipped and reported in `warnings`. It doesn't fail the request.
+
+## Row accounting
+
+`nless_get_view` and `nless_create_view` return an `accounting` object: an independent recount of the view from its source lines. It's the same check as the [`=` key](keybindings.md#row-accounting).
+
+```json
+{
+  "source": {"kind": "input", "lines": 1004},
+  "steps": [
+    {"step": "header", "detail": "column names", "rows_in": 1004, "rows_out": 1003, "dropped": 1},
+    {"step": "parse", "detail": "split on comma", "rows_in": 1003, "rows_out": 1001, "dropped": 2,
+     "blank": 1, "examples": ["broken line"]},
+    {"step": "filter", "detail": "status =~ /200/", "rows_in": 1001, "rows_out": 801, "dropped": 200},
+    {"step": "group", "detail": "by domain", "rows_in": 801, "groups": 3}
+  ],
+  "expected": {"rows": 3, "sum_of_counts": 801},
+  "shown": {"rows": 3, "sum_of_counts": 801},
+  "reconciles": true,
+  "problems": [],
+  "unverified": [],
+  "notes": ["extract 'domain': 1 of 801 rows did not match the pattern and have an empty value"]
+}
+```
+
+- `reconciles` is `true` when the recount agrees with the tab, `false` when it doesn't (`problems` says how), and `null` when part of the view can't be recounted (`unverified` says which part: time windows, filters on arrival time or source, or input that is still arriving).
+- Rows that an `extract` pattern doesn't match stay in the view with an empty value, and are counted in `notes`.
+- When an agent builds a tab, you see a one-line result, such as `✓ reconciles: view shows 3 groups, counts sum to 801`. The full breakdown is added to the tab's tooltip. A view that doesn't reconcile is shown as an error.
+- `source.kind` is `input` when the recount starts from the lines nless read, `parent` when it starts from the rows of the tab the view was derived from (for example a tab opened on a pivot or on excluded lines), and `view` when the tab keeps only its own rows.
+- The recount costs one pass over the input and is cached until the view or its input changes. Pass `"accounting": false` to `nless_get_view` to skip it.
 
 ## Security
 

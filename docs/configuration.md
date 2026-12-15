@@ -218,6 +218,7 @@ mkdir -p ~/.config/nless/keymaps
 | `app.toggle_arrival` | `A` | Toggle arrival timestamps |
 | `buffer.sort` | `s` | Sort column |
 | `buffer.aggregations` | `a` | Show column aggregations |
+| `buffer.row_accounting` | `=` | Row accounting (recount the view from its source) |
 | `app.mark_unique` | `U` | Mark column as pivot key |
 | `app.delimiter` | `D` | Change delimiter |
 | `app.column_delimiter` | `d` | Split column |
