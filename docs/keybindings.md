@@ -87,7 +87,7 @@ A pivot counts the rows of each group. `:agg` adds other figures about the same 
 It opens a new buffer, like a filter does. The columns sort like any other (`s`, or `:sort sum(amount) desc`), update as rows arrive, and `enter` on a group still opens the rows behind it.
 
 - `sum`, `avg`, `min` and `max` use the cells that are numbers, and add them as decimals: the sum is exactly the sum of the cells as written. `avg` is rounded to four more decimal places than the cells have, and at least six.
-- **A cell that is not a number is left out, and nless says so.** When the view opens you get a warning such as `sum(amount): 32 cells are not numbers and are left out (in 10 groups, e.g. '1,200')`. [Row accounting](#row-accounting) (`=`) repeats it and also counts the empty cells that were left out. Whether a cell is a number is decided cell by cell, not from the column's type, so a few stray values can't change how the rest are read.
+- **A cell that is not a number is left out, and nless says so.** When the view opens you get a warning such as `sum(amount): 32 cells are not numbers and are left out (in 10 groups, e.g. '$5')`. [Row accounting](#row-accounting) (`=`) repeats it and also counts the empty cells that were left out. Whether a cell is a number is decided cell by cell, not from the column's type, so a few stray values can't change how the rest are read.
 - A group with no number at all shows an empty cell, not `0`.
 - `distinct` counts the different values in the group. An empty cell is one of them.
 - A filter can't be applied to `count` or an aggregate column, because they're worked out after the rows have been filtered. Filter the rows first, or sort by the column.
@@ -168,7 +168,7 @@ Buckets follow each other without overlapping, and a stretch of time in which no
 
 A column is read as numbers, dates or text from its first 100 rows.
 
-- **Numbers and dates**: empty cells first, then the values in order, then any cells that are not a number (or a date) in text order. A cell counts as a number when it is written as one: `007`, `-3`, `.5`, `5.`, `1e3`. `1,200`, `$5`, `5%`, `0x10`, `NaN` and `inf` are text.
+- **Numbers and dates**: empty cells first, then the values in order, then any cells that are not a number (or a date) in text order. A cell counts as a number when it is written as one: `007`, `-3`, `.5`, `5.`, `1e3`, or with thousands separators, `1,200`. `$5`, `12,34`, `5%`, `0x10`, `NaN` and `inf` are text.
 - **Text**: empty cells first, then natural order without regard to case, so `Ops-2` comes before `Ops-10`.
 - Descending is ascending reversed. Rows that tie stay in the order they arrived.
 
@@ -406,7 +406,7 @@ How values are compared:
 - A column compared with a number is compared as a number: `status != 200`.
 - A column compared with quoted text is compared as text, exactly: `zip == "01234"`, `date >= "2026-01-01"`.
 - Two columns are compared as numbers when both cells are numbers, otherwise as text.
-- Only plain numbers count as numbers. `1,234`, `$5`, `12%` and `5ms` are text.
+- A cell may have thousands separators: `1,234` is 1234. In the expression itself, write the number without them. `$5`, `12%`, `5ms` and `12,34` are text.
 
 Expressions are strict, so a wrong number is never produced quietly:
 

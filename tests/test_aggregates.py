@@ -70,7 +70,21 @@ ORDERS = [
 ]
 
 # Cells a spreadsheet export really holds where a number is expected.
-AMOUNTS = ["10", "0.1", "0.2", "-3", "1e3", "007", "5.", "", "n/a", "1,200", "$5", " "]
+AMOUNTS = [
+    "10",
+    "0.1",
+    "0.2",
+    "-3",
+    "1e3",
+    "007",
+    "5.",
+    "",
+    "n/a",
+    "1,200",
+    "1,2",
+    "$5",
+    " ",
+]
 
 
 def _sales(n: int = 240) -> list[str]:
@@ -87,7 +101,10 @@ def _sales(n: int = 240) -> list[str]:
     return ["id,dept,region,amount,qty", *rows]
 
 
-_NUMBER = re.compile(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?")
+_NUMBER = re.compile(
+    r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?"
+    r"|[+-]?[1-9][0-9]?[0-9]?(,[0-9][0-9][0-9])+(\.[0-9]+)?"
+)
 
 
 def _recount(lines: list[str], keys: list[str], column: str) -> dict[tuple, dict]:
@@ -98,7 +115,7 @@ def _recount(lines: list[str], keys: list[str], column: str) -> dict[tuple, dict
         cells[tuple(row[k].strip() for k in keys)].append(row[column].strip())
     result = {}
     for key, values in cells.items():
-        numbers = [Fraction(v) for v in values if _NUMBER.fullmatch(v)]
+        numbers = [Fraction(v.replace(",", "")) for v in values if _NUMBER.fullmatch(v)]
         result[key] = {
             "count": len(values),
             "sum": sum(numbers, Fraction(0)) if numbers else None,
@@ -308,13 +325,37 @@ class TestAccumulator:
         assert _acc(["2", "4"]).text("avg") == "3"
 
     @pytest.mark.parametrize(
-        "cell", ["n/a", "1,200", "$5", "5%", "0x10", "NaN", "inf", "-", "1_000", "١٢"]
+        "cell",
+        [
+            "n/a",
+            "1,2",
+            "12,34",
+            "1200,000",
+            "0,123",
+            "1,200,",
+            "1,200e3",
+            "$5",
+            "5%",
+            "0x10",
+            "NaN",
+            "inf",
+            "-",
+            "1_000",
+            "١٢",
+        ],
     )
     def test_what_is_not_a_number_is_counted_and_left_out(self, cell):
         acc = _acc(["10", cell, "5"])
         assert acc.text("sum") == "15"
         assert (acc.numbers, acc.other, acc.blank) == (2, 1, 0)
         assert acc.example == cell
+
+    def test_thousands_separators(self):
+        acc = _acc(["1,200", "-12,345.67", "+1,234,567", "0.1"])
+        assert (acc.numbers, acc.other, acc.places) == (4, 0, 2)
+        assert acc.text("sum") == "1223421.43"
+        assert acc.text("min") == "-12345.67"
+        assert acc.text("max") == "1234567"
 
     def test_empty_cells_are_counted_apart(self):
         acc = _acc(["10", "", "  ", "x", "y"])
@@ -569,7 +610,8 @@ class TestFileViews:
             assert aggregate_columns(opened.current_columns) == []
             # the group's sum is the sum of the rows now on screen
             shown = [r[columns.index("amount")] for r in opened_rows]
-            total = sum((Fraction(c) for c in shown if _NUMBER.fullmatch(c)), 0)
+            numbers = [c.replace(",", "") for c in shown if _NUMBER.fullmatch(c)]
+            total = sum(map(Fraction, numbers))
             assert Fraction(rows[0][2]) == total
             assert _check(opened)["reconciles"] is True
 
@@ -869,8 +911,7 @@ class TestAggCommand:
             assert any("already shown" in m for m in _messages(app))
 
     async def test_warns_about_cells_that_are_not_numbers(self, workdir):
-        lines = ["team,amount", "a,10", "a,1,200", "b,n/a", "b,5", "b,"]
-        lines[2] = 'a,"1,200"'
+        lines = ["team,amount", "a,10", "a,$5", "b,n/a", "b,5", "b,"]
         app, stream = _file_app(_write(workdir, lines))
         async with app.run_test(size=SIZE) as pilot:
             threading.Thread(target=stream.run, daemon=True).start()
@@ -883,7 +924,7 @@ class TestAggCommand:
                     break
             (warning,) = [m for m in _messages(app) if "left out" in m]
             assert "sum(amount): 2 cells are not numbers and are left out" in warning
-            assert "in 2 groups" in warning and "e.g. '1,200'" in warning
+            assert "in 2 groups" in warning and "e.g. '$5'" in warning
             assert "empty" not in warning  # the = panel lists those
             _, rows = _table(app._get_current_buffer())
             assert sorted(r[1:] for r in rows) == [["a", "10"], ["b", "5"]]

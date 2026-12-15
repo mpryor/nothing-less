@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, Inexact, localcontext
 from typing import IO, TYPE_CHECKING
 
-from .dataprocessing import _looks_numeric
+from .dataprocessing import _looks_numeric, to_decimal
 from .types import Column, MetadataColumn
 
 if TYPE_CHECKING:
@@ -251,7 +251,7 @@ def numeric_statistics(values: list[str]) -> NumericStatistics | None:
     Decimal arithmetic, so the sum is the sum of the cells as written: 0.1 +
     0.2 is 0.3, and a total in the millions keeps its cents.
     """
-    numbers = [Decimal(v) for v in values if _looks_numeric(v)]
+    numbers = [to_decimal(v) for v in values if _looks_numeric(v)]
     if not numbers:
         return None
     with localcontext() as ctx:

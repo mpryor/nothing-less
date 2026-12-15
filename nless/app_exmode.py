@@ -470,7 +470,7 @@ class ExModeMixin:
     def _warn_left_out(self: NlessApp, buffer) -> None:
         """Say so when a sum, average, minimum or maximum left cells out.
 
-        A total that skipped ``1,200`` or ``N/A`` is not the total of the
+        A total that skipped ``$5`` or ``N/A`` is not the total of the
         column, and the table alone cannot show that.  Empty cells are only
         listed in the row accounting.  Uses its recount, off the UI thread.
         """

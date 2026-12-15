@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable
 
 from .cellstyle import Span, with_spans
@@ -18,7 +19,12 @@ if TYPE_CHECKING:
 
 # Type aliases for callbacks passed from NlessBuffer
 ColLookupFn = Callable[[str, bool], int | None]
-_NUMERIC_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+# Plain decimal notation, or digits in groups of three: 1200, 1e3, 1,200.50.
+# A leading zero (0,123) is not how thousands are written, so that is text.
+_NUMERIC_RE = re.compile(
+    r"^[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
+    r"|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]+)?)$"
+)
 _NATURAL_SORT_RE = re.compile(r"(\d+)")
 
 
@@ -31,6 +37,11 @@ def _looks_numeric(value: str) -> bool:
     if c not in "0123456789+-.":
         return False
     return _NUMERIC_RE.match(value) is not None
+
+
+def to_decimal(value: str) -> Decimal:
+    """The exact value of a cell that :func:`_looks_numeric` accepts."""
+    return Decimal(value.replace(",", ""))
 
 
 def natural_sort_key(value: str) -> tuple:
@@ -436,6 +447,8 @@ def coerce_sort_key(
     if not value:
         return _BLANK_KEY
     if value[0] in "0123456789+-.":
+        if "," in value and _NUMERIC_RE.match(value):
+            value = value.replace(",", "")
         try:
             number = int(value)
         except ValueError:

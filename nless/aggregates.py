@@ -7,7 +7,7 @@ says something else about those rows: ``sum(amount)``, ``avg(amount)``,
 ``sum``, ``avg``, ``min`` and ``max`` use the cells that are numbers, in exact
 decimal arithmetic, so a sum is the sum of the cells as written.  A cell that
 is not a number is left out and counted, per group, as empty or as something
-else: a total that leaves ``1,200`` or ``N/A`` out must be able to say so.
+else: a total that leaves ``$5`` or ``N/A`` out must be able to say so.
 
 ``distinct`` counts the different cell texts in the group, an empty cell being
 one of them.
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from decimal import Context, Decimal, Inexact
 from typing import TYPE_CHECKING, Any, Iterable
 
-from .dataprocessing import _looks_numeric
+from .dataprocessing import _looks_numeric, to_decimal
 from .operations import round_average
 from .types import Column, ColumnType, MetadataColumn
 
@@ -149,7 +149,7 @@ class Accumulator:
             else:
                 self.blank += 1
             return
-        number = Decimal(cell)
+        number = to_decimal(cell)
         sums, _ = _contexts()
         self.total = sums.add(self.total, number)
         if sums.flags[Inexact]:

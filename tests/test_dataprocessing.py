@@ -10,12 +10,13 @@ from nless.dataprocessing import (
     sorted_tie_range,
     highlight_regex_patterns,
     highlight_search_matches,
+    infer_column_type,
     matches_all_filters,
     update_dedup_indices_after_insertion,
     update_dedup_indices_after_removal,
     update_sort_keys_for_line,
 )
-from nless.types import Filter
+from nless.types import ColumnType, Filter
 
 
 class TestCoerceToNumeric:
@@ -350,3 +351,20 @@ class TestMatchesAllFilters:
             )
             is True
         )
+
+
+class TestThousandsSeparators:
+    def test_sort_by_value_among_other_numbers(self):
+        cells = ["1,200", "900", "", "12,34", "-1,000", "1,000,000", "1100.5", "n/a"]
+        ordered = sorted(cells, key=lambda c: coerce_sort_key(c, ColumnType.NUMERIC))
+        assert ordered == [
+            "", "-1,000", "900", "1100.5", "1,200", "1,000,000", "12,34", "n/a",
+        ]  # fmt: skip
+
+    def test_large_integers_keep_every_digit(self):
+        low, high = "9,007,199,254,740,992", "9,007,199,254,740,993"
+        assert coerce_sort_key(low) < coerce_sort_key(high)
+
+    def test_make_a_column_numeric(self):
+        assert infer_column_type(["1,200", "3,400", "15"]) is ColumnType.NUMERIC
+        assert infer_column_type(["1,2", "3,4", "12,34"]) is ColumnType.STRING

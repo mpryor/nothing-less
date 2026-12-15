@@ -164,7 +164,8 @@ class TestUnknown:
         assert _value("empty != 5") is True
 
     @pytest.mark.parametrize(
-        "cell", ["1,234", "$5", "12%", "5ms", "nan", "inf", "0x1f"]
+        "cell",
+        ["1,2", "12,34", "0,123", "$5", "12%", "5ms", "nan", "inf", "0x1f"],
     )
     def test_only_plain_numbers_are_numbers(self, cell):
         assert compile_expr("v > 0").evaluate({"v": cell}.get) is None
@@ -175,12 +176,19 @@ class TestUnknown:
     def test_plain_numbers(self, cell):
         assert compile_expr("v > -10").evaluate({"v": cell}.get) is True
 
+    def test_thousands_separators(self):
+        cells = {"v": "1,234.50", "w": "1234.5"}.get
+        assert compile_expr("v * 2").text(cells) == "2469.00"
+        assert compile_expr("v == w").evaluate(cells) is True
+        assert compile_expr("v > 1000").evaluate(cells) is True
+
 
 class TestRejected:
     @pytest.mark.parametrize(
         "source, message",
         [
             ("", "empty expression"),
+            ("latency > 1,200", "1200 for 1,200"),
             ("latency >", "ends too early"),
             ("latency", "needs a condition"),
             ("latency + 1", "needs a condition"),

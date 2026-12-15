@@ -82,10 +82,13 @@ DEPTS = [
     "Ops[1]",
 ]
 REGIONS = ["east", "west", "north", "East", "", "c", "b,c", "a|b", "b", "north west"]
-# Read as numbers by nless (plain decimal notation, with or without exponent).
+# Read as numbers by nless: plain decimal notation, with or without exponent,
 NUMBERS = ["007", "1e3", "+5", "5.", ".5", "-3", "-0.5", "0", "5", "5.0", "2E2"]
+# and digits in groups of three.
+NUMBERS += ["1,200", "-12,345.67", "1,234,567"]
 # Not numbers to nless, though Python's float() or int() would read most.
-NOT_NUMBERS = ["n/a", "0x10", "NaN", "inf", "-inf", "1_000", "1,200", "$5", "5%", "-"]
+NOT_NUMBERS = ["n/a", "0x10", "NaN", "inf", "-inf", "1_000", "$5", "5%", "-"]
+NOT_NUMBERS += ["1,2", "12,34", "1200,000", "0,123", "1,200,"]
 DOMAINS = ["example.com", "Example.com", "corp.example.org", "mail.test"]
 NOTES = [
     "ok",
@@ -192,12 +195,24 @@ if os.environ.get("NLESS_RECONCILE_SEED"):
 
 # ── the oracle ───────────────────────────────────────────────────────
 
-# nless's rule for "this cell is a number": plain decimal notation.
+# nless's rule for "this cell is a number": plain decimal notation, or digits
+# in groups of three.
 _NUMBER = re.compile(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?")
 
 
 def _is_number(cell: str) -> bool:
-    return _NUMBER.fullmatch(cell) is not None
+    if "," not in cell:
+        return _NUMBER.fullmatch(cell) is not None
+    whole, _, rest = cell.lstrip("+-").partition(".")
+    first, *groups = whole.split(",")
+    return (
+        len(cell) - len(cell.lstrip("+-")) <= 1
+        and 1 <= len(first) <= 3
+        and first[0] != "0"
+        and all(len(g) == 3 for g in groups)
+        and (first + "".join(groups) + rest).isdecimal()
+        and not cell.endswith(".")
+    )
 
 
 def _as_nless_reads(cell: str) -> str:
@@ -228,7 +243,7 @@ class _Exact:
 
     def step(self, cell: str | None) -> None:
         if cell is not None and _is_number(cell):
-            self.values.append(Fraction(cell))
+            self.values.append(Fraction(cell.replace(",", "")))
 
     def result(self) -> Fraction:
         raise NotImplementedError
@@ -285,7 +300,7 @@ def _query(conn: sqlite3.Connection, sql: str) -> tuple[list[str], list[list[str
 
 def NUM(column: str) -> str:
     """SQL for the numeric value of a cell that is_num() accepts."""
-    return f"CAST({column} AS REAL)"
+    return f"CAST(REPLACE({column}, ',', '') AS REAL)"
 
 
 def HAS(column: str, text: str) -> str:
@@ -957,7 +972,7 @@ def _check_aggregate(data: Data, view_name: str, column: str) -> None:
     assert int(figures.get("skipped", 0)) == count - numeric
     # Exactly the sum of the cells as written, which SQLite's floating-point
     # SUM can only confirm to about 15 digits.
-    exact = sum((Fraction(c) for c in cells), Fraction(0))
+    exact = sum((Fraction(c.replace(",", "")) for c in cells), Fraction(0))
     assert Fraction(figures["Sum"]) == exact
     assert math.isclose(float(figures["Sum"]), total, rel_tol=1e-9, abs_tol=1e-6)
     assert float(figures["Min"]) == low

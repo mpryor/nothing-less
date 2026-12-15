@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Context, Decimal
 
+from .dataprocessing import _looks_numeric, to_decimal
 from .timebucket import WindowError, bucket_start, parse_window
 
 Value = Decimal | str | bool | None
@@ -42,7 +43,6 @@ BOOL = "condition"
 CELL = "column"  # a cell: text that is read as a number when it looks like one
 
 _CTX = Context(prec=34)
-_NUMERIC_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _TOKEN_RE = re.compile(
     r"""\s*(?:
         (?P<num>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)
@@ -118,16 +118,17 @@ def format_value(value: Value) -> str:
 def to_number(value: Value) -> Decimal | None:
     """Read a cell as a number, or None when it is not one.
 
-    Only plain decimal notation counts: no thousands separators, units,
-    currency signs or percent signs, and not ``nan`` or ``inf``.
+    Decimal notation counts, with or without thousands separators
+    (``1,200``): no units, currency signs or percent signs, and not ``nan``
+    or ``inf``.
     """
     if value.__class__ is Decimal:
         return value  # type: ignore[return-value]
     if value.__class__ is not str:
         return None
     text = value.strip()  # type: ignore[union-attr]
-    if _NUMERIC_RE.fullmatch(text):
-        return Decimal(text)
+    if _looks_numeric(text):
+        return to_decimal(text)
     return None
 
 
@@ -420,6 +421,11 @@ class _Parser:
         node = self.or_()
         tok = self.peek()
         if tok is not None:
+            if tok[1] == "," and self.tokens[self.i - 1][0] == "num":
+                raise ExprError(
+                    "unexpected ','; write a number without thousands "
+                    "separators, such as 1200 for 1,200"
+                )
             raise ExprError(f"unexpected '{tok[1]}'")
         return node
 

@@ -186,7 +186,7 @@ This is equivalent to `SELECT customer, status, COUNT(*) FROM orders GROUP BY cu
 This is `SELECT status, COUNT(*), SUM(quantity), AVG(price) FROM orders GROUP BY status`. The functions are `sum`, `avg`, `min`, `max` and `distinct`.
 
 !!! tip "When a cell isn't a number"
-    Sums add the cells that are numbers, as decimals, and leave the rest out. If a `quantity` cell held `n/a` or `1,200`, nless would warn you when the buffer opens and name an example, and `=` would list how many cells were left out. See [Aggregates per group](keybindings.md#aggregates-per-group).
+    Sums add the cells that are numbers, as decimals, and leave the rest out. If a `quantity` cell held `n/a` or `$5`, nless would warn you when the buffer opens and name an example, and `=` would list how many cells were left out. See [Aggregates per group](keybindings.md#aggregates-per-group).
 
 ---
 
