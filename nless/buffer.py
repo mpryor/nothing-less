@@ -23,6 +23,7 @@ from .dataprocessing import (
     build_composite_key,
     coerce_sort_key,
     find_sorted_insert_index,
+    sorted_tie_range,
     highlight_regex_patterns,
     matches_all_filters,
     strip_markup,
@@ -758,9 +759,11 @@ class NlessBuffer(
             dedup_map[key] = cells
             self.query.count_by_column_key[key] += 1
         deduped_rows = []
+        self.cache.group_rank = {}
         for idx, (k, cells) in enumerate(dedup_map.items()):
             cells = [str(self.query.count_by_column_key[k])] + cells
             self.cache.dedup_key_to_row_idx[k] = idx
+            self.cache.group_rank[k] = idx  # dict order: first seen first
             deduped_rows.append(cells)
         return deduped_rows
 
@@ -1090,6 +1093,7 @@ class NlessBuffer(
             self.query.current_match_index = -1
             self.query.count_by_column_key = defaultdict(lambda: 0)
             self.cache.dedup_key_to_row_idx = {}
+            self.cache.group_rank = {}
             self.cache.sort_keys = []
 
             filtered_rows, rows_with_inconsistent_length = self._filter_rows(
@@ -1669,7 +1673,53 @@ class NlessBuffer(
             return new_cells, row_idx, self.displayed_rows[row_idx]
 
         self.query.count_by_column_key[new_key] = 1
+        self.cache.group_rank.setdefault(new_key, len(self.cache.group_rank))
         return cells, None, None
+
+    def _group_insert_index(self, cells: list[str], old_index: int | None) -> int:
+        """Where a group's row belongs once its old row, if any, is removed.
+
+        Groups that tie on the sort key (every group, when there is no sort)
+        stay in the order they were first seen.  A full rebuild gives that
+        order, so a grouped view built up row by row matches one built in a
+        single pass instead of depending on which group was updated last.
+        """
+        sort_col = self._get_sort_column_obj()
+        col_type = sort_col.effective_type if sort_col else None
+        fmt_hint = sort_col.datetime_fmt_hint if sort_col else None
+        from .types import ColumnType
+
+        if col_type == ColumnType.AUTO:
+            col_type = None
+        lo, hi = sorted_tie_range(
+            cells,
+            self.cache.sort_keys,
+            self.query.sort_column,
+            self.query.sort_reverse,
+            self._get_col_idx_by_name,
+            num_displayed_rows=len(self.displayed_rows),
+            column_type=col_type,
+            fmt_hint=fmt_hint,
+        )
+        if old_index is None:
+            return hi  # a new group was first seen last
+
+        # Positions as they will be with the old row gone.  The old row is
+        # still in place here, so skip over it when looking rows up.
+        lo -= old_index < lo
+        hi -= old_index < hi
+        rows = self.displayed_rows
+        rank = self.cache.group_rank
+        mine = rank.get(self._build_composite_key(cells), len(rank))
+        while lo < hi:
+            mid = (lo + hi) // 2
+            row = rows[mid if mid < old_index else mid + 1]
+            key = self._build_composite_key(row, render_position=True)
+            if rank.get(key, -1) < mine:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo
 
     def _find_sorted_insert_index(self, cells: list[str]) -> int:
         """Find the insertion index for a row based on the current sort."""

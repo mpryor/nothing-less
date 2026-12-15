@@ -494,6 +494,9 @@ class CacheState:
     col_render_idx: dict[str, int] = field(default_factory=dict)
     sorted_visible_columns: list = field(default_factory=list)
     dedup_key_to_row_idx: dict[str, int] = field(default_factory=dict)
+    # Group key -> the order groups were first seen in.  Groups that tie on
+    # the sort key are kept in this order.
+    group_rank: dict[str, int] = field(default_factory=dict)
 
     def invalidate(self) -> None:
         """Full invalidation. Forces reparse on next rebuild.

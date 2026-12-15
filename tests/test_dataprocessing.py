@@ -7,6 +7,7 @@ from nless.dataprocessing import (
     coerce_sort_key,
     coerce_to_numeric,
     find_sorted_insert_index,
+    sorted_tie_range,
     highlight_regex_patterns,
     highlight_search_matches,
     matches_all_filters,
@@ -133,6 +134,33 @@ class TestFindSortedInsertIndex:
             ["3"], [1, 2, 4, 5], "col", True, self._lookup, self._identity, 4
         )
         assert idx == 2  # len(sort_keys) - bisect_left = 4 - 2 = 2
+
+    def test_ascending_tie_goes_after_the_rows_it_ties_with(self):
+        # A full (stable) sort leaves equal rows in arrival order, so a row
+        # inserted later must land after its ties, not before them.
+        idx = find_sorted_insert_index(
+            ["2"], [1, 2, 2, 5], "col", False, self._lookup, self._identity, 4
+        )
+        assert idx == 3
+
+    def test_descending_tie_goes_after_the_rows_it_ties_with(self):
+        # Displayed 5, 2, 2, 1: the new 2 goes below the two already shown.
+        idx = find_sorted_insert_index(
+            ["2"], [1, 2, 2, 5], "col", True, self._lookup, self._identity, 4
+        )
+        assert idx == 3
+
+    def test_tie_range(self):
+        args = (["2"], [1, 2, 2, 5], "col")
+        assert sorted_tie_range(*args, False, self._lookup, self._identity, 4) == (1, 3)
+        assert sorted_tie_range(*args, True, self._lookup, self._identity, 4) == (1, 3)
+        assert sorted_tie_range(
+            ["3"], [1, 2, 2, 5], "col", True, self._lookup, self._identity, 4
+        ) == (1, 1)
+        # With no sort every row ties.
+        assert sorted_tie_range(
+            ["x"], [], None, False, self._lookup, self._identity, 7
+        ) == (0, 7)
 
     def test_numeric_coercion(self):
         idx = find_sorted_insert_index(

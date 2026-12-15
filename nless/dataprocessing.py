@@ -433,6 +433,36 @@ def build_composite_key(
     return ",".join(parts)
 
 
+def sorted_tie_range(
+    cells: list[str],
+    sort_keys: list,
+    sort_column: str | None,
+    sort_reverse: bool,
+    col_lookup_fn: ColLookupFn,
+    strip_markup_fn: StripMarkupFn = strip_markup,
+    num_displayed_rows: int = 0,
+    column_type: ColumnType | None = None,
+    fmt_hint: str | None = None,
+) -> tuple[int, int]:
+    """Display positions [start, end) of the rows this row's sort key ties with.
+
+    With no sort every row ties, so the range is the whole table.
+    """
+    if sort_column is None:
+        return 0, num_displayed_rows
+
+    data_sort_col_idx = col_lookup_fn(sort_column, False)
+
+    raw_key = strip_markup_fn(str(cells[data_sort_col_idx]))
+    sort_key = coerce_sort_key(raw_key, column_type, fmt_hint)
+
+    lo = bisect.bisect_left(sort_keys, sort_key)
+    hi = bisect.bisect_right(sort_keys, sort_key)
+    if sort_reverse:
+        return len(sort_keys) - hi, len(sort_keys) - lo
+    return lo, hi
+
+
 def find_sorted_insert_index(
     cells: list[str],
     sort_keys: list,
@@ -444,19 +474,24 @@ def find_sorted_insert_index(
     column_type: ColumnType | None = None,
     fmt_hint: str | None = None,
 ) -> int:
-    """Find the insertion index for a row based on current sort state."""
-    if sort_column is None:
-        return num_displayed_rows
+    """Find the insertion index for a row based on current sort state.
 
-    data_sort_col_idx = col_lookup_fn(sort_column, False)
-
-    raw_key = strip_markup_fn(str(cells[data_sort_col_idx]))
-    sort_key = coerce_sort_key(raw_key, column_type, fmt_hint)
-
-    idx = bisect.bisect_left(sort_keys, sort_key)
-    if sort_reverse:
-        return len(sort_keys) - idx
-    return idx
+    A row goes after the rows it ties with, ascending or descending.  That is
+    where a full sort leaves it (the sort is stable, so ties stay in arrival
+    order), which keeps a table built row by row identical to one built in a
+    single pass.
+    """
+    return sorted_tie_range(
+        cells,
+        sort_keys,
+        sort_column,
+        sort_reverse,
+        col_lookup_fn,
+        strip_markup_fn,
+        num_displayed_rows,
+        column_type,
+        fmt_hint,
+    )[1]
 
 
 def update_dedup_indices_after_removal(

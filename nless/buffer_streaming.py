@@ -707,15 +707,14 @@ class StreamingMixin:
         is_dedup_update = old_index is not None
         data_cells = list(cells)  # snapshot before alignment (data-position order)
         try:
-            new_index = self._find_sorted_insert_index(cells)
+            if self.query.unique_column_names:
+                # Allows for the group's old row, which is still in place
+                # here and is removed before the insert below.
+                new_index = self._group_insert_index(cells, old_index)
+            else:
+                new_index = self._find_sorted_insert_index(cells)
         except TypeError as e:
             raise SortKeyMismatchError() from e
-        if old_index is not None and old_index < new_index:
-            # The index was found with the group's old row still in place.
-            # That row is removed before the insert, so everything after it
-            # moves up one.  Without this the group index points one past
-            # the row, and the next line for the group adds a duplicate.
-            new_index -= 1
 
         try:
             cells = self._align_cells_to_visible_columns([cells])[0]
