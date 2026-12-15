@@ -27,8 +27,9 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
-from .dataprocessing import first_rejecting_filter, strip_markup
+from .dataprocessing import cell_getter, first_rejecting_filter, strip_markup
 from .delimiter import flatten_json_lines, split_line
+from .expr import BOOL, NUM
 from .types import Column, Filter, MetadataColumn
 
 if TYPE_CHECKING:
@@ -161,8 +162,10 @@ def _delimiter_label(delimiter: Any) -> str:
 
 
 def _filter_label(f: Filter) -> str:
+    if f.expr is not None:
+        return f"where {f.text}"
     where = f.column if f.column is not None else "any column"
-    return f"{where} {'!~' if f.exclude else '=~'} /{f.pattern.pattern}/"
+    return f"{where} {'!~' if f.exclude else '=~'} /{f.text}/"
 
 
 def _example(line: str) -> str:
@@ -270,8 +273,8 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             unverified.append(
                 f"a filter on '{f.column}' cannot be recounted from the source lines"
             )
-    if s.metadata_on_screen and any(f.column is None for f in s.filters):
-        countable = [f for f in countable if f.column is not None]
+    if s.metadata_on_screen and any(f.any_column for f in s.filters):
+        countable = [f for f in countable if not f.any_column]
         unverified.append(
             "an any-column filter also searches "
             + " and ".join(f"'{m}'" for m in s.metadata_on_screen)
@@ -302,6 +305,17 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
     n_unparsed = n_blank = 0
     unparsed_examples: list[str] = []
     filter_drops = [0] * len(countable)
+    # Rows an expression filter left out because it could not be evaluated
+    # (text where a number was needed, an empty cell), per filter.
+    not_evaluated = [0] * len(countable)
+    not_evaluated_examples: list[list[str]] = [[] for _ in countable]
+    # Computed columns whose empty cells mean "could not be evaluated"
+    expr_columns = [
+        {"name": strip_markup(c.name), "expr": c.expr, "idx": c.data_position - shift}
+        for c in columns
+        if c.expr is not None and c.expr.kind in (NUM, BOOL)
+    ]
+    expr_empty = [0] * len(expr_columns)
     kept = 0
     delimiter, positions = s.delimiter, s.column_positions
 
@@ -327,8 +341,19 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             )
             if rejected is not None:
                 filter_drops[rejected] += 1
+                expr = countable[rejected].expr
+                if (
+                    expr is not None
+                    and expr.evaluate(cell_getter(cells, lookup, shift)) is None
+                ):
+                    not_evaluated[rejected] += 1
+                    if len(not_evaluated_examples[rejected]) < MAX_EXAMPLES:
+                        not_evaluated_examples[rejected].append(_example(line))
                 continue
         kept += 1
+        for n, entry in enumerate(expr_columns):
+            if cells[entry["idx"]] == "":
+                expr_empty[n] += 1
         for entry in extracts.values():
             if entry["pattern"].match(cells[entry["idx"]]) is None:
                 entry["n"] += 1
@@ -342,8 +367,19 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
     if unparsed_examples:
         extra["examples"] = unparsed_examples
     drop("parse", detail, n_unparsed, **extra)
-    for f, n in zip(countable, filter_drops):
-        drop("filter", _filter_label(f), n)
+    for i, (f, n) in enumerate(zip(countable, filter_drops)):
+        extra = {}
+        if not_evaluated[i]:
+            extra["not_evaluated"] = not_evaluated[i]
+            extra["examples"] = not_evaluated_examples[i]
+        drop("filter", _filter_label(f), n, **extra)
+
+    for entry, n in zip(expr_columns, expr_empty):
+        if n:
+            notes.append(
+                f"column '{entry['name']}' = {entry['expr'].source}: could not be "
+                f"evaluated for {n:,} of {kept:,} rows, which have an empty value"
+            )
 
     for entry in extracts.values():
         if entry["n"]:
@@ -555,6 +591,8 @@ def format_accounting(result: dict[str, Any]) -> list[str]:
         }[step["step"]]
         if step.get("blank"):
             label += f", {step['blank']:,} of them blank"
+        if step.get("not_evaluated"):
+            label += f", {step['not_evaluated']:,} of them could not be evaluated"
         lines.append(f"  −{step['dropped']:,} {label}  → {step['rows_out']:,} left")
         for example in step.get("examples", []):
             lines.append(f"      e.g. {example}")

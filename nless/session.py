@@ -44,6 +44,7 @@ class SessionComputedColumn:
     delimiter_regex_flags: int = 0  # re flags for regex delimiter
     kv_key: str = ""  # key name for kv delimiter mode
     kv_separator: str = ""  # separator between kv pairs
+    expr: str | None = None  # expression source for a :let column
 
 
 @dataclass
@@ -52,6 +53,7 @@ class SessionFilter:
     pattern: str  # regex pattern string
     exclude: bool
     flags: int = 0  # re flags (e.g. re.IGNORECASE)
+    expr: str | None = None  # expression source for a :where filter
 
 
 @dataclass
@@ -142,6 +144,13 @@ def capture_buffer_state(buf: NlessBuffer) -> SessionBufferState:
     # Filters
     filters = []
     for f in buf.query.filters:
+        if f.expr is not None:
+            filters.append(
+                SessionFilter(
+                    column=None, pattern="", exclude=False, expr=f.expr.source
+                )
+            )
+            continue
         filters.append(
             SessionFilter(
                 column=f.column,
@@ -171,7 +180,17 @@ def capture_buffer_state(buf: NlessBuffer) -> SessionBufferState:
                 datetime_display_fmt=col.datetime_display_fmt,
             )
         )
-        if col.computed and (col.col_ref or col.json_ref):
+        if col.expr is not None:
+            computed_columns.append(
+                SessionComputedColumn(
+                    name=col.name,
+                    col_ref="",
+                    col_ref_index=-1,
+                    json_ref="",
+                    expr=col.expr.source,
+                )
+            )
+        elif col.computed and (col.col_ref or col.json_ref):
             cc_delim = None
             cc_delim_regex = None
             if isinstance(col.delimiter, re.Pattern):
@@ -262,6 +281,7 @@ def _apply_session_computed_columns(
     """Replay computed columns (column splits & JSON extractions)."""
     if not state.computed_columns:
         return
+    from .expr import ExprError, compile_expr
     from .types import Column, MetadataColumn
 
     existing_names = {c.name for c in buf.current_columns}
@@ -276,6 +296,15 @@ def _apply_session_computed_columns(
     for sc in state.computed_columns:
         if sc.name in existing_names:
             continue
+        expr = None
+        if sc.expr is not None:
+            try:
+                expr = compile_expr(
+                    sc.expr, lambda n: n if n in existing_names else None
+                )
+            except ExprError as e:
+                skipped.append(f"computed column '{sc.name}' ({e})")
+                continue
         if sc.col_ref and sc.col_ref not in existing_names:
             skipped.append(
                 f"computed column '{sc.name}' (source '{sc.col_ref}' not found)"
@@ -300,6 +329,7 @@ def _apply_session_computed_columns(
                 json_ref=sc.json_ref,
                 kv_key=sc.kv_key,
                 kv_separator=sc.kv_separator,
+                expr=expr,
             )
         )
         existing_names.add(sc.name)
@@ -317,10 +347,23 @@ def _apply_session_filters(
     buf: NlessBuffer, state: SessionBufferState, skipped: list[str]
 ) -> None:
     """Apply saved filter state."""
+    from .expr import ExprError, compile_condition
     from .types import Filter
 
     filters_to_apply = []
     for f in state.filters:
+        if f.expr is not None:
+            col_names = {c.name for c in buf.current_columns}
+            try:
+                expr = compile_condition(
+                    f.expr, lambda n: n if n in col_names else None
+                )
+            except ExprError as e:
+                # Not applied: the view shows more rows than when it was saved
+                skipped.append(f"filter where {f.expr} ({e})")
+                continue
+            filters_to_apply.append(Filter.where(expr))
+            continue
         if f.column:
             col_names = {c.name for c in buf.current_columns}
             if f.column not in col_names:
@@ -505,6 +548,7 @@ def _deserialize_buffer_state(b: dict) -> SessionBufferState:
                 pattern=f["pattern"],
                 exclude=f.get("exclude", False),
                 flags=f.get("flags", 0),
+                expr=f.get("expr"),
             )
             for f in b.get("filters", [])
         ],

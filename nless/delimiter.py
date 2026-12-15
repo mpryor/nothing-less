@@ -5,6 +5,7 @@ from io import StringIO
 
 from rich.markup import escape as rich_escape
 
+from .dataprocessing import strip_markup
 from .types import Column, MetadataColumn
 
 
@@ -99,6 +100,7 @@ def split_line(
                 or c.col_ref
                 or c.substitution
                 or c.datetime_display_fmt
+                or c.expr
                 for c in columns
             )
         )
@@ -124,6 +126,25 @@ def split_line(
     computed_values: dict[str, str] = {}
     for i, col in enumerate(sorted_columns):
         pos = col.data_position - count_metadata_columns
+        if col.expr is not None:
+
+            def get(name: str) -> str | None:
+                if name in computed_values:
+                    return computed_values[name]
+                for c in sorted_columns:
+                    if c.name == name or strip_markup(c.name) == name:
+                        idx = c.data_position - count_metadata_columns
+                        if c.computed or not 0 <= idx < len(cells):
+                            return None
+                        return cells[idx]
+                return None
+
+            # An expression that cannot be evaluated for this row (text
+            # where a number is needed, say) leaves the cell empty.
+            value = col.expr.text(get).replace("[", "\\[").replace("\t", "  ")
+            computed_values[col.name] = value
+            computed.append((pos, value))
+            continue
         if col.delimiter and col.delimiter == "json":
             json_path = col.json_ref.split(".")
             ref_cell = _find_ref_column_cell(

@@ -82,6 +82,7 @@ When a pivot is active, the view focuses on just the key columns and `count`. If
 | `E` | Exclude the current column by the highlighted cell |
 | `\|` | Filter ALL columns and prompt for a filter |
 | `&` | Apply the current search as a filter across all columns |
+| `:where <condition>` | Filter by an expression over several columns, e.g. `:where latency > 500 && status != 200` (see [Expressions](#expressions)) |
 | `@` | Set a time window to show only recent rows (e.g. `5m`, `1h`, `30s`). Append `+` for rolling mode (e.g. `5m+`). Prefix with a column name to filter by parsed timestamps (e.g. `timestamp 5m`). Use `->` to convert a column's format (e.g. `timestamp -> relative`, `ts -> UTC>US/Eastern %H:%M`) |
 
 ## Searching & Highlighting
@@ -198,6 +199,8 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `sort <col> [asc\|desc]` | | Sort by column name (cycles if no direction given) |
 | `filter <col> <pat>` | `f` | Filter column by pattern |
 | `exclude <col> <pat>` | `e` | Exclude matches from column |
+| `where <condition>` | | Keep rows that meet a condition, e.g. `where latency > 500 && status != 200` (see [Expressions](#expressions)) |
+| `let <name> = <expr>` | `add-column` | Add a column computed from other columns, e.g. `let secs = latency / 1000` |
 | `w [path]` | `write` | Write buffer to file (prompts if no path) |
 | `o <path>` | `open` | Open file in a new group |
 | `q` | `quit` | Close buffer or quit |
@@ -212,6 +215,43 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `delmark <a-z>` | `delmarks` | Delete mark(s) (e.g. `:delmark a` or `:delmark abc`) |
 | `delmarks!` | | Delete all marks |
 | `help` | | Show the help screen |
+
+### Expressions
+
+`:where` and `:let` take an expression over the columns of a row. Each opens a new buffer, like the other filters.
+
+```
+:where latency > 500 && status != 200
+:where contains(lower(msg), "timeout") or code =~ "^5"
+:let seconds = latency / 1000
+:let slow = latency > 500
+```
+
+| Syntax | Meaning |
+|--------|---------|
+| `latency`, `` `response time` `` | A column. Use backticks when the name has spaces or punctuation. Names ignore case. |
+| `500`, `1.5`, `"text"`, `'text'` | A number, or quoted text (no escapes; use the other quote to include one) |
+| `+` `-` `*` `/` | Arithmetic. It is exact decimal arithmetic: `0.1 + 0.2` is `0.3`. |
+| `==` `!=` `<` `<=` `>` `>=` | Comparison (`=` also means `==`) |
+| `=~` `!~` | Matches / does not match a quoted regex, ignoring case, like the `f` filter |
+| `&&` `\|\|` `!` | And, or, not. The words `and`, `or`, `not` work too. |
+| `contains(a, b)` `startswith(a, b)` `endswith(a, b)` | Text tests, case-sensitive |
+| `len(a)` `upper(a)` `lower(a)` | Text length and case |
+| `abs(x)` `round(x, digits)` | `round` rounds halves away from zero, as a spreadsheet does |
+
+How values are compared:
+
+- A column compared with a number is compared as a number: `status != 200`.
+- A column compared with quoted text is compared as text, exactly: `zip == "01234"`, `date >= "2026-01-01"`.
+- Two columns are compared as numbers when both cells are numbers, otherwise as text.
+- Only plain numbers count as numbers. `1,234`, `$5`, `12%` and `5ms` are text.
+
+Expressions are strict, so a wrong number is never produced quietly:
+
+- Mistakes are rejected when you press Enter. For example `status > "500"` is refused, because quoted text would be compared alphabetically (where `1000` sorts before `500`).
+- When a row can't be evaluated (text or an empty cell where a number is needed, or division by zero), the result is unknown. `:where` leaves that row out and `:let` leaves the cell empty. nless warns you when this happens, and [row accounting](#row-accounting) (`=`) reports how many rows it affected, with examples.
+- A cell that isn't a number is never equal to a number, so `status != 200` keeps a row whose status is `n/a`. Whether it is greater or less is unknown, so `status > 200` leaves that row out and reports it.
+- The columns nless adds itself (`count`, arrival time, source) can't be used in expressions.
 
 ---
 

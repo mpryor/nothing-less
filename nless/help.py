@@ -322,6 +322,16 @@ class HelpScreen(ModalScreen):
             ("sort <col> [asc|desc]", "", "Sort by column name"),
             ("filter <col> <pat>", "f", "Filter column by pattern"),
             ("exclude <col> <pat>", "e", "Exclude matches from column"),
+            (
+                "where <condition>",
+                "",
+                "Filter by expression: latency > 500 && code != 200",
+            ),
+            (
+                "let <name> = <expr>",
+                "add-column",
+                "Add a computed column: secs = ms / 1000",
+            ),
             ("clear", "reset", "Reset sort, search, and columns"),
             ("", "", ""),
             ("Columns", "", ""),

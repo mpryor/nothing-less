@@ -81,10 +81,12 @@ def build_status_text(
         filter_descriptions = []
         for f in filters:
             prefix = "!" if f.exclude else ""
-            if f.column is None:
-                filter_descriptions.append(f"{prefix}any='{f.pattern.pattern}'")
+            if f.expr is not None:
+                filter_descriptions.append(f"where {f.text}")
+            elif f.column is None:
+                filter_descriptions.append(f"{prefix}any='{f.text}'")
             else:
-                filter_descriptions.append(f"{prefix}{f.column}='{f.pattern.pattern}'")
+                filter_descriptions.append(f"{prefix}{f.column}='{f.text}'")
         filter_text = f"{filter_prefix}: " + ", ".join(filter_descriptions)
 
     if search_term is not None:

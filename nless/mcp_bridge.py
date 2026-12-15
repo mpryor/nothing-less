@@ -113,6 +113,18 @@ _TAB = {
     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing",
 }
 
+_EXPR_HELP = (
+    "Expression syntax: column names (in `backticks` if they have spaces or "
+    "punctuation), numbers, 'quoted text'; + - * /; == != < <= > >=; "
+    "=~ and !~ with a quoted case-insensitive regex; && || ! (or and/or/not); "
+    "contains(a, b), startswith(a, b), endswith(a, b), len(a), upper(a), lower(a), "
+    "abs(x), round(x, digits). Arithmetic is exact decimal. A row whose cells "
+    "cannot be evaluated (text or an empty cell where a number is needed, "
+    "division by zero) is left out by 'where' and gets an empty value from "
+    "'compute'; the accounting reports how many rows that was as 'not_evaluated'. "
+    "Quote a value to compare it as text: zip == '01234'."
+)
+
 _ACCOUNTING_HELP = (
     "'accounting' is an independent recount from the source lines: every line is either a "
     "header, not parsed, removed by a named filter, or in the view. 'steps' gives rows in / "
@@ -221,6 +233,31 @@ TOOLS: list[dict] = [
                         "required": ["column", "pattern"],
                     },
                 },
+                "compute": {
+                    "type": "array",
+                    "description": (
+                        "Add columns computed from the row's other columns, applied after "
+                        "extract and before filters. E.g. [{name: 'kb', expr: 'bytes / 1024'}]. "
+                        + _EXPR_HELP
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "New column"},
+                            "expr": {"type": "string", "description": "Expression"},
+                        },
+                        "required": ["name", "expr"],
+                    },
+                },
+                "where": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Conditions a row must meet, e.g. ['latency > 500 && status != 200']. "
+                        "Use this for numeric comparisons and compound conditions; use "
+                        "'filters' for a plain regex on one column. " + _EXPR_HELP
+                    ),
+                },
                 "filters": {
                     "type": "array",
                     "items": {
@@ -299,7 +336,9 @@ TOOLS: list[dict] = [
 _SPEC_KEYS = (
     "name",
     "extract",
+    "compute",
     "filters",
+    "where",
     "unique",
     "sort",
     "sort_desc",

@@ -138,6 +138,7 @@ class ColumnMixin:
             or c.col_ref
             or c.substitution
             or c.datetime_display_fmt
+            or c.expr
             for c in self.current_columns
         )
         self._has_source_column = any(

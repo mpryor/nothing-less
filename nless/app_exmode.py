@@ -3,11 +3,29 @@
 from __future__ import annotations
 
 import difflib
+import logging
+import re
+import threading
 from typing import TYPE_CHECKING
 
+from .accounting import account_buffer
 from .app_substitute import _parse_substitution, apply_substitution
+from .control import (
+    add_expr_column,
+    add_where_filter,
+    check_expr_column,
+    expr_resolver,
+)
 from .dataprocessing import strip_markup
+from .expr import ExprError, compile_condition
 from .types import UpdateReason
+
+logger = logging.getLogger(__name__)
+
+# ``name = expression``; the name may be quoted to hold spaces.
+_LET_RE = re.compile(
+    r"""\s*(?:`([^`]+)`|"([^"]+)"|([^\s=`"]+))\s*=(?![=~])\s*(\S.*)""", re.DOTALL
+)
 
 if TYPE_CHECKING:
     from .app import NlessApp
@@ -26,6 +44,10 @@ _COMMAND_ALIASES: dict[str, str] = {
     "f": "filter",
     "exclude": "exclude",
     "e": "exclude",
+    "where": "where",
+    "let": "let",
+    "add-column": "let",
+    "addcol": "let",
     "w": "write",
     "write": "write",
     "o": "open",
@@ -62,7 +84,7 @@ class ExModeMixin:
         from .suggestions import ExModeSuggestionProvider
 
         self._create_prompt(
-            "Ex command (s/, sort, filter, w, q, help, ...)",
+            "Ex command (s/, sort, filter, where, let, w, q, help, ...)",
             "exmode_input",
             provider=ExModeSuggestionProvider(self),
             prefix=":",
@@ -290,6 +312,93 @@ class ExModeMixin:
             return False
         self._perform_filter(pattern, strip_markup(col.name), exclude=True)
         return None
+
+    def _cmd_where(self: NlessApp, args: str) -> bool | None:
+        """Filter rows by an expression over their columns."""
+        source = args.strip()
+        if not source:
+            self.notify(
+                "Usage: where <condition>, e.g. where latency > 500 && status != 200",
+                severity="error",
+            )
+            return False
+        try:
+            compile_condition(source, expr_resolver(self._get_current_buffer()))
+        except ExprError as e:
+            self.notify(f"where: {e}", severity="error")
+            return False
+
+        self._copy_buffer_async(
+            lambda new_buffer: add_where_filter(new_buffer, source),
+            f"+w:{source}",
+            after_add_fn=self._warn_not_evaluated,
+            reason=UpdateReason.FILTER,
+            done_reason="Filtered",
+        )
+        return None
+
+    def _cmd_let(self: NlessApp, args: str) -> bool | None:
+        """Add a column computed from other columns by an expression."""
+        m = _LET_RE.fullmatch(args)
+        if m is None:
+            self.notify(
+                "Usage: let <name> = <expression>, e.g. let seconds = latency / 1000",
+                severity="error",
+            )
+            return False
+        name = m.group(1) or m.group(2) or m.group(3)
+        source = m.group(4).strip()
+        try:
+            check_expr_column(self._get_current_buffer(), name, source)
+        except ExprError as e:
+            self.notify(f"let: {e}", severity="error")
+            return False
+
+        self._copy_buffer_async(
+            lambda new_buffer: add_expr_column(new_buffer, name, source),
+            f"+c:{name}",
+            after_add_fn=self._warn_not_evaluated,
+            reason=UpdateReason.LOADING,
+            done_reason="Column added",
+        )
+        return None
+
+    def _warn_not_evaluated(self: NlessApp, buffer) -> None:
+        """Say so when an expression could not be evaluated for some rows.
+
+        Those rows are left out by ``:where`` and get an empty cell from
+        ``:let``; neither should happen without the user hearing about it.
+        Uses the row accounting recount, off the UI thread.
+        """
+
+        def run() -> None:
+            try:
+                result = account_buffer(buffer, self.call_from_thread)
+            except Exception:
+                logger.debug("expression check failed", exc_info=True)
+                return
+            messages = [
+                f"{step['detail']}: {step['not_evaluated']:,} "
+                f"row{'s' if step['not_evaluated'] != 1 else ''} could not be "
+                "evaluated and were left out"
+                for step in result["steps"]
+                if step.get("not_evaluated")
+            ]
+            messages += [n for n in result["notes"] if "could not be evaluated" in n]
+            if not messages:
+                return
+            try:
+                self.call_from_thread(
+                    self.notify,
+                    "\n".join(messages) + "\nPress = for the full row accounting.",
+                    title="Expression",
+                    severity="warning",
+                    timeout=15,
+                )
+            except RuntimeError:  # the app is shutting down
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _cmd_clear(self: NlessApp, args: str) -> None:
         """Reset sort, search, and column visibility."""
@@ -557,6 +666,8 @@ _COMMAND_HANDLERS: dict[str, callable] = {
     "sort": ExModeMixin._cmd_sort,
     "filter": ExModeMixin._cmd_filter,
     "exclude": ExModeMixin._cmd_exclude,
+    "where": ExModeMixin._cmd_where,
+    "let": ExModeMixin._cmd_let,
     "write": ExModeMixin._cmd_write,
     "open": ExModeMixin._cmd_open,
     "quit": ExModeMixin._cmd_quit,

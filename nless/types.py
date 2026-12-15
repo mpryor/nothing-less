@@ -59,6 +59,8 @@ class ListView(Sequence[str]):
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from .expr import Expr
+
 
 class ColumnType(Enum):
     AUTO = "auto"
@@ -170,9 +172,31 @@ class BufferProtocol(Protocol):
 
 @dataclass
 class Filter:
+    """One row filter: a regex on a column (or any column), or an expression.
+
+    An expression filter has ``expr`` set and no ``column`` or ``pattern``.
+    """
+
     column: str | None  # None means any column
-    pattern: re.Pattern[str]
+    pattern: re.Pattern[str] | None
     exclude: bool = False
+    expr: "Expr | None" = None
+
+    @classmethod
+    def where(cls, expr: "Expr") -> "Filter":
+        return cls(column=None, pattern=None, expr=expr)
+
+    @property
+    def any_column(self) -> bool:
+        """True for a regex filter that searches every column."""
+        return self.column is None and self.expr is None
+
+    @property
+    def text(self) -> str:
+        """What the filter matches on: the regex or the expression source."""
+        if self.expr is not None:
+            return self.expr.source
+        return self.pattern.pattern if self.pattern is not None else ""
 
 
 @dataclass
@@ -224,6 +248,7 @@ class Column:
     datetime_display_fmt: str | None = (
         None  # target display format for converted DATETIME columns
     )
+    expr: "Expr | None" = None  # computed from other columns by an expression
 
     @property
     def effective_type(self) -> "ColumnType":

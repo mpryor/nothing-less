@@ -587,6 +587,25 @@ def highlight_regex_patterns(
     return result
 
 
+def cell_getter(
+    cells: list[str], col_lookup_fn: ColLookupFn, offset: int = 0
+) -> Callable[[str], str | None]:
+    """Return ``name -> cell`` for one row, for evaluating an expression.
+
+    *offset* is 1 when *cells* has no count cell but the column positions
+    include one.  An unknown column or a short row gives None.
+    """
+
+    def get(name: str) -> str | None:
+        idx = col_lookup_fn(name, False)
+        if idx is None:
+            return None
+        idx -= offset
+        return cells[idx] if 0 <= idx < len(cells) else None
+
+    return get
+
+
 def matches_all_filters(
     cells: list[str],
     filters: list[Filter],
@@ -607,6 +626,11 @@ def matches_all_filters(
     if not filters:
         return True
     for f in filters:
+        if f.expr is not None:
+            offset = 1 if adjust_for_count and has_unique_columns else 0
+            if not f.expr.matches(cell_getter(cells, col_lookup_fn, offset)):
+                return False
+            continue
         if f.column is None:
             if any_column_skip:
                 offset = 1 if adjust_for_count and has_unique_columns else 0
@@ -646,6 +670,10 @@ def first_rejecting_filter(
     """
     offset = 1 if adjust_for_count and has_unique_columns else 0
     for i, f in enumerate(filters):
+        if f.expr is not None:
+            if not f.expr.matches(cell_getter(cells, col_lookup_fn, offset)):
+                return i
+            continue
         if f.column is None:
             matched = any(
                 f.pattern.search(cell)

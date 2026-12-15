@@ -214,6 +214,11 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - `T` - open the theme selector
 - `K` - open the keymap selector
 
+**Expressions**:
+- `:where latency > 500 && status != 200` - filter by a condition over several columns
+- `:let seconds = latency / 1000` - add a computed column (exact decimal arithmetic)
+- rows an expression can't evaluate are counted and reported, never dropped quietly
+
 **Excluded Lines**:
 - `~` - view excluded lines (parse failures + filtered rows), with chained accumulation
 

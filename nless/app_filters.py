@@ -82,7 +82,7 @@ class FilterMixin:
         if not filter_value:
             new_buf_name = (
                 curr_buffer.query.filters
-                and f"-f:{','.join([f'{"!" if f.exclude else ""}{f.column if f.column else "any"}={f.pattern.pattern}' for f in curr_buffer.query.filters])}"
+                and f"-f:{','.join([f'where {f.text}' if f.expr is not None else f'{"!" if f.exclude else ""}{f.column if f.column else "any"}={f.text}' for f in curr_buffer.query.filters])}"
                 or "-f"
             )
         elif column_name is None:

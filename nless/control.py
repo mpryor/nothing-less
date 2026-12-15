@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .dataprocessing import strip_markup
+from .expr import Expr, ExprError, Resolver, compile_condition, compile_expr
 from .operations import handle_mark_unique
 from .types import Column, Filter, MetadataColumn
 
@@ -48,10 +49,18 @@ class ExtractSpec:
 
 
 @dataclass
+class ComputeSpec:
+    name: str
+    expr: str  # expression over the row's columns, e.g. "bytes / 1024"
+
+
+@dataclass
 class ViewSpec:
     name: str | None = None
     extract: list[ExtractSpec] = field(default_factory=list)
+    compute: list[ComputeSpec] = field(default_factory=list)
     filters: list[FilterSpec] = field(default_factory=list)
+    where: list[str] = field(default_factory=list)  # expression filters
     unique: list[str] = field(default_factory=list)
     sort: str | None = None
     sort_desc: bool = False
@@ -83,7 +92,9 @@ def parse_view_spec(data: Any) -> ViewSpec:
     known = {
         "name",
         "extract",
+        "compute",
         "filters",
+        "where",
         "unique",
         "sort",
         "sort_desc",
@@ -145,6 +156,31 @@ def parse_view_spec(data: Any) -> ViewSpec:
             )
         )
 
+    compute = []
+    raw_compute = data.get("compute") or []
+    if not isinstance(raw_compute, list):
+        raise ControlError("'compute' must be a list")
+    for c in raw_compute:
+        if not (
+            isinstance(c, dict)
+            and isinstance(c.get("name"), str)
+            and c["name"].strip()
+            and isinstance(c.get("expr"), str)
+        ):
+            raise ControlError("each compute needs string 'name' and 'expr'")
+        try:
+            compile_expr(c["expr"])
+        except ExprError as err:
+            raise ControlError(f"compute '{c['name']}': {err}") from err
+        compute.append(ComputeSpec(name=c["name"].strip(), expr=c["expr"]))
+
+    where = _str_list(data.get("where"), "where")
+    for w in where:
+        try:
+            compile_condition(w)
+        except ExprError as err:
+            raise ControlError(f"where {w!r}: {err}") from err
+
     sort = data.get("sort")
     if sort is not None and not isinstance(sort, str):
         raise ControlError("'sort' must be a column name")
@@ -161,7 +197,9 @@ def parse_view_spec(data: Any) -> ViewSpec:
     return ViewSpec(
         name=name,
         extract=extract,
+        compute=compute,
         filters=filters,
+        where=where,
         unique=_str_list(data.get("unique"), "unique"),
         sort=sort,
         sort_desc=bool(data.get("sort_desc")),
@@ -179,9 +217,13 @@ def default_view_name(spec: ViewSpec) -> str:
     parts = []
     for e in spec.extract:
         parts.append(f"+x:{','.join(re.compile(e.pattern).groupindex)}")
+    for c in spec.compute:
+        parts.append(f"+c:{c.name}")
     for f in spec.filters:
         prefix = "!f" if f.exclude else "+f"
         parts.append(f"{prefix}:{f.column or 'any'}={f.pattern}")
+    for w in spec.where:
+        parts.append(f"+w:{w}")
     if spec.unique:
         parts.append(f"+u:{','.join(spec.unique)}")
     if spec.sort:
@@ -233,6 +275,78 @@ def _apply_extract(buf: NlessBuffer, extract: ExtractSpec) -> list[str]:
     return warnings
 
 
+def expr_resolver(buf: NlessBuffer) -> Resolver:
+    """Map a column name as written in an expression to the view's name for it.
+
+    Exact names win; otherwise the match ignores case.  The columns nless adds
+    itself (count, arrival time, source) are refused: their values are not
+    part of the row when filters and computed columns are evaluated.
+    """
+    metadata = {mc.value for mc in MetadataColumn}
+    exact = _column_names(buf)
+    folded: dict[str, str] = {}
+    for name in sorted(exact):
+        folded.setdefault(name.lower(), name)
+
+    def resolve(name: str) -> str | None:
+        found = name if name in exact else folded.get(name.lower())
+        if found in metadata:
+            raise ExprError(
+                f"'{found}' is added by nless and cannot be used in an expression"
+            )
+        return found
+
+    return resolve
+
+
+def check_expr_column(buf: NlessBuffer, name: str, source: str) -> Expr:
+    """Compile the expression for a new column, or raise ExprError."""
+    name = name.strip()
+    if not name:
+        raise ExprError("the new column needs a name")
+    if name.lower() in {n.lower() for n in _column_names(buf)}:
+        raise ExprError(f"column '{name}' already exists")
+    return compile_expr(source, expr_resolver(buf))
+
+
+def add_expr_column(buf: NlessBuffer, name: str, source: str) -> Expr:
+    """Add a column computed from the row's other columns by an expression.
+
+    Raises ExprError when the expression is invalid, names a column the view
+    does not have, or *name* is already taken.
+    """
+    from .app_columns import ColumnOpsMixin  # avoid import cycle at module load
+
+    name = name.strip()
+    expr = check_expr_column(buf, name, source)
+    ColumnOpsMixin._add_computed_columns(
+        buf,
+        [name],
+        lambda i, col_name, pos: Column(
+            name=col_name,
+            labels=set(),
+            render_position=pos,
+            data_position=pos,
+            hidden=False,
+            computed=True,
+            expr=expr,
+        ),
+    )
+    if buf.raw_mode:
+        buf.raw_mode = False
+    # Rows parsed before this column existed would otherwise be served from cache
+    buf.cache.parsed_rows = None
+    buf._rebuild_column_caches()
+    return expr
+
+
+def add_where_filter(buf: NlessBuffer, source: str) -> Expr:
+    """Add an expression filter.  Raises ExprError when it cannot be compiled."""
+    expr = compile_condition(source, expr_resolver(buf))
+    buf.query.filters.append(Filter.where(expr))
+    return expr
+
+
 def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
     """Apply a spec on top of a buffer's current state.
 
@@ -243,6 +357,13 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
     warnings: list[str] = []
     for e in spec.extract:
         warnings.extend(_apply_extract(buf, e))
+    # An expression that cannot be applied fails the whole view: leaving it
+    # out would show more rows than were asked for.
+    for c in spec.compute:
+        try:
+            add_expr_column(buf, c.name, c.expr)
+        except ExprError as err:
+            raise ControlError(f"compute '{c.name}': {err}") from err
     names = _column_names(buf)
 
     for f in spec.filters:
@@ -260,6 +381,12 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
                 exclude=f.exclude,
             )
         )
+
+    for w in spec.where:
+        try:
+            add_where_filter(buf, w)
+        except ExprError as err:
+            raise ControlError(f"where {w!r}: {err}") from err
 
     added_unique = False
     for name in spec.unique:
@@ -319,9 +446,13 @@ def describe_spec(spec: ViewSpec) -> list[str]:
     for e in spec.extract:
         names = ", ".join(re.compile(e.pattern).groupindex)
         steps.append(f"extract {names} from {e.column} via /{e.pattern}/")
+    for c in spec.compute:
+        steps.append(f"compute {c.name} = {c.expr}")
     for f in spec.filters:
         verb = "exclude" if f.exclude else "filter"
         steps.append(f"{verb} {f.column or 'any column'} ~ /{f.pattern}/")
+    for w in spec.where:
+        steps.append(f"where {w}")
     if spec.unique:
         steps.append(f"group by {', '.join(spec.unique)}")
     sort = spec.sort or ("count" if spec.unique else None)
@@ -337,6 +468,12 @@ def describe_spec(spec: ViewSpec) -> list[str]:
 
 def _derivation(col: Column) -> dict[str, Any] | None:
     """How a computed column is produced from another column, or None."""
+    if col.expr is not None:
+        return {
+            "via": "expr",
+            "expr": col.expr.source,
+            "columns": list(col.expr.columns),
+        }
     if col.json_ref:
         return {
             "source": col.json_ref.rsplit(".", 1)[0],
@@ -376,9 +513,11 @@ def describe_buffer(buf: NlessBuffer) -> dict[str, Any]:
     result = {
         "columns": columns,
         "filters": [
-            {
+            {"where": f.expr.source}
+            if f.expr is not None
+            else {
                 "column": f.column or "any",
-                "pattern": f.pattern.pattern,
+                "pattern": f.text,
                 "exclude": f.exclude,
             }
             for f in buf.query.filters

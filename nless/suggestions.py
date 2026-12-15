@@ -544,6 +544,8 @@ class ExModeSuggestionProvider(SuggestionProvider):
         "f",
         "exclude",
         "e",
+        "where",
+        "let",
         "s/",
         "type",
         "clear",
@@ -571,6 +573,8 @@ class ExModeSuggestionProvider(SuggestionProvider):
         "f": "filter (short alias)",
         "exclude": "exclude matches from column",
         "e": "exclude (short alias)",
+        "where": "filter by condition (e.g. :where latency > 500 && status != 200)",
+        "let": "add a computed column (e.g. :let secs = latency / 1000)",
         "s/": "substitute in column(s)",
         "type": "set column type (numeric/date/string/auto)",
         "clear": "reset sort, search, and columns",
@@ -733,6 +737,22 @@ class ExModeSuggestionProvider(SuggestionProvider):
             return [f"{cmd} {self._quote_col(col_name)} {v}" for v in values][
                 : self.MAX_RESULTS
             ]
+
+        if cmd in ("where", "let", "add-column", "addcol"):
+            # Complete the column name being typed at the end of the expression
+            m = re.search(r"[A-Za-z_][A-Za-z0-9_.]*$", args)
+            partial = m.group(0) if m else ""
+            if cmd != "where" and "=" not in args:
+                return []  # still typing the new column's name
+            if not partial and args and not args.endswith((" ", "(")):
+                return []
+            head = value[: len(value) - len(partial)]
+            lower = partial.lower()
+            return [
+                head + (c if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", c) else f"`{c}`")
+                for c in self._column_names()
+                if c.lower().startswith(lower)
+            ][: self.MAX_RESULTS]
 
         if cmd in ("cols", "columns"):
             cols = self._column_names()

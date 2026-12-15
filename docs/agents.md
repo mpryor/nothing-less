@@ -51,6 +51,9 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
 - **Filters are added** to the source tab's filters. Views can only narrow the source. To start broad, derive from tab `0`.
 - **`extract`** derives new columns from an existing one with a regex. Each named group becomes a column. This is the same as splitting a column on a named-group regex with `D`. Extracted columns exist before filters, `unique` and `sort` run, so the view can use them. For example, to count users by email domain:
   `{"extract": [{"column": "email", "pattern": ".*@(?P<domain>.+)"}], "unique": ["domain"]}`
+- **`compute`** adds columns calculated from the row's other columns, and **`where`** keeps rows that meet a condition. Both use the same [expressions](keybindings.md#expressions) as the `:let` and `:where` commands. Computed columns exist before `filters` and `where` run. For example, to list slow requests that didn't succeed, with latency in seconds:
+  `{"compute": [{"name": "seconds", "expr": "latency / 1000"}], "where": ["latency > 500 && status != 200"]}`
+  An expression that names a missing column, or has a mistake in it, fails the whole call and no tab opens. Rows that can't be evaluated (text where a number is needed, say) are left out by `where` and get an empty value from `compute`; the [row accounting](#row-accounting) counts them as `not_evaluated` on the filter step, or in `notes` for a computed column.
 - **`unique`** groups rows by a composite key and adds a `count` column. Without a `sort`, the view is sorted by count, highest first, the same as the `U` keybinding.
 - Patterns are case-insensitive regular expressions.
 - **You can see how each agent view was built.** When the tab opens, nless shows a notification listing the steps the agent applied, in order. The same list appears when you hover over the tab:
