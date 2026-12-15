@@ -5,6 +5,16 @@ import pytest
 from nless.types import CliArgs
 
 
+def pytest_collection_modifyitems(config, items):
+    """Leave the large reconciliation run out unless it is asked for by name."""
+    if "reconcile" in (config.getoption("-m") or ""):
+        return
+    skip = pytest.mark.skip(reason="large run: poetry run pytest -m reconcile")
+    for item in items:
+        if "reconcile" in item.keywords:
+            item.add_marker(skip)
+
+
 @pytest.fixture(autouse=True)
 def _restore_sigpipe():
     """Batch mode sets SIGPIPE to SIG_DFL in-process; don't let it leak into

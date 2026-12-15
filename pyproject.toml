@@ -41,7 +41,10 @@ mkdocs-material = "^9.6"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-markers = ["perf: performance regression tests (may be slow)"]
+markers = [
+    "perf: performance regression tests (may be slow)",
+    "reconcile: large reconciliation run against sqlite (only with -m reconcile)",
+]
 
 [tool.poetry]
 packages = [
