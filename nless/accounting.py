@@ -27,6 +27,14 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
+from .aggregates import (
+    Accumulator,
+    aggregate_columns,
+    left_out,
+    left_out_messages,
+    numeric_aggregates,
+    plan_aggregates,
+)
 from .dataprocessing import cell_getter, first_rejecting_filter
 from .delimiter import flatten_json_lines, split_line
 from .expr import BOOL, NUM
@@ -68,6 +76,8 @@ class ViewSnapshot:
     shown_rows: int
     shown_count_sum: int | None
     live_group_counts: dict[tuple[str, ...], int] | None
+    # Per aggregate column, the cell the view holds for each group
+    shown_aggregates: dict[str, dict[tuple[str, ...], str]] | None
     metadata_on_screen: list[str]  # visible arrival / source columns
     busy: bool  # a rebuild is in flight, or the buffer lock could not be taken
     streaming: bool  # the input has not reached its end
@@ -114,6 +124,42 @@ def _shown_counts(buf: NlessBuffer, rows: list) -> int | None:
     return total
 
 
+def _shown_aggregates(
+    buf: NlessBuffer, rows: list
+) -> dict[str, dict[tuple[str, ...], str]] | None:
+    """The aggregate cells of each group, as the view holds them.
+
+    Read from the rows on screen where the column is on screen as it was
+    worked out; otherwise from the view's running totals.
+    """
+    columns = aggregate_columns(buf.current_columns)
+    if not columns:
+        return None
+    visible = [
+        c.name
+        for c in sorted(buf.current_columns, key=lambda c: c.render_position)
+        if not c.hidden
+    ]
+    row_of = buf.cache.dedup_key_to_row_idx
+    on_screen = len(row_of) == len(rows)
+    shown: dict[str, dict[tuple[str, ...], str]] = {}
+    for col, (_, n, function) in zip(columns, buf._aggregate_targets):
+        if on_screen and col.name in visible and col.substitution is None:
+            idx = visible.index(col.name)
+            try:
+                shown[col.name] = {
+                    key: str(rows[row][idx]) for key, row in row_of.items()
+                }
+                continue
+            except IndexError:
+                pass
+        shown[col.name] = {
+            key: group[n].text(function) if n >= 0 else ""
+            for key, group in buf.cache.group_accumulators.items()
+        }
+    return shown
+
+
 def snapshot(buf: NlessBuffer) -> ViewSnapshot:
     """Copy the view's definition, its source lines and what it displays.
 
@@ -141,6 +187,7 @@ def snapshot(buf: NlessBuffer) -> ViewSnapshot:
             shown_rows=len(rows),
             shown_count_sum=_shown_counts(buf, rows) if unique else None,
             live_group_counts=dict(buf.query.count_by_column_key) if unique else None,
+            shown_aggregates=_shown_aggregates(buf, rows) if unique else None,
             metadata_on_screen=[
                 c.name
                 for c in buf.current_columns
@@ -257,7 +304,9 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             data = flattened
 
     columns = s.columns
-    expected = len([c for c in columns if c.name not in _METADATA])
+    expected = len(
+        [c for c in columns if c.name not in _METADATA and c.aggregate is None]
+    )
     # Parsed cells have no count cell; the view's positions include it
     shift = 1 if any(c.name == _COUNT for c in columns) else 0
     data_idx = {c.name: c.data_position for c in columns}
@@ -302,6 +351,10 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
 
     group_idx = [data_idx[name] - shift for name in s.unique if name in data_idx]
     groups: Counter[tuple[str, ...]] = Counter()
+    # A second pass over the cells of each group, for the aggregate columns
+    agg_plan, agg_targets = plan_aggregates(columns)
+    agg_plan = [(idx - shift, track) for idx, track in agg_plan]
+    agg_groups: dict[tuple[str, ...], list[Accumulator]] = {}
     n_unparsed = n_blank = 0
     unparsed_examples: list[str] = []
     filter_drops = [0] * len(countable)
@@ -358,7 +411,16 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             if entry["pattern"].match(cells[entry["idx"]]) is None:
                 entry["n"] += 1
         if s.unique:
-            groups[tuple(cells[i] for i in group_idx)] += 1
+            key = tuple(cells[i] for i in group_idx)
+            groups[key] += 1
+            if agg_targets:
+                accumulators = agg_groups.get(key)
+                if accumulators is None:
+                    accumulators = agg_groups[key] = [
+                        Accumulator(track) for _, track in agg_plan
+                    ]
+                for acc, (idx, _) in zip(accumulators, agg_plan):
+                    acc.add(cells[idx])
 
     detail = f"split on {_delimiter_label(delimiter)}"
     extra: dict[str, Any] = {}
@@ -442,6 +504,34 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
                     + (f"; and {more:,} more" if more > 0 else "")
                 )
 
+    aggregates: list[dict[str, Any]] = []
+    if s.unique and agg_targets:
+        aggregates = left_out(
+            numeric_aggregates(columns, agg_targets), agg_groups.values()
+        )
+        for entry in aggregates:
+            notes.extend(left_out_messages(entry))
+        if not unverified:
+            for col, (_, n, function) in zip(aggregate_columns(columns), agg_targets):
+                shown = (s.shown_aggregates or {}).get(col.name, {})
+                recount = {
+                    key: accumulators[n].text(function) if n >= 0 else ""
+                    for key, accumulators in agg_groups.items()
+                }
+                diffs = [
+                    f"'{', '.join(k)}': view {shown.get(k, '')!r}, "
+                    f"recount {recount.get(k, '')!r}"
+                    for k in sorted(set(shown) | set(recount))
+                    if shown.get(k) != recount.get(k)
+                ]
+                if diffs:
+                    more = len(diffs) - MAX_GROUP_DIFFS
+                    problems.append(
+                        f"{col.name} differs: "
+                        + "; ".join(diffs[:MAX_GROUP_DIFFS])
+                        + (f"; and {more:,} more" if more > 0 else "")
+                    )
+
     if s.source_kind == SOURCE_VIEW:
         notes.append(
             "this view is not tied to an input, so only the rows it still holds "
@@ -463,6 +553,8 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
         "unverified": unverified,
         "notes": notes,
     }
+    if aggregates:
+        result["aggregates"] = aggregates
     if s.unique:
         result["expected"]["sum_of_counts"] = kept
         result["shown"]["sum_of_counts"] = s.shown_count_sum

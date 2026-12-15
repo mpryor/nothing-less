@@ -65,7 +65,9 @@ class ActionsMixin:
         columns = list(self.current_columns)
         col_positions = self.delim.column_positions
         metadata = {mc.value for mc in MetadataColumn}
-        expected = len([c for c in columns if c.name not in metadata])
+        expected = len(
+            [c for c in columns if c.name not in metadata and c.aggregate is None]
+        )
         filters = list(self.query.filters)
         col_lookup = dict(self.cache.col_data_idx)
         has_unique = bool(self.query.unique_column_names)

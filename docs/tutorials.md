@@ -169,6 +169,25 @@ nless orders.csv
 
 This is equivalent to `SELECT customer, status, COUNT(*) FROM orders GROUP BY customer, status`.
 
+**Totals and averages per group:**
+
+1. Start from the original data again and group by `status` (`U` on the `status` column)
+2. Type `:agg sum(quantity), avg(price)` and press ++enter++
+3. A new buffer opens with a column for each, after the key:
+
+    | count | status    | sum(quantity) | avg(price) |
+    |-------|-----------|---------------|------------|
+    | 5     | shipped   | 13            | 11.99      |
+    | 3     | pending   | 7             | 19.99      |
+    | 2     | cancelled | 3             | 19.99      |
+
+4. Press `s` on `sum(quantity)` to sort the groups by it
+
+This is `SELECT status, COUNT(*), SUM(quantity), AVG(price) FROM orders GROUP BY status`. The functions are `sum`, `avg`, `min`, `max` and `distinct`.
+
+!!! tip "When a cell isn't a number"
+    Sums add the cells that are numbers, as decimals, and leave the rest out. If a `quantity` cell held `n/a` or `1,200`, nless would warn you when the buffer opens and name an example, and `=` would list how many cells were left out. See [Aggregates per group](keybindings.md#aggregates-per-group).
+
 ---
 
 ## 4. Working with JSON Lines

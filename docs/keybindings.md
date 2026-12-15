@@ -70,7 +70,27 @@ nless uses vi-like keybindings. Press `?` inside the app to view this reference.
 | `U` | Mark the selected column as part of a composite key to group records by, adding a `count` column pinned to the left |
 | `enter` | While over a composite key column, dive into the data behind the pivot: exactly the rows that group counted (the whole key, case and all) |
 
+| `:agg sum(col), avg(col)` | In a pivot, add a column per group: `sum`, `avg`, `min`, `max` or `distinct` of a column (see [Aggregates per group](#aggregates-per-group)) |
+
 When a pivot is active, the view focuses on just the key columns and `count`. If new data streams in, all columns are automatically revealed so you can see the full row detail alongside the updated counts.
+
+### Aggregates per group
+
+A pivot counts the rows of each group. `:agg` adds other figures about the same rows, each as a column after the key columns:
+
+```
+:agg sum(amount)
+:agg sum(amount), avg(amount), min(amount), max(amount), distinct(region)
+```
+
+It opens a new buffer, like a filter does. The columns sort like any other (`s`, or `:sort sum(amount) desc`), update as rows arrive, and `enter` on a group still opens the rows behind it.
+
+- `sum`, `avg`, `min` and `max` use the cells that are numbers, and add them as decimals: the sum is exactly the sum of the cells as written. `avg` is rounded to four more decimal places than the cells have, and at least six.
+- **A cell that is not a number is left out, and nless says so.** When the view opens you get a warning such as `sum(amount): 32 cells are not numbers and are left out (in 10 groups, e.g. '1,200')`. [Row accounting](#row-accounting) (`=`) repeats it and also counts the empty cells that were left out. Whether a cell is a number is decided cell by cell, not from the column's type, so a few stray values can't change how the rest are read.
+- A group with no number at all shows an empty cell, not `0`.
+- `distinct` counts the different values in the group. An empty cell is one of them.
+- A filter can't be applied to `count` or an aggregate column, because they're worked out after the rows have been filtered. Filter the rows first, or sort by the column.
+- Removing the last key column (`U` on it) removes the aggregates with the grouping.
 
 ## Filtering
 
@@ -133,7 +153,7 @@ A column is read as numbers, dates or text from its first 100 rows.
 ✓ reconciles: view shows 3 groups, counts sum to 801
 ```
 
-Every source line lands in exactly one place: a header, a line that didn't parse, a row removed by a named filter, or a row in the view. For grouped views the counts must also sum to the rows that reached the grouping step, group by group.
+Every source line lands in exactly one place: a header, a line that didn't parse, a row removed by a named filter, or a row in the view. For grouped views the counts must also sum to the rows that reached the grouping step, group by group. [Aggregates](#aggregates-per-group) are recounted too: each group's cells are gathered again from the source lines and the figures compared with the ones on screen.
 
 - **✓ reconciles** means the recount agrees with the view.
 - **✗ DOES NOT RECONCILE** is shown as an error and lists what differs. Treat the view's numbers as wrong and please report it.
@@ -254,6 +274,7 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `exclude <col> <pat>` | `e` | Exclude matches from column |
 | `where <condition>` | | Keep rows that meet a condition, e.g. `where latency > 500 && status != 200` (see [Expressions](#expressions)) |
 | `let <name> = <expr>` | `add-column` | Add a column computed from other columns, e.g. `let secs = latency / 1000` |
+| `agg <fn>(<col>), ...` | `aggregate` | In a pivot, add [aggregates per group](#aggregates-per-group), e.g. `agg sum(amount), avg(amount)` |
 | `w [path]` | `write` | Write buffer to file (prompts if no path) |
 | `recipe [path]` | | Export the view as a [recipe](#recipes) that `nless --replay` rebuilds (default path: `<input name>.recipe.json`) |
 | `o <path>` | `open` | Open file in a new group |

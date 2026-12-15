@@ -15,6 +15,7 @@ from textual.containers import Vertical
 from textual.widgets import Static
 from textual import work
 
+from .aggregates import Accumulator
 from .delimiter import split_line
 from .input import LineStream
 from .datatable import Datatable as NlessDataTable
@@ -243,6 +244,13 @@ class NlessBuffer(
         self._pivot_hidden_columns: set[str] = set()
         self._current_source: str | None = None
         self._has_source_column: bool = False
+        # Per-group aggregates (see aggregates.py), from the columns:
+        # (data position of an aggregated column, whether its distinct values
+        # are needed), and for each aggregate column (its data position, the
+        # index of its column in the plan or -1 if that column is gone, its
+        # function).
+        self._aggregate_plan: list[tuple[int, bool]] = []
+        self._aggregate_targets: list[tuple[int, int, str]] = []
         # Data positions an any-column filter must not search (see
         # matches_all_filters); rebuilt with the column caches.
         self._any_filter_skip: frozenset[int] = frozenset()
@@ -746,21 +754,31 @@ class NlessBuffer(
         if not self.query.unique_column_names:
             return filtered_rows
         dedup_map = {}
+        key_idx = []
+        for col_name in self.query.unique_column_names:
+            col_idx = self._get_col_idx_by_name(col_name)
+            if col_idx is not None:
+                key_idx.append(col_idx - 1)  # these rows have no count cell yet
+        aggregating = bool(self._aggregate_targets)
+        plan = [(idx - 1, track) for idx, track in self._aggregate_plan]
+        accumulators = self.cache.group_accumulators
         for cells in filtered_rows:
-            composite_key = []
-            for col_name in self.query.unique_column_names:
-                col_idx = self._get_col_idx_by_name(col_name)
-                if col_idx is None:
-                    continue
-                col_idx -= 1  # account for count column
-                composite_key.append(cells[col_idx])
-            key = tuple(composite_key)
+            key = tuple([cells[i] for i in key_idx])
             dedup_map[key] = cells
             self.query.count_by_column_key[key] += 1
+            if aggregating:
+                group = accumulators.get(key)
+                if group is None:
+                    group = accumulators[key] = [Accumulator(t) for _, t in plan]
+                for acc, (idx, _) in zip(group, plan):
+                    acc.add(cells[idx])
         deduped_rows = []
         self.cache.group_rank = {}
         for idx, (k, cells) in enumerate(dedup_map.items()):
             cells = [str(self.query.count_by_column_key[k])] + cells
+            if aggregating:
+                # Aggregate cells come last, as their columns do.
+                cells += self._aggregate_cells(accumulators[k])
             self.cache.dedup_key_to_row_idx[k] = idx
             self.cache.group_rank[k] = idx  # dict order: first seen first
             deduped_rows.append(cells)
@@ -1075,7 +1093,12 @@ class NlessBuffer(
             curr_metadata_columns = {
                 c.name for c in self.current_columns if c.name in metadata_names
             }
-            expected_cell_count = len(self.current_columns) - len(curr_metadata_columns)
+            # Neither metadata cells nor aggregate cells come from the line.
+            expected_cell_count = (
+                len(self.current_columns)
+                - len(curr_metadata_columns)
+                - len([c for c in self.current_columns if c.aggregate is not None])
+            )
             self._rebuild_column_caches()
             fixed_columns = len(
                 [c for c in self.current_columns if c.pinned and not c.hidden]
@@ -1086,6 +1109,7 @@ class NlessBuffer(
             self.query.count_by_column_key = defaultdict(lambda: 0)
             self.cache.dedup_key_to_row_idx = {}
             self.cache.group_rank = {}
+            self.cache.group_accumulators = {}
             self.cache.sort_keys = []
 
             filtered_rows, rows_with_inconsistent_length = self._filter_rows(
@@ -1646,6 +1670,7 @@ class NlessBuffer(
             if row_idx >= len(self.displayed_rows):
                 # Stale index — table is being rebuilt concurrently
                 return cells, None, None
+            self._aggregate_line(new_key, cells)
             new_cells = []
             for col_idx, cell in enumerate(cells):
                 if col_idx == 0:
@@ -1656,7 +1681,35 @@ class NlessBuffer(
 
         self.query.count_by_column_key[new_key] = 1
         self.cache.group_rank.setdefault(new_key, len(self.cache.group_rank))
+        self._aggregate_line(new_key, cells)
         return cells, None, None
+
+    def _aggregate_line(self, key: tuple[str, ...], cells: list[str]) -> None:
+        """Add one incoming row to its group's aggregates and fill in its cells.
+
+        *cells* is a whole row in data order, with places for the aggregate
+        cells at the end.  Called exactly where the group's count goes up.
+        """
+        targets = self._aggregate_targets
+        if not targets:
+            return
+        plan = self._aggregate_plan
+        group = self.cache.group_accumulators.get(key)
+        if group is None:
+            group = self.cache.group_accumulators[key] = [
+                Accumulator(track) for _, track in plan
+            ]
+        for acc, (idx, _) in zip(group, plan):
+            acc.add(cells[idx])
+        for (position, _, _), text in zip(targets, self._aggregate_cells(group)):
+            cells[position] = text
+
+    def _aggregate_cells(self, group: list[Accumulator]) -> list[str]:
+        """The aggregate cells of one group, in the order of their columns."""
+        return [
+            group[n].text(function) if n >= 0 else ""
+            for _, n, function in self._aggregate_targets
+        ]
 
     def _group_insert_index(self, cells: list[str], old_index: int | None) -> int:
         """Where a group's row belongs once its old row, if any, is removed.

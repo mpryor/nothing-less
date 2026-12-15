@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from .operations import handle_mark_unique
 from .suggestions import ColumnValueSuggestionProvider
-from .types import Filter, UpdateReason
+from .types import Filter, MetadataColumn, UpdateReason
 
 if TYPE_CHECKING:
     from .app import NlessApp
@@ -66,6 +66,24 @@ class FilterMixin:
         When column_name is None, filters across all columns.
         """
         curr_buffer = self._get_current_buffer()
+
+        # Filters choose the rows that get grouped; a group's count and
+        # aggregates do not exist until afterwards, so there is no cell here
+        # for a filter to read.
+        if filter_value and column_name:
+            column = next(
+                (c for c in curr_buffer.current_columns if c.name == column_name),
+                None,
+            )
+            if column_name == MetadataColumn.COUNT.value or (
+                column is not None and column.aggregate is not None
+            ):
+                self.notify(
+                    f"Cannot filter on '{column_name}': it is worked out per "
+                    "group, after the rows are filtered. Sort by it instead.",
+                    severity="error",
+                )
+                return
 
         # Validate regex eagerly on main thread
         compiled_pattern = None

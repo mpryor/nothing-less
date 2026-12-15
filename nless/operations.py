@@ -29,7 +29,8 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
         None,
     )
 
-    if new_unique_column is None:
+    if new_unique_column is None or new_unique_column.aggregate is not None:
+        # An aggregate is worked out from the groups; it cannot make them
         return
 
     new_buffer.query.count_by_column_key = defaultdict(lambda: 0)
@@ -44,6 +45,11 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
         ]:
             new_buffer.query.sort_column = None
         new_unique_column.labels.discard("U")
+        if not new_buffer.query.unique_column_names:
+            # Without groups there is nothing for an aggregate to be of
+            from .aggregates import remove_group_aggregates
+
+            remove_group_aggregates(new_buffer)
     else:
         new_buffer.query.unique_column_names.add(new_unique_column_name)
         new_unique_column.labels.add("U")
@@ -120,6 +126,7 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
             if (
                 col_name not in new_buffer.query.unique_column_names
                 and col_name not in metadata_names
+                and col.aggregate is None
                 and not col.hidden
             ):
                 col.hidden = True
@@ -275,23 +282,33 @@ def format_statistic(value: Decimal, exact: bool = True) -> str:
     return text if exact else f"≈{text}"
 
 
-def format_average(stats: NumericStatistics) -> str:
-    """The mean, to four more decimal places than the cells (at least six).
+def round_average(mean: Decimal, decimal_places: int) -> Decimal:
+    """A mean to four more decimal places than the cells (at least six).
 
-    Marked ``≈`` when that is not the whole value, as for 1/3.
+    *decimal_places* is the most places any of the cells was written with.
+    Trailing zeros are dropped.
     """
     with localcontext() as ctx:
-        if stats.mean.adjusted() >= 30:
+        if mean.adjusted() >= 30:
             ctx.prec = 34
-            rounded = +stats.mean
+            rounded = +mean
         else:
             ctx.prec = 250
-            places = max(stats.decimal_places + 4, 6)
-            rounded = stats.mean.quantize(Decimal(1).scaleb(-places))
-    exact = stats.total_exact and rounded == stats.mean
+            places = max(decimal_places + 4, 6)
+            rounded = mean.quantize(Decimal(1).scaleb(-places))
     text = f"{rounded:f}"
     if "." in text:
         rounded = Decimal(text.rstrip("0").rstrip("."))
+    return rounded
+
+
+def format_average(stats: NumericStatistics) -> str:
+    """The mean, rounded as :func:`round_average` does.
+
+    Marked ``≈`` when that is not the whole value, as for 1/3.
+    """
+    rounded = round_average(stats.mean, stats.decimal_places)
+    exact = stats.total_exact and rounded == stats.mean
     return format_statistic(rounded, exact)
 
 

@@ -216,6 +216,47 @@ def _natural(a: str, b: str) -> int:
     return (ka > kb) - (ka < kb)
 
 
+class _Exact:
+    """An SQLite aggregate over the cells that are numbers, in exact fractions.
+
+    SQLite's own SUM and AVG work in binary floating point.  The result is a
+    fraction written as text (``1234/100``), or NULL when no cell is a number.
+    """
+
+    def __init__(self) -> None:
+        self.values: list[Fraction] = []
+
+    def step(self, cell: str | None) -> None:
+        if cell is not None and _is_number(cell):
+            self.values.append(Fraction(cell))
+
+    def result(self) -> Fraction:
+        raise NotImplementedError
+
+    def finalize(self) -> str | None:
+        return str(self.result()) if self.values else None
+
+
+class _ExactSum(_Exact):
+    def result(self) -> Fraction:
+        return sum(self.values, Fraction(0))
+
+
+class _ExactAvg(_Exact):
+    def result(self) -> Fraction:
+        return sum(self.values, Fraction(0)) / len(self.values)
+
+
+class _ExactMin(_Exact):
+    def result(self) -> Fraction:
+        return min(self.values)
+
+
+class _ExactMax(_Exact):
+    def result(self) -> Fraction:
+        return max(self.values)
+
+
 @functools.cache
 def _oracle(path: str) -> sqlite3.Connection:
     """The file as the ``csv`` module reads it, in a table ``t``.  Read once."""
@@ -224,6 +265,10 @@ def _oracle(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.create_function("is_num", 1, lambda v: int(_is_number(v)), deterministic=True)
     conn.create_collation("by_text", _natural)
+    conn.create_aggregate("exact_sum", 1, _ExactSum)
+    conn.create_aggregate("exact_avg", 1, _ExactAvg)
+    conn.create_aggregate("exact_min", 1, _ExactMin)
+    conn.create_aggregate("exact_max", 1, _ExactMax)
     conn.execute("CREATE TABLE t (%s)" % ", ".join(f'"{c}" TEXT' for c in header))
     conn.executemany(
         "INSERT INTO t VALUES (%s)" % ", ".join("?" * len(header)),
@@ -276,6 +321,28 @@ DOMAIN = (
 )
 
 
+def AGG(function: str, column: str) -> str:
+    """SQL for a per-group aggregate column, worked out in exact fractions."""
+    return f'exact_{function}({column}) AS "{function}({column})"'
+
+
+EVERY_AGGREGATE = [
+    "sum(amount)",
+    "avg(amount)",
+    "min(amount)",
+    "max(amount)",
+    "distinct(note)",
+    "sum(qty)",
+    "avg(qty)",
+]
+# For putting groups in order only; the values are compared exactly.
+FLOAT_SUM = f"SUM(CASE WHEN is_num(amount) THEN {NUM('amount')} END)"
+FLOAT_AVG = f"AVG(CASE WHEN is_num(amount) THEN {NUM('amount')} END)"
+DOUBLE = (
+    "CASE WHEN is_num(qty)"
+    " THEN CAST(CAST(qty AS INTEGER) * 2 + CAST(id AS INTEGER) AS TEXT) END"
+)
+
 # ── the views ────────────────────────────────────────────────────────
 
 
@@ -292,6 +359,8 @@ class View:
     # Columns compared as numbers to within float precision (SQLite computes
     # in binary floating point; nless in decimal).
     approximate: tuple[str, ...] = ()
+    # Columns holding a mean, which nless rounds to six or more decimal places.
+    rounded: tuple[str, ...] = ()
 
 
 def _views(columns: list[str]) -> list[View]:
@@ -465,6 +534,100 @@ def _views(columns: list[str]) -> list[View]:
             f" GROUP BY {DOMAIN} {BY_COUNT}",
         ),
         View(
+            "group with a sum",
+            {"unique": ["dept"], "aggregates": ["sum(amount)"]},
+            f"SELECT COUNT(*) AS count, dept, {AGG('sum', 'amount')} FROM t"
+            f" GROUP BY dept {BY_COUNT}",
+            numeric=("sum(amount)",),
+        ),
+        View(
+            "group with every aggregate",
+            {"unique": ["region"], "aggregates": EVERY_AGGREGATE},
+            f"SELECT COUNT(*) AS count, region, {AGG('sum', 'amount')},"
+            f" {AGG('avg', 'amount')}, {AGG('min', 'amount')}, {AGG('max', 'amount')},"
+            ' COUNT(DISTINCT note) AS "distinct(note)", '
+            f"{AGG('sum', 'qty')}, {AGG('avg', 'qty')}"
+            f" FROM t GROUP BY region {BY_COUNT}",
+            numeric=("sum(amount)", "min(amount)", "max(amount)", "sum(qty)"),
+            rounded=("avg(amount)", "avg(qty)"),
+        ),
+        View(
+            "group on two columns with aggregates",
+            {
+                "unique": ["dept", "region"],
+                "aggregates": ["sum(amount)", "avg(qty)", "distinct(email)"],
+            },
+            f"SELECT COUNT(*) AS count, dept, region, {AGG('sum', 'amount')},"
+            f" {AGG('avg', 'qty')}, "
+            'COUNT(DISTINCT email) AS "distinct(email)"'
+            f" FROM t GROUP BY dept, region {BY_COUNT}",
+            numeric=("sum(amount)",),
+            rounded=("avg(qty)",),
+        ),
+        View(
+            "filter, then group with aggregates",
+            {
+                "filters": [{"column": "region", "pattern": "west"}],
+                "unique": ["dept"],
+                "aggregates": ["sum(amount)", "max(qty)", "distinct(region)"],
+            },
+            f"SELECT COUNT(*) AS count, dept, {AGG('sum', 'amount')},"
+            f" {AGG('max', 'qty')}, "
+            'COUNT(DISTINCT region) AS "distinct(region)"'
+            f" FROM t WHERE {HAS('region', 'west')} GROUP BY dept {BY_COUNT}",
+            numeric=("sum(amount)", "max(qty)"),
+        ),
+        View(
+            "group, sorted by a sum, largest first",
+            {
+                "unique": ["dept", "region"],
+                "aggregates": ["sum(amount)"],
+                "sort": "sum(amount)",
+                "sort_desc": True,
+            },
+            f"SELECT COUNT(*) AS count, dept, region, {AGG('sum', 'amount')}"
+            " FROM t GROUP BY dept, region"
+            f" ORDER BY {FLOAT_SUM} IS NULL, {FLOAT_SUM} DESC, MIN(rowid)",
+            numeric=("sum(amount)",),
+        ),
+        View(
+            "group, sorted by an average",
+            {
+                "unique": ["dept", "region"],
+                "aggregates": ["avg(amount)"],
+                "sort": "avg(amount)",
+            },
+            f"SELECT COUNT(*) AS count, dept, region, {AGG('avg', 'amount')}"
+            " FROM t GROUP BY dept, region"
+            f" ORDER BY {FLOAT_AVG} IS NOT NULL, {FLOAT_AVG}, MIN(rowid)",
+            rounded=("avg(amount)",),
+        ),
+        View(
+            "group with the sum of a computed column",
+            {
+                "compute": [{"name": "double", "expr": "qty * 2 + id"}],
+                "unique": ["dept"],
+                "aggregates": ["sum(double)", "min(double)"],
+            },
+            "SELECT COUNT(*) AS count, dept,"
+            f' exact_sum({DOUBLE}) AS "sum(double)",'
+            f' exact_min({DOUBLE}) AS "min(double)"'
+            f" FROM t GROUP BY dept {BY_COUNT}",
+            numeric=("sum(double)", "min(double)"),
+        ),
+        View(
+            "extract, then group with aggregates",
+            {
+                "extract": [{"column": "email", "pattern": "[^@]*@(?P<domain>.+)"}],
+                "unique": ["domain"],
+                "aggregates": ["distinct(dept)", "sum(qty)"],
+            },
+            f"SELECT COUNT(*) AS count, {DOMAIN} AS domain,"
+            f' COUNT(DISTINCT dept) AS "distinct(dept)", {AGG("sum", "qty")}'
+            f" FROM t GROUP BY {DOMAIN} {BY_COUNT}",
+            numeric=("sum(qty)",),
+        ),
+        View(
             "sort by a number column",
             {"sort": "amount"},
             f"SELECT {every} FROM t ORDER BY {ORDER_TYPED('amount')}",
@@ -504,7 +667,11 @@ def _views(columns: list[str]) -> list[View]:
 
 
 # Grouped views whose groups are opened, and the columns they group on.
-DRILLED = {"group": ["dept"], "group on two columns": ["dept", "region"]}
+DRILLED = {
+    "group": ["dept"],
+    "group on two columns": ["dept", "region"],
+    "group with a sum": ["dept"],
+}
 # Groups opened besides the largest and the smallest: keys that are part of
 # another key, differ from another only in case, are empty, or have the
 # delimiter or a bracket in them.
@@ -676,9 +843,11 @@ def _first_difference(got: list[list[str]], want: list[list[str]]) -> str:
     return f"nless has {len(got)} rows, sqlite {len(want)}"
 
 
-def _same_number(got: str, want: str, approximate: bool) -> bool:
+def _same_number(got: str, want: str, approximate: bool, rounded: bool = False) -> bool:
     if got == "" or want == "":
         return got == want
+    if rounded:
+        return abs(Fraction(got) - Fraction(want)) <= Fraction(1, 2_000_000)
     if approximate:
         return math.isclose(float(got), float(want), rel_tol=1e-12, abs_tol=1e-12)
     return Fraction(got) == Fraction(want)
@@ -688,15 +857,15 @@ def _assert_equal(got, want, view: View | None = None) -> None:
     got_columns, got_rows = got
     want_columns, want_rows = want
     assert got_columns == want_columns
-    loose = set(view.numeric + view.approximate) if view else set()
+    loose = set(view.numeric + view.approximate + view.rounded) if view else set()
     if loose:
         positions = {i: c for i, c in enumerate(want_columns) if c in loose}
         assert len(got_rows) == len(want_rows)
         for n, (g, w) in enumerate(zip(got_rows, want_rows)):
             for i, column in positions.items():
-                assert _same_number(g[i], w[i], column in view.approximate), (
-                    f"row {n}, {column}: nless {g[i]!r}, sqlite {w[i]!r}"
-                )
+                assert _same_number(
+                    g[i], w[i], column in view.approximate, column in view.rounded
+                ), f"row {n}, {column}: nless {g[i]!r}, sqlite {w[i]!r}"
         keep = [i for i in range(len(want_columns)) if i not in positions]
         got_rows = [[r[i] for i in keep] for r in got_rows]
         want_rows = [[r[i] for i in keep] for r in want_rows]

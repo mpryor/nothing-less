@@ -16,7 +16,7 @@ from .suggestions import (
     ColumnDelimiterSuggestionProvider,
     PipeSeparatedSuggestionProvider,
 )
-from .types import Column, MetadataColumn, UpdateReason
+from .types import Column, MetadataColumn, UpdateReason, trailing_columns
 
 if TYPE_CHECKING:
     from .app import NlessApp
@@ -71,11 +71,7 @@ class ColumnOpsMixin:
                 ),
                 None,
             )
-            new_data_position = (
-                arrival_col.data_position
-                if arrival_col
-                else len(curr_buffer.current_columns)
-            )
+            new_data_position, trailing = trailing_columns(curr_buffer.current_columns)
             new_render_position = len(
                 [c for c in curr_buffer.current_columns if not c.hidden]
             )
@@ -92,9 +88,10 @@ class ColumnOpsMixin:
             )
 
             curr_buffer.current_columns.append(new_col)
+            for col in trailing:
+                col.data_position += 1
             # Push ARRIVAL to the end
             if arrival_col:
-                arrival_col.data_position = new_data_position + 1
                 arrival_col.render_position = (
                     max(c.render_position for c in curr_buffer.current_columns) + 1
                 )
@@ -207,9 +204,7 @@ class ColumnOpsMixin:
             ),
             None,
         )
-        base_pos = (
-            arrival_col.data_position if arrival_col else len(buffer.current_columns)
-        )
+        base_pos, trailing = trailing_columns(buffer.current_columns)
         added = 0
         added_names = []
         for i, name in enumerate(column_names):
@@ -217,9 +212,10 @@ class ColumnOpsMixin:
                 buffer.current_columns.append(make_column_fn(i, name, base_pos + added))
                 added += 1
                 added_names.append(name)
+        for col in trailing:
+            col.data_position += added
         # Push ARRIVAL to the end
         if arrival_col and added > 0:
-            arrival_col.data_position = base_pos + added
             arrival_col.render_position = (
                 max(c.render_position for c in buffer.current_columns) + 1
             )

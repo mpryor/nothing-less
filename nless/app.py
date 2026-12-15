@@ -801,6 +801,13 @@ class NlessApp(
         if data_table.columns[current_cursor_column] == "count":
             self.notify("Cannot mark 'count' column as unique", severity="error")
             return
+        if selected_column.aggregate is not None:
+            self.notify(
+                f"Cannot group by '{selected_column.name}': it is worked out "
+                "from the groups",
+                severity="error",
+            )
+            return
 
         unique_column_name = selected_column.name
 

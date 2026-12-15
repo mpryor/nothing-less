@@ -9,6 +9,14 @@ import threading
 from typing import TYPE_CHECKING
 
 from .accounting import account_buffer
+from .aggregates import (
+    AggregateError,
+    add_group_aggregate,
+    check_group_aggregate,
+    left_out_messages,
+    parse_aggregate,
+    split_aggregates,
+)
 from .app_substitute import _parse_substitution, apply_substitution
 from .control import (
     add_expr_column,
@@ -46,6 +54,8 @@ _COMMAND_ALIASES: dict[str, str] = {
     "where": "where",
     "recipe": "recipe",
     "let": "let",
+    "agg": "agg",
+    "aggregate": "agg",
     "add-column": "let",
     "addcol": "let",
     "w": "write",
@@ -360,6 +370,73 @@ class ExModeMixin:
             done_reason="Column added",
         )
         return None
+
+    def _cmd_agg(self: NlessApp, args: str) -> bool | None:
+        """Add per-group aggregate columns to a grouped view."""
+        usage = (
+            "Usage: agg <function>(<column>), ... with sum, avg, min, max or "
+            "distinct, e.g. agg sum(amount), avg(amount)"
+        )
+        texts = split_aggregates(args)
+        if not texts:
+            self.notify(usage, severity="error")
+            return False
+        try:
+            aggregates = [parse_aggregate(t) for t in texts]
+            if len({a.name for a in aggregates}) != len(aggregates):
+                raise AggregateError("the same aggregate is listed twice")
+            for agg in aggregates:
+                check_group_aggregate(self._get_current_buffer(), agg)
+        except AggregateError as e:
+            self.notify(f"agg: {e}", severity="error")
+            return False
+
+        def setup(new_buffer) -> None:
+            for agg in aggregates:
+                add_group_aggregate(new_buffer, agg)
+
+        self._copy_buffer_async(
+            setup,
+            f"+a:{','.join(a.name for a in aggregates)}",
+            after_add_fn=self._warn_left_out,
+            reason=UpdateReason.LOADING,
+            done_reason="Aggregated",
+        )
+        return None
+
+    def _warn_left_out(self: NlessApp, buffer) -> None:
+        """Say so when a sum, average, minimum or maximum left cells out.
+
+        A total that skipped ``1,200`` or ``N/A`` is not the total of the
+        column, and the table alone cannot show that.  Empty cells are only
+        listed in the row accounting.  Uses its recount, off the UI thread.
+        """
+
+        def run() -> None:
+            try:
+                result = account_buffer(buffer, self.call_from_thread)
+            except Exception:
+                logger.debug("aggregate check failed", exc_info=True)
+                return
+            messages = [
+                message
+                for entry in result.get("aggregates", [])
+                for message in left_out_messages(entry | {"empty": 0})
+            ]
+            if not messages:
+                return
+            try:
+                self.call_from_thread(
+                    self.notify,
+                    "\n".join(messages) + "\nPress = for the full row accounting.",
+                    title="Aggregates",
+                    severity="warning",
+                    timeout=15,
+                )
+            except RuntimeError:  # the app is shutting down
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _warn_not_evaluated(self: NlessApp, buffer) -> None:
         """Say so when an expression could not be evaluated for some rows.
@@ -706,6 +783,7 @@ _COMMAND_HANDLERS: dict[str, callable] = {
     "exclude": ExModeMixin._cmd_exclude,
     "where": ExModeMixin._cmd_where,
     "let": ExModeMixin._cmd_let,
+    "agg": ExModeMixin._cmd_agg,
     "write": ExModeMixin._cmd_write,
     "recipe": ExModeMixin._cmd_recipe,
     "open": ExModeMixin._cmd_open,

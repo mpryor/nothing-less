@@ -11,6 +11,7 @@ from .delimiter import (
     split_aligned_row_preserve_single_spaces,
     split_line,
 )
+from .aggregates import plan_aggregates
 from .types import Column, MetadataColumn
 
 # Render position assigned to hidden columns. Must be larger than any real
@@ -142,6 +143,9 @@ class ColumnMixin:
         )
         self._has_source_column = any(
             c.name == MetadataColumn.SOURCE.value for c in self.current_columns
+        )
+        self._aggregate_plan, self._aggregate_targets = plan_aggregates(
+            self.current_columns
         )
         metadata = {mc.value for mc in MetadataColumn}
         self._any_filter_skip = frozenset(

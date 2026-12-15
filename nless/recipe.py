@@ -109,6 +109,7 @@ def _spec_from_buffer(buf: NlessBuffer, unsupported: list[str]) -> dict[str, Any
     extracts: dict[tuple[str, str], list] = {}
     compute: list[dict[str, str]] = []
     expr_columns: set[str] = set()
+    aggregates: list[str] = []
 
     for col in sorted(buf.current_columns, key=lambda c: c.data_position):
         name = col.name
@@ -116,11 +117,18 @@ def _spec_from_buffer(buf: NlessBuffer, unsupported: list[str]) -> dict[str, Any
         # included, and the spec has no way to say so.
         if col.substitution is not None:
             unsupported.append(f"column '{name}' has a substitution (s/…/…/)")
-        if col.type_override is not None:
+        # An aggregate column is always typed as a number, by nless
+        if col.type_override is not None and col.aggregate is None:
             unsupported.append(f"column '{name}' has a type set by hand")
         if col.datetime_display_fmt is not None:
             unsupported.append(f"column '{name}' has a converted time format")
         if name in _METADATA or not col.computed:
+            continue
+        if col.aggregate is not None:
+            if not col.hidden:
+                aggregates.append(name)
+            elif buf.query.sort_column == name:
+                unsupported.append(f"the view is sorted by '{name}', which is hidden")
             continue
         if col.expr is not None:
             compute.append({"name": name, "expr": col.expr.source})
@@ -197,6 +205,8 @@ def _spec_from_buffer(buf: NlessBuffer, unsupported: list[str]) -> dict[str, Any
         spec["where"] = where
     if buf.query.unique_column_names:
         spec["unique"] = sorted(buf.query.unique_column_names)
+    if aggregates:
+        spec["aggregates"] = aggregates
     # Written even when empty: in a recipe nothing is left to a default
     spec["sort"] = buf.query.sort_column
     spec["sort_desc"] = bool(buf.query.sort_column and buf.query.sort_reverse)

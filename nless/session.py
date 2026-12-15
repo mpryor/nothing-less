@@ -10,6 +10,13 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable
 
+from .aggregates import (
+    AggregateError,
+    add_group_aggregate,
+    aggregate_columns,
+    parse_aggregate,
+)
+
 if TYPE_CHECKING:
     from .buffer import NlessBuffer
 
@@ -84,6 +91,8 @@ class SessionBufferState:
     cursor_column: int = 0
     source_labels: list[str] = field(default_factory=list)
     marks: dict[str, int] = field(default_factory=dict)
+    # Per-group aggregates of a grouped view, e.g. "sum(amount)"
+    aggregates: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -239,6 +248,7 @@ def capture_buffer_state(buf: NlessBuffer) -> SessionBufferState:
         filters=filters,
         columns=columns,
         unique_column_names=sorted(buf.query.unique_column_names),
+        aggregates=[c.name for c in aggregate_columns(buf.current_columns)],
         computed_columns=computed_columns,
         highlights=highlights,
         time_window=buf.time_window,
@@ -418,6 +428,17 @@ def _apply_session_unique_columns(
             )
 
 
+def _apply_session_aggregates(
+    buf: NlessBuffer, state: SessionBufferState, skipped: list[str]
+) -> None:
+    """Add the saved per-group aggregate columns to a grouped view."""
+    for text in state.aggregates:
+        try:
+            add_group_aggregate(buf, parse_aggregate(text))
+        except AggregateError as e:
+            skipped.append(f"aggregate {text} ({e})")
+
+
 def _apply_session_sort(
     buf: NlessBuffer, state: SessionBufferState, skipped: list[str]
 ) -> None:
@@ -491,6 +512,7 @@ def apply_buffer_state(buf: NlessBuffer, state: SessionBufferState) -> list[str]
     _apply_session_computed_columns(buf, state, skipped)
     _apply_session_filters(buf, state, skipped)
     _apply_session_unique_columns(buf, state, skipped)
+    _apply_session_aggregates(buf, state, skipped)
     _apply_session_sort(buf, state, skipped)
     _apply_session_columns(buf, state, skipped)
 
@@ -566,6 +588,7 @@ def _deserialize_buffer_state(b: dict) -> SessionBufferState:
             for c in b.get("columns", [])
         ],
         unique_column_names=b.get("unique_column_names", []),
+        aggregates=b.get("aggregates", []),
         computed_columns=[
             SessionComputedColumn(**cc) for cc in b.get("computed_columns", [])
         ],

@@ -242,6 +242,7 @@ class TestRetry:
             shown_rows=shown,
             shown_count_sum=None,
             live_group_counts=None,
+            shown_aggregates=None,
             metadata_on_screen=[],
             busy=busy,
             streaming=streaming,

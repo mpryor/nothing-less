@@ -595,7 +595,11 @@ class StreamingMixin:
         col_positions = [col.data_position for col in self.cache.sorted_visible_columns]
         metadata = [mc.value for mc in MetadataColumn]
         expected = len(self.current_columns) - len(
-            [c for c in self.current_columns if c.name in metadata]
+            [
+                c
+                for c in self.current_columns
+                if c.name in metadata or c.aggregate is not None
+            ]
         )
         formatted_arrival = self._format_arrival(arrival_ts or time.time())
         column_widths = data_table.column_widths
@@ -701,6 +705,8 @@ class StreamingMixin:
             cells.append(self._current_source or "")
         if self.query.unique_column_names:
             cells.insert(0, "1")
+            # Filled in with the group's aggregates once the row has a group
+            cells.extend([""] * len(self._aggregate_targets))
 
         if len(cells) != len(self.current_columns):
             raise RowLengthMismatchError()

@@ -33,7 +33,8 @@ terminal (started with `nless --listen`). The user sees every tab you create.
 Typical flow: nless_list_sessions -> nless_get_view (columns, filters, cursor) -> \
 nless_get_rows (small samples) -> nless_create_view to open a filtered / \
 grouped / sorted tab for the user. Prefer creating views over pulling many rows: \
-a `unique` view returns counts per key, which is usually what you need."""
+a `unique` view returns counts per key, and with `aggregates` sums, averages, \
+minimums, maximums and distinct counts per key, which is usually what you need."""
 
 
 class ControlClientError(RuntimeError):
@@ -281,6 +282,22 @@ TOOLS: list[dict] = [
                     "items": {"type": "string"},
                     "description": "Columns forming a composite key to group by",
                 },
+                "aggregates": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "With 'unique': a column per group besides the count, e.g. "
+                        "['sum(amount)', 'avg(amount)', 'distinct(region)']. Functions: "
+                        "sum, avg, min, max, distinct. sum/avg/min/max use the cells "
+                        "that are numbers, in exact decimal arithmetic; cells that are "
+                        "not numbers are left out and reported in the accounting "
+                        "('aggregates'), so check it before quoting a total. A group "
+                        "with no number shows an empty cell. distinct counts different "
+                        "cell texts, an empty cell being one. Sort by one with 'sort'. "
+                        "Filter rows with 'filters'/'where' first: an aggregate "
+                        "cannot be filtered on."
+                    ),
+                },
                 "sort": {
                     "type": "string",
                     "description": "Column to sort by ('count' after grouping)",
@@ -359,6 +376,7 @@ _SPEC_KEYS = (
     "filters",
     "where",
     "unique",
+    "aggregates",
     "sort",
     "sort_desc",
     "columns",

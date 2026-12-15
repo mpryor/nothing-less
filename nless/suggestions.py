@@ -545,6 +545,7 @@ class ExModeSuggestionProvider(SuggestionProvider):
         "e",
         "where",
         "let",
+        "agg",
         "s/",
         "type",
         "clear",
@@ -575,6 +576,7 @@ class ExModeSuggestionProvider(SuggestionProvider):
         "e": "exclude (short alias)",
         "where": "filter by condition (e.g. :where latency > 500 && status != 200)",
         "let": "add a computed column (e.g. :let secs = latency / 1000)",
+        "agg": "add per-group aggregates (e.g. :agg sum(amount), avg(amount))",
         "recipe": "export this view as a recipe for nless --replay",
         "s/": "substitute in column(s)",
         "type": "set column type (numeric/date/string/auto)",
@@ -735,6 +737,25 @@ class ExModeSuggestionProvider(SuggestionProvider):
             return [f"{cmd} {self._quote_col(col_name)} {v}" for v in values][
                 : self.MAX_RESULTS
             ]
+
+        if cmd in ("agg", "aggregate"):
+            # A function name first, then the column inside its parentheses
+            last = args.rsplit(",", 1)[-1].lstrip()
+            head = value[: len(value) - len(last)]
+            if last.endswith(")"):
+                return []
+            if "(" not in last:
+                functions = ("sum", "avg", "min", "max", "distinct")
+                return [
+                    f"{head}{fn}(" for fn in functions if fn.startswith(last.lower())
+                ]
+            function, partial = last.split("(", 1)
+            lower = partial.lower()
+            return [
+                f"{head}{function}({c})"
+                for c in self._column_names()
+                if c.lower().startswith(lower) and "(" not in c and c != "count"
+            ][: self.MAX_RESULTS]
 
         if cmd in ("where", "let", "add-column", "addcol"):
             # Complete the column name being typed at the end of the expression

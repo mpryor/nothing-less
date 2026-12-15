@@ -59,6 +59,7 @@ class ListView(Sequence[str]):
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from .aggregates import GroupAggregate
     from .expr import Expr
 
 
@@ -86,6 +87,20 @@ class MetadataColumn(Enum):
     COUNT = "count"
     ARRIVAL = "_arrival"
     SOURCE = "_source"
+
+
+def trailing_columns(columns: "list[Column]") -> "tuple[int, list[Column]]":
+    """Where a new data column goes, and the columns whose cells follow it.
+
+    nless adds cells of its own to the end of a row: the arrival time, the
+    source label and a grouped view's aggregates.  A new column goes before
+    them, and each of them moves along by one.
+    """
+    names = (MetadataColumn.ARRIVAL.value, MetadataColumn.SOURCE.value)
+    trailing = [c for c in columns if c.name in names or c.aggregate is not None]
+    if not trailing:
+        return len(columns), []
+    return min(c.data_position for c in trailing), trailing
 
 
 class UpdateReason(StrEnum):
@@ -146,6 +161,8 @@ class BufferProtocol(Protocol):
     current_columns: list["Column"]
     _has_nested_delimiters: bool
     _has_source_column: bool
+    _aggregate_plan: list[tuple[int, bool]]
+    _aggregate_targets: list[tuple[int, int, str]]
     _any_filter_skip: frozenset[int]
 
     def notify(self, message: str, severity: str = ...) -> None: ...
@@ -250,6 +267,8 @@ class Column:
         None  # target display format for converted DATETIME columns
     )
     expr: "Expr | None" = None  # computed from other columns by an expression
+    # Set on a column of a grouped view that shows an aggregate of each group
+    aggregate: "GroupAggregate | None" = None
 
     @property
     def effective_type(self) -> "ColumnType":
@@ -500,6 +519,8 @@ class CacheState:
     # Group key -> the order groups were first seen in.  Groups that tie on
     # the sort key are kept in this order.
     group_rank: dict[tuple[str, ...], int] = field(default_factory=dict)
+    # Group key -> one Accumulator per aggregated column (see aggregates.py)
+    group_accumulators: dict[tuple[str, ...], list] = field(default_factory=dict)
 
     def invalidate(self) -> None:
         """Full invalidation. Forces reparse on next rebuild.

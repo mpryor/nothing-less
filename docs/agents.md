@@ -56,6 +56,9 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
   `{"compute": [{"name": "seconds", "expr": "latency / 1000"}], "where": ["latency > 500 && status != 200"]}`
   An expression that names a missing column, or has a mistake in it, fails the whole call and no tab opens. Rows that can't be evaluated (text where a number is needed, say) are left out by `where` and get an empty value from `compute`; the [row accounting](#row-accounting) counts them as `not_evaluated` on the filter step, or in `notes` for a computed column.
 - **`unique`** groups rows by a composite key and adds a `count` column. Without a `sort`, the view is sorted by count, highest first, the same as the `U` keybinding.
+- **`aggregates`** adds a column per group besides the count: `sum`, `avg`, `min`, `max` or `distinct` of a column, the same as the [`:agg` command](keybindings.md#aggregates-per-group). It needs `unique`. For example, revenue by region, largest first:
+  `{"unique": ["region"], "aggregates": ["sum(amount)", "avg(amount)"], "sort": "sum(amount)", "sort_desc": true}`
+  `sum`, `avg`, `min` and `max` use the cells that are numbers, in exact decimal arithmetic. Cells that aren't numbers are left out and counted in the [row accounting](#row-accounting), under `aggregates` and in `notes`; an agent should read that before quoting a total. A filter on `count` or on an aggregate column fails the call, because they're worked out after the rows have been filtered.
 - Patterns are case-insensitive regular expressions.
 - **You can see how each agent view was built.** When the tab opens, nless shows a notification listing the steps the agent applied, in order. The same list appears when you hover over the tab:
   ```
@@ -95,6 +98,7 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
 
 - `reconciles` is `true` when the recount agrees with the tab, `false` when it doesn't (`problems` says how), and `null` when part of the view can't be recounted (`unverified` says which part: time windows, filters on arrival time or source, or input that is still arriving).
 - Rows that an `extract` pattern doesn't match stay in the view with an empty value, and are counted in `notes`.
+- A view with `aggregates` has an `aggregates` list when any cell was left out of a sum, average, minimum or maximum. Each entry names the aggregate columns it covers and gives `not_numbers` (cells holding something that isn't a number), the number of `groups` those are in, one `example`, `empty` (empty cells) and `rounded` (groups whose sum has more than 200 digits). The same figures are in `notes` as sentences. If a figure on screen differs from the recount, `reconciles` is `false` and `problems` names the group.
 - When an agent builds a tab, you see a one-line result, such as `✓ reconciles: view shows 3 groups, counts sum to 801`. The full breakdown is added to the tab's tooltip. A view that doesn't reconcile is shown as an error.
 - `source.kind` is `input` when the recount starts from the lines nless read, `parent` when it starts from the rows of the tab the view was derived from (for example a tab opened on a pivot or on excluded lines), and `view` when the tab keeps only its own rows.
 - The recount costs one pass over the input and is cached until the view or its input changes. Pass `"accounting": false` to `nless_get_view` to skip it.

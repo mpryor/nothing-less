@@ -257,6 +257,43 @@ async def _group_extracted(pilot, app):
     )
 
 
+async def _group_with_aggregates(pilot, app):
+    await _spec(
+        pilot,
+        app,
+        {
+            "unique": ["host"],
+            "aggregates": [
+                "sum(latency)",
+                "avg(latency)",
+                "min(latency)",
+                "max(latency)",
+                "distinct(msg)",
+            ],
+        },
+    )
+
+
+async def _group_sorted_by_an_aggregate(pilot, app):
+    await _spec(
+        pilot,
+        app,
+        {
+            "where": ["status == 200"],
+            "unique": ["host", "msg"],
+            "aggregates": ["avg(latency)"],
+            "sort": "avg(latency)",
+            "sort_desc": True,
+        },
+    )
+
+
+async def _aggregates_added_by_command(pilot, app):
+    await _spec(pilot, app, {"unique": ["status"]})
+    await _ex(pilot, app, "agg sum(latency), distinct(host)")
+    await _ex(pilot, app, "sort sum(latency) asc")
+
+
 async def _sort_desc(pilot, app):
     await _spec(
         pilot,
@@ -319,6 +356,9 @@ BUILDERS = [
     _group_two_keys_sorted,
     _group_unsorted,
     _group_extracted,
+    _group_with_aggregates,
+    _group_sorted_by_an_aggregate,
+    _aggregates_added_by_command,
     _sort_desc,
     _sort_asc,
     _hidden_columns,
@@ -422,6 +462,16 @@ STREAMED_SPECS = {
     "group_unsorted": {"unique": ["host", "status"]},
     "group_sorted_by_key": {"unique": ["host", "status"], "sort": "host"},
     "group_count_ascending": {"unique": ["msg", "host"], "sort": "count"},
+    "group_with_aggregates": {
+        "unique": ["host", "status"],
+        "aggregates": ["sum(latency)", "avg(latency)", "distinct(msg)"],
+    },
+    "group_sorted_by_a_sum": {
+        "unique": ["msg", "host"],
+        "aggregates": ["sum(latency)"],
+        "sort": "sum(latency)",
+        "sort_desc": True,
+    },
     "sort_ascending": {"sort": "status"},
     "sort_descending": {"sort": "status", "sort_desc": True},
     "where_then_sort": {"where": ["latency > 100"], "sort": "host", "sort_desc": True},

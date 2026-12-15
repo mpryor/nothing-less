@@ -19,6 +19,13 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .aggregates import (
+    AggregateError,
+    GroupAggregate,
+    add_group_aggregate,
+    aggregate_columns,
+    parse_aggregate,
+)
 from .expr import Expr, ExprError, Resolver, compile_condition, compile_expr
 from .operations import handle_mark_unique
 from .types import Column, Filter, MetadataColumn
@@ -61,6 +68,8 @@ class ViewSpec:
     filters: list[FilterSpec] = field(default_factory=list)
     where: list[str] = field(default_factory=list)  # expression filters
     unique: list[str] = field(default_factory=list)
+    # Per-group aggregates of a grouped view, e.g. "sum(amount)"
+    aggregates: list[GroupAggregate] = field(default_factory=list)
     sort: str | None = None
     sort_desc: bool = False
     columns: list[str] | None = None  # visible columns; None = leave as-is
@@ -98,6 +107,7 @@ def parse_view_spec(data: Any) -> ViewSpec:
         "filters",
         "where",
         "unique",
+        "aggregates",
         "sort",
         "sort_desc",
         "columns",
@@ -183,6 +193,15 @@ def parse_view_spec(data: Any) -> ViewSpec:
         except ExprError as err:
             raise ControlError(f"where {w!r}: {err}") from err
 
+    aggregates = []
+    for text in _str_list(data.get("aggregates"), "aggregates"):
+        try:
+            aggregates.append(parse_aggregate(text))
+        except AggregateError as err:
+            raise ControlError(f"aggregates: {err}") from err
+    if len({a.name for a in aggregates}) != len(aggregates):
+        raise ControlError("aggregates: the same aggregate is listed twice")
+
     sort = data.get("sort")
     if sort is not None and not isinstance(sort, str):
         raise ControlError("'sort' must be a column name")
@@ -203,6 +222,7 @@ def parse_view_spec(data: Any) -> ViewSpec:
         filters=filters,
         where=where,
         unique=_str_list(data.get("unique"), "unique"),
+        aggregates=aggregates,
         sort=sort,
         sort_desc=bool(data.get("sort_desc")),
         columns=None if columns is None else _str_list(columns, "columns"),
@@ -228,6 +248,8 @@ def default_view_name(spec: ViewSpec) -> str:
         parts.append(f"+w:{w}")
     if spec.unique:
         parts.append(f"+u:{','.join(spec.unique)}")
+    if spec.aggregates:
+        parts.append(f"+a:{','.join(a.name for a in spec.aggregates)}")
     if spec.sort:
         parts.append(f"{'▼' if spec.sort_desc else '▲'}{spec.sort}")
     return " ".join(parts) or "view"
@@ -368,7 +390,20 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
             raise ControlError(f"compute '{c.name}': {err}") from err
     names = _column_names(buf)
 
+    # The count and the aggregates this spec asks for are added further
+    # down, so they are not among the columns yet.
+    per_group = {c.name for c in buf.current_columns if c.aggregate is not None}
+    per_group.update(a.name for a in spec.aggregates)
+    if spec.unique or buf.query.unique_column_names:
+        per_group.add(MetadataColumn.COUNT.value)
     for f in spec.filters:
+        if f.column in per_group:
+            # Filters pick the rows that are grouped; these cells do not
+            # exist until they have been.
+            raise ControlError(
+                f"cannot filter on '{f.column}': it is worked out per group, "
+                "after the rows have been filtered"
+            )
         if f.column is not None and f.column not in names:
             warnings.append(f"filter skipped: no column '{f.column}'")
             continue
@@ -394,6 +429,8 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
     for name in spec.unique:
         if name == MetadataColumn.COUNT.value:
             warnings.append("unique skipped: 'count' cannot be a unique key")
+        elif name in per_group:
+            warnings.append(f"unique skipped: '{name}' is worked out per group")
         elif name not in names:
             warnings.append(f"unique skipped: no column '{name}'")
         elif name not in buf.query.unique_column_names:
@@ -407,6 +444,15 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
         if col_name in buf.query.unique_column_names:
             col.hidden = False
             buf._pivot_hidden_columns.discard(col_name)
+
+    # An aggregate that cannot be added fails the whole view: a view without
+    # the column asked for answers a different question.
+    for agg in spec.aggregates:
+        try:
+            buf._rebuild_column_caches()
+            add_group_aggregate(buf, agg)
+        except AggregateError as err:
+            raise ControlError(f"aggregates: {err}") from err
 
     sort_col, sort_desc = spec.sort, spec.sort_desc
     if sort_col is None and added_unique and spec.default_sort:
@@ -429,6 +475,7 @@ def apply_view_spec(buf: NlessBuffer, spec: ViewSpec) -> list[str]:
         for missing in sorted(wanted - _column_names(buf)):
             warnings.append(f"column '{missing}' not found")
         keep = {MetadataColumn.COUNT.value} | wanted
+        keep |= {c.name for c in buf.current_columns if c.aggregate is not None}
         if not wanted & _column_names(buf):
             warnings.append("columns skipped: none of the requested columns exist")
         else:
@@ -457,6 +504,8 @@ def describe_spec(spec: ViewSpec) -> list[str]:
         steps.append(f"where {w}")
     if spec.unique:
         steps.append(f"group by {', '.join(spec.unique)}")
+    if spec.aggregates:
+        steps.append(f"aggregate {', '.join(a.name for a in spec.aggregates)}")
     sort = spec.sort or ("count" if spec.unique else None)
     if sort:
         desc = spec.sort_desc if spec.sort else True
@@ -470,6 +519,12 @@ def describe_spec(spec: ViewSpec) -> list[str]:
 
 def _derivation(col: Column) -> dict[str, Any] | None:
     """How a computed column is produced from another column, or None."""
+    if col.aggregate is not None:
+        return {
+            "source": col.aggregate.column,
+            "via": "aggregate",
+            "function": col.aggregate.function,
+        }
     if col.expr is not None:
         return {
             "via": "expr",
@@ -525,6 +580,7 @@ def describe_buffer(buf: NlessBuffer) -> dict[str, Any]:
             for f in buf.query.filters
         ],
         "unique": sorted(buf.query.unique_column_names),
+        "aggregates": [c.name for c in aggregate_columns(buf.current_columns)],
         "sort": sort_col,
         "sort_desc": bool(sort_col and buf.query.sort_reverse),
         "search": buf.query.search_term.pattern if buf.query.search_term else None,
