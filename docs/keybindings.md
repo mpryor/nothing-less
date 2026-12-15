@@ -121,7 +121,13 @@ The same file gives the same buckets on every machine and on every day:
 - The other formats read are `2026-03-09 14:07:31` (with `T`, a fraction or an offset, or the date alone), `2026/03/09 14:07:31` and the web server log form `09/Mar/2026:14:07:31 +0200`.
 - **A cell that is not a timestamp is not dropped.** Its bucket is empty, those rows are a group of their own at the top, and nless warns with the number of rows when the view opens. Row accounting repeats the count.
 
-Buckets follow each other without overlapping, and a stretch of time in which nothing happened has no row. Bucketing is by a column of the data, not by the time a row arrived: arrival times are different each time the same data is read, so a count per arrival bucket could not be recounted.
+Buckets follow each other without overlapping, and a stretch of time in which nothing happened has no row.
+
+**When the data has no timestamp of its own, bucket by arrival.** `:bucket _arrival 1m` groups rows by when nless read them, and `_arrival` does not have to be on screen (`A`). This suits a live stream, such as `kubectl get events -w`, whose rows only say how old they are. Three things are different from a column of the data:
+
+- **Arrival times are UTC**, like the `_arrival` column itself, and neither shows an offset.
+- **A file is read when it is opened**, so all its rows land in one or two buckets. The same goes for the lines a stream had already written before nless started reading.
+- **The buckets belong to this run.** Row accounting recounts them, because nless keeps the time each line was read, but reading the same data again gives other times. `:recipe` therefore refuses such a view, and a saved session that is opened again has new arrival times.
 
 `:bucket` is short for a computed column and a group key. `bucket(time, '5m')` is a function in [expressions](#expressions), so `:let slot = bucket(time, '5m')` followed by `U` on `slot` builds the same view under a name of your choosing, and `:where bucket(time, '1h') == '2026-03-09 14:00:00'` keeps one hour.
 
@@ -191,7 +197,7 @@ Every source line lands in exactly one place: a header, a line that didn't parse
 
 - **✓ reconciles** means the recount agrees with the view.
 - **✗ DOES NOT RECONCILE** is shown as an error and lists what differs. Treat the view's numbers as wrong and please report it.
-- **? not verified** means part of the view can't be recounted, and says which part. This applies to time windows and to filters on the arrival-time or source columns, because they depend on when each line arrived.
+- **? not verified** means part of the view can't be recounted, and says which part. This applies to time windows and to pattern filters (`f`, `:filter`) on the arrival-time or source columns. Expressions that use `_arrival`, including [time buckets](#time-buckets), are recounted.
 
 ### How a view was built
 
@@ -284,7 +290,7 @@ nless: replayed 'slow by domain' against /data/requests.csv
 | `1` | The recipe couldn't be read or doesn't fit the input (a missing column, for example). |
 | `2` | The view was built but couldn't be verified. No table is written. |
 
-A recipe describes one view built from one input. `:recipe` refuses, and lists why, when the view uses something a recipe can't describe yet: columns taken from JSON fields or split by a column delimiter, substitutions (`s/…/…/`), a column type set by hand, converted timestamps, time windows, merged files, an excluded-lines tab, or the arrival-time or source column on screen. It exports the view as it stands, so for input that is still arriving the recipe records the lines read so far.
+A recipe describes one view built from one input. `:recipe` refuses, and lists why, when the view uses something a recipe can't describe yet: columns taken from JSON fields or split by a column delimiter, substitutions (`s/…/…/`), a column type set by hand, converted timestamps, time windows, merged files, an excluded-lines tab, expressions that use the arrival time, or the arrival-time or source column on screen. It exports the view as it stands, so for input that is still arriving the recipe records the lines read so far.
 
 ## Shell Commands
 
@@ -354,7 +360,7 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `where <condition>` | | Keep rows that meet a condition, e.g. `where latency > 500 && status != 200` (see [Expressions](#expressions)) |
 | `let <name> = <expr>` | `add-column` | Add a column computed from other columns, e.g. `let secs = latency / 1000` |
 | `agg <fn>(<col>), ...` | `aggregate` | In a pivot, add [aggregates per group](#aggregates-per-group), e.g. `agg sum(amount), avg(amount)` |
-| `bucket <col> <size>` | | Group rows into [time buckets](#time-buckets) by a column of timestamps, e.g. `bucket time 5m` |
+| `bucket <col> <size>` | | Group rows into [time buckets](#time-buckets) by a column of timestamps, e.g. `bucket time 5m`, or by when each row was read: `bucket _arrival 5m` |
 | `w [path]` | `write` | Write buffer to file (prompts if no path) |
 | `recipe [path]` | | Export the view as a [recipe](#recipes) that `nless --replay` rebuilds (default path: `<input name>.recipe.json`) |
 | `o <path>` | `open` | Open file in a new group |
@@ -407,7 +413,7 @@ Expressions are strict, so a wrong number is never produced quietly:
 - Mistakes are rejected when you press Enter. For example `status > "500"` is refused, because quoted text would be compared alphabetically (where `1000` sorts before `500`).
 - When a row can't be evaluated (text or an empty cell where a number is needed, or division by zero), the result is unknown. `:where` leaves that row out and `:let` leaves the cell empty. nless warns you when this happens, and [row accounting](#row-accounting) (`=`) reports how many rows it affected, with examples.
 - A cell that isn't a number is never equal to a number, so `status != 200` keeps a row whose status is `n/a`. Whether it is greater or less is unknown, so `status > 200` leaves that row out and reports it.
-- The columns nless adds itself (`count`, arrival time, source) can't be used in expressions.
+- Of the columns nless adds itself, `_arrival` (when the row was read, in UTC) can be used in expressions, e.g. `bucket(_arrival, '1m')`. `count` and `_source` can't.
 
 ---
 

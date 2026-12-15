@@ -1,6 +1,5 @@
 import csv
 import logging
-from datetime import datetime, timezone
 import json
 import re
 import threading
@@ -23,6 +22,7 @@ from .dataprocessing import (
     build_composite_key,
     coerce_sort_key,
     find_sorted_insert_index,
+    format_arrival,
     sorted_tie_range,
     highlight_regex_patterns,
     matches_all_filters,
@@ -33,6 +33,7 @@ from .dataprocessing import (
 from .cellstyle import with_base
 from .statusbar import build_status_text
 from .types import (
+    ArrivedLines,
     CliArgs,
     CacheState,
     ChainTimerState,
@@ -219,6 +220,10 @@ class NlessBuffer(
         self.stream = StreamState()
         self.first_row_parsed = False
         self._all_source_lines: list[str] | None = None  # unfiltered history for ~
+        self._all_source_arrivals: list[float] | None = None  # parallel to it
+        # When the line the columns came from was read, for when a change of
+        # delimiter turns it back into a row
+        self._first_line_ts: float | None = None
         self.displayed_rows = []
         self.first_log_line = ""
         self._last_flushed_idx = 0
@@ -276,7 +281,7 @@ class NlessBuffer(
         self._needs_deferred_update = False
         self._skipped_lines: list[str] = []
 
-        self._green_lines: set[str] | None = None
+        self._green_lines: dict[str, float] | None = None  # line -> arrival
         self._source_parse_filter: Callable[[str], bool] | None = None
         self._bp_timer = None
         self._bp_behind: bool = False
@@ -402,6 +407,7 @@ class NlessBuffer(
             new_buffer.first_row_parsed = self.first_row_parsed
             new_buffer.displayed_rows = []
             new_buffer.first_log_line = self.first_log_line
+            new_buffer._first_line_ts = self._first_line_ts
             new_buffer.delim.preamble_lines = list(self.delim.preamble_lines)
             new_buffer.current_columns = deepcopy(self.current_columns)
             new_buffer.query.filters = deepcopy(self.query.filters)
@@ -454,6 +460,7 @@ class NlessBuffer(
         # Keep unfiltered history so ~ can find excluded lines even without
         # a line_stream.  The snapshot is shared (not copied) to save memory.
         new_buffer._all_source_lines = raw_rows_snapshot
+        new_buffer._all_source_arrivals = timestamps_snapshot
         return new_buffer
 
     @staticmethod
@@ -503,8 +510,9 @@ class NlessBuffer(
     def init_as_unparsed(
         self,
         rows: list[str],
-        source_parse_filter: Callable[[str], bool],
+        source_parse_filter: Callable[..., bool],
         line_stream: LineStream | None = None,
+        arrivals: list[float] | None = None,
     ) -> None:
         """Set up this buffer as a raw view of unparsed/excluded lines.
 
@@ -514,10 +522,15 @@ class NlessBuffer(
 
         Configures delimiter, columns, raw_rows, and optionally subscribes
         to ongoing stream updates so newly rejected lines appear automatically.
+
+        *arrivals* holds the time each of *rows* was read.
         """
         from .buffer_delimiter import _sample_lines
         from .delimiter import infer_delimiter
 
+        if arrivals is None:
+            arrivals = [time.time()] * len(rows)
+        self._first_line_ts = arrivals[0]
         sample = _sample_lines(rows, max_total=15)
         inferred = infer_delimiter(sample)
 
@@ -533,6 +546,7 @@ class NlessBuffer(
             )
             if header_consumed:
                 rows = rows[1:]
+                arrivals = arrivals[1:]
         else:
             self.delim.value = "raw"
             self.delim.inferred = False
@@ -543,18 +557,25 @@ class NlessBuffer(
         self.first_row_parsed = True
         self._ensure_arrival_column(self.current_columns)
         self._rebuild_column_caches()
-        now = time.time()
-        self.stream.replace_raw_rows(rows, [now] * len(rows))
+        self.stream.replace_raw_rows(rows, arrivals)
         self._initial_load_done = True
         self._source_parse_filter = source_parse_filter
 
         if line_stream:
             parse_filter = source_parse_filter
 
-            def unparsed_stream_filter(lines: list[str]) -> None:
-                rejected = [line for line in lines if not parse_filter(line)]
+            def unparsed_stream_filter(lines: ArrivedLines) -> None:
+                rejected = [
+                    (line, ts)
+                    for line, ts in zip(lines, lines.arrivals)
+                    if not parse_filter(line, ts)
+                ]
                 if rejected:
-                    self.add_logs(rejected)
+                    self.add_logs(
+                        ArrivedLines(
+                            [line for line, _ in rejected], [ts for _, ts in rejected]
+                        )
+                    )
 
             line_stream.subscribe_future_only(
                 self,
@@ -582,18 +603,20 @@ class NlessBuffer(
         kept_timestamps = []
         kept_sources = [] if source_labels is not None else None
         for i, line in enumerate(lines):
+            arrival = self._format_arrival(timestamps[i])
             try:
                 cells = split_line(
                     line,
                     self.delim.value,
                     self.current_columns,
                     column_positions=self.delim.column_positions,
+                    arrival=arrival,
                 )
             except (json.JSONDecodeError, csv.Error, ValueError):
                 continue
             if len(cells) != expected:
                 continue
-            cells.append(self._format_arrival(timestamps[i]))
+            cells.append(arrival)
             if self._has_source_column:
                 cells.append(source_labels[i] if source_labels else "")
             if self._matches_all_filters(cells, adjust_for_count=True):
@@ -665,7 +688,7 @@ class NlessBuffer(
             mismatched = []
             for i in range(len(parsed), len(self.raw_rows)):
                 row_str = self.raw_rows[i]
-                ts = self._arrival_timestamps[i]
+                arrival = self._format_arrival(self._arrival_timestamps[i])
                 try:
                     cells = split_line(
                         row_str,
@@ -673,13 +696,14 @@ class NlessBuffer(
                         self.current_columns,
                         column_positions=self.delim.column_positions,
                         has_computed=has_computed,
+                        arrival=arrival,
                     )
                 except (json.JSONDecodeError, csv.Error, ValueError):
                     continue
                 if len(cells) != expected_cell_count:
                     mismatched.append(row_str)
                     continue
-                cells.append(self._format_arrival(ts))
+                cells.append(arrival)
                 if self._has_source_column and i < len(self._source_labels):
                     cells.append(self._source_labels[i])
                 new_parsed.append(cells)
@@ -701,6 +725,7 @@ class NlessBuffer(
                 # when _dedup_rows prepends a count column.
                 cells = list(parsed[i]) if needs_copy else parsed[i]
             else:
+                arrival = self._format_arrival(ts)
                 try:
                     cells = split_line(
                         row_str,
@@ -708,6 +733,7 @@ class NlessBuffer(
                         self.current_columns,
                         column_positions=self.delim.column_positions,
                         has_computed=has_computed,
+                        arrival=arrival,
                     )
                 except (json.JSONDecodeError, csv.Error, ValueError):
                     unparseable_raw.append(row_str)
@@ -719,7 +745,7 @@ class NlessBuffer(
                     unparseable_timestamps.append(ts)
                     continue
                 # Append arrival timestamp to parsed cells
-                cells.append(self._format_arrival(ts))
+                cells.append(arrival)
                 # Append source label if source column exists
                 if self._has_source_column and i < len(self._source_labels):
                     cells.append(self._source_labels[i])
@@ -1154,14 +1180,16 @@ class NlessBuffer(
             green_lines = self._green_lines
             if green_lines and self.query.unique_column_names:
                 green_keys = set()
-                for line in green_lines:
+                for line, ts in green_lines.items():
+                    arrival = self._format_arrival(ts)
                     cells = split_line(
                         line,
                         self.delim.value,
                         self.current_columns,
                         column_positions=self.delim.column_positions,
+                        arrival=arrival,
                     )
-                    cells.append("")  # placeholder for arrival
+                    cells.append(arrival)
                     cells.insert(0, "")  # placeholder for count
                     key = self._build_composite_key(cells, render_position=False)
                     green_keys.add(key)
@@ -1626,20 +1654,7 @@ class NlessBuffer(
         return with_base(cell, style)
 
     # ── Utilities (formatting, caches, incremental ops) ────────────
-    _arrival_format_cache: dict[int, str] = {}
-
-    @staticmethod
-    def _format_arrival(ts: float) -> str:
-        """Format an epoch timestamp as ISO 8601 for display."""
-        sec = int(ts)
-        cache = NlessBuffer._arrival_format_cache
-        base = cache.get(sec)
-        if base is None:
-            base = datetime.fromtimestamp(sec, tz=timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%S"
-            )
-            cache[sec] = base
-        return f"{base}.{int(ts % 1 * 1000):03d}"
+    _format_arrival = staticmethod(format_arrival)
 
     def invalidate_caches(self) -> None:
         """Invalidate all data caches, forcing a full reparse on the next update.

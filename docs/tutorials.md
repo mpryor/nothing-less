@@ -806,6 +806,8 @@ Using the same `server.log`:
 
 The bucket comes from the clock time written in the cell, never from your machine's time zone, so the counts are the same wherever the file is read. A row whose timestamp can't be read is kept in a group of its own and nless tells you how many there are. See [Time buckets](keybindings.md#time-buckets) for the sizes and timestamp formats.
 
+If you are watching a stream that has no timestamp column, type `:bucket _arrival 1m` instead to count rows by the minute in which nless read them.
+
 ### Timestamp format conversion
 
 You can convert a timestamp column to a different display format. This creates a new buffer with the converted values — sort, filter, and search all work on the converted output.

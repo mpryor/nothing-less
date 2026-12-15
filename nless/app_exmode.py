@@ -414,7 +414,8 @@ class ExModeMixin:
         five-minute window each row's time falls in, and groups by it in
         time order.  It is ``let`` and a group key in one step, so counts,
         aggregates, opening a group, row accounting and recipes all work as
-        they do for any other grouped view.
+        they do for any other grouped view.  ``bucket _arrival 1m`` goes by
+        when each row was read, for input without a timestamp of its own.
         """
         stripped = args.strip()
         if stripped.startswith('"'):

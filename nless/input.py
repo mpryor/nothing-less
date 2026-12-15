@@ -12,7 +12,7 @@ from threading import Thread
 import time
 from typing import IO, Any, Callable
 
-from nless.types import CliArgs
+from nless.types import ArrivedLines, CliArgs
 
 logger = logging.getLogger(__name__)
 
@@ -39,10 +39,21 @@ class LineStream:
     def __init__(self):
         self.subscribers = []
         self.lines = []
+        # When each line was read; parallel to `lines`.  Every view takes its
+        # arrival times from here, so a recount finds the same ones.
+        self.arrivals: list[float] = []
         self.done = False
         # A file is followed for appended lines, so it is never `done`;
         # this says everything it holds right now has been read.
         self.caught_up = False
+
+    def history(self) -> ArrivedLines:
+        """Every line read so far, with a time for each, while more come in."""
+        lines = self.lines.copy()
+        arrivals = self.arrivals[: len(lines)]
+        if len(arrivals) < len(lines):  # lines put there by hand
+            arrivals += [time.time()] * (len(lines) - len(arrivals))
+        return ArrivedLines(lines, arrivals)
 
     def _initial_notify(
         self,
@@ -64,7 +75,7 @@ class LineStream:
         self.subscribers.append((subscriber, is_ready_func, add_lines_func))
         thread = Thread(
             target=self._initial_notify,
-            args=(is_ready_func, add_lines_func, self.lines.copy()),
+            args=(is_ready_func, add_lines_func, self.history()),
             daemon=True,
         )
         thread.start()
@@ -82,12 +93,16 @@ class LineStream:
         self.subscribers = [s for s in self.subscribers if s[0] != subscriber]
 
     def notify(self, lines: list[str]) -> None:
+        arrivals = [time.time()] * len(lines)
+        # Times first: whoever reads `lines` finds a time for each of them
+        self.arrivals.extend(arrivals)
         self.lines.extend(lines)
+        batch = ArrivedLines(lines, arrivals)
         for subscriber, is_ready, callback in list(self.subscribers):
             while not is_ready():
                 time.sleep(0.1)
             try:
-                callback(lines)
+                callback(batch)
             except Exception:
                 logger.exception("Error in subscriber callback for %r", subscriber)
 
@@ -146,6 +161,22 @@ class MergedLineStream(LineStream):
 
     @lines.setter
     def lines(self, value: list[str]) -> None:
+        pass  # controlled by children
+
+    def history(self) -> ArrivedLines:
+        # Child by child: a child that grows meanwhile must not shift the rest
+        parts = [child.history() for child in self._children]
+        return ArrivedLines(
+            [line for part in parts for line in part],
+            [ts for part in parts for ts in part.arrivals],
+        )
+
+    @property
+    def arrivals(self) -> list[float]:  # type: ignore[override]
+        return [ts for child in self._children for ts in child.arrivals]
+
+    @arrivals.setter
+    def arrivals(self, value: list[float]) -> None:
         pass  # controlled by children
 
     @property

@@ -347,6 +347,11 @@ class HelpScreen(ModalScreen):
                 "",
                 "Group into time buckets: bucket time 5m",
             ),
+            (
+                "bucket _arrival <size>",
+                "",
+                "The same, by when each row was read",
+            ),
             ("clear", "reset", "Reset sort, search, and columns"),
             ("", "", ""),
             ("Columns", "", ""),

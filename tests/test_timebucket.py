@@ -195,6 +195,7 @@ class TestBucketStart:
 # ── in the app ───────────────────────────────────────────────────────
 
 import asyncio  # noqa: E402
+import contextlib  # noqa: E402
 import io  # noqa: E402
 import random  # noqa: E402
 import shutil  # noqa: E402
@@ -563,6 +564,204 @@ class TestWhileRowsArrive:
                 assert result["reconciles"] is True, result
 
 
+class TestByArrival:
+    """Streams that only say how old a row is are bucketed by when it was read."""
+
+    AGES = ["0s", "12s", "31s", "59s"]
+
+    @staticmethod
+    def _events(start: int, n: int) -> list[str]:
+        return [
+            f"{TestByArrival.AGES[i % 4]},{'Warning' if i % 3 else 'Normal'},pod-{i}"
+            for i in range(start, start + n)
+        ]
+
+    @staticmethod
+    def _per_bucket(stream, size: int, keep=lambda line: True) -> list[tuple[str, int]]:
+        """Counted from the stream's own record, without nless's bucket code."""
+        counts: dict[str, int] = {}
+        for line, ts in zip(stream.lines[1:], stream.arrivals[1:]):
+            if keep(line):
+                at = datetime.fromtimestamp(int(ts) // size * size, tz=timezone.utc)
+                key = at.strftime("%Y-%m-%d %H:%M:%S")
+                counts[key] = counts.get(key, 0) + 1
+        return sorted(counts.items())
+
+    async def _feed(self, pilot, app, stream, feed, lines: list[str]) -> None:
+        n = len(stream.lines) + len(lines)
+        feed.write("\n".join(lines) + "\n")
+        feed.flush()
+        for _ in range(600):
+            await pilot.pause(delay=0.01)
+            if len(stream.lines) >= n:
+                break
+        assert len(stream.lines) == n
+        await _settle(pilot, app)
+
+    @contextlib.asynccontextmanager
+    async def _live(self):
+        r_fd, w_fd = os.pipe()
+        app, stream = _app(None, r_fd)
+        with os.fdopen(w_fd, "w") as feed:
+            async with app.run_test(size=SIZE) as pilot:
+                threading.Thread(target=stream.run, daemon=True).start()
+                await self._feed(
+                    pilot, app, stream, feed, ["age,type,pod", *self._events(0, 20)]
+                )
+                yield pilot, app, stream, feed
+
+    async def _three_batches(self, pilot, app, stream, feed) -> None:
+        for start, n in ((20, 7), (27, 30), (57, 3)):
+            await pilot.pause(delay=1.1)
+            await self._feed(pilot, app, stream, feed, self._events(start, n))
+
+    async def _recount(self, app, buf) -> dict:
+        return await asyncio.to_thread(
+            accounting.account_buffer, buf, app.call_from_thread
+        )
+
+    def _counts(self, buf, name: str) -> list[tuple[str, int]]:
+        columns, rows = _table(buf)
+        at, n = columns.index(name), columns.index("count")
+        return [(r[at], int(r[n])) for r in rows]
+
+    async def test_buckets_follow_the_stream_and_are_recounted(self):
+        async with self._live() as (pilot, app, stream, feed):
+            await _ex(pilot, app, "bucket _arrival 1s")
+            assert not _errors(app)
+            buf = app._get_current_buffer()
+            await self._three_batches(pilot, app, stream, feed)
+
+            expected = self._per_bucket(stream, 1)
+            assert len(expected) >= 4
+            assert sorted(self._counts(buf, "_arrival_1s")) == expected
+            result = await self._recount(app, buf)
+            assert result["reconciles"] is True, result
+
+    async def test_rows_read_before_the_command_keep_their_times(self):
+        async with self._live() as (pilot, app, stream, feed):
+            await self._three_batches(pilot, app, stream, feed)
+            await _ex(pilot, app, "bucket _arrival 1s")
+            buf = app._get_current_buffer()
+            expected = self._per_bucket(stream, 1)
+            assert self._counts(buf, "_arrival_1s") == expected
+            assert (await self._recount(app, buf))["reconciles"] is True
+
+            # Opening a bucket shows the rows that were read in it
+            view = buf.query_one(".nless-view")
+            view.move_cursor(row=1, column=0)
+            app._filter_composite_key(buf)
+            await _settle(pilot, app)
+            opened = app._get_current_buffer()
+            assert opened is not buf
+            assert len(_table(opened)[1]) == expected[1][1]
+
+    async def test_a_recount_notices_a_wrong_time(self):
+        async with self._live() as (pilot, app, stream, feed):
+            await self._three_batches(pilot, app, stream, feed)
+            await _ex(pilot, app, "bucket _arrival 1s")
+            buf = app._get_current_buffer()
+            stream.arrivals[5] += 3600
+            result = _account(buf)
+            assert result["reconciles"] is False
+            assert "group counts differ" in " ".join(result["problems"])
+
+    async def test_times_that_were_not_recorded_are_not_verified(self):
+        async with self._live() as (pilot, app, stream, feed):
+            await _ex(pilot, app, "bucket _arrival 1s")
+            buf = app._get_current_buffer()
+            del stream.arrivals[-1]
+            result = _account(buf)
+            assert result["reconciles"] is None
+            assert "was not recorded" in " ".join(result["unverified"])
+
+    async def test_a_condition_on_arrival_and_the_lines_it_leaves_out(self):
+        async with self._live() as (pilot, app, stream, feed):
+            await self._three_batches(pilot, app, stream, feed)
+            buckets = self._per_bucket(stream, 1)
+            first = buckets[0][0]
+            await _ex(pilot, app, f"where bucket(_arrival, '1s') > '{first}'")
+            assert not _errors(app)
+            buf = app._get_current_buffer()
+            assert len(_table(buf)[1]) == sum(n for _, n in buckets[1:])
+            result = await self._recount(app, buf)
+            assert result["reconciles"] is True, result
+
+            # The first tab still shows every line; close it
+            app._switch_to_buffer(0)
+            app.action_close_active_buffer()
+            await _settle(pilot, app)
+            buf.action_view_unparsed_logs()
+            await _settle(pilot, app)
+            excluded = app._get_current_buffer()
+            assert excluded is not buf
+            recorded = dict(zip(stream.lines, stream.arrivals))
+            assert len(excluded.raw_rows) == buckets[0][1]
+            assert excluded._arrival_timestamps == [
+                recorded[line] for line in excluded.raw_rows
+            ]
+
+    async def test_a_view_made_by_an_agent(self):
+        spec = {
+            "compute": [{"name": "second", "expr": "bucket(_arrival, '1s')"}],
+            "where": ["type == 'Warning'"],
+            "unique": ["second"],
+            "aggregates": ["distinct(pod)"],
+            "sort": "second",
+        }
+        async with self._live() as (pilot, app, stream, feed):
+            await self._three_batches(pilot, app, stream, feed)
+            done: Future = Future()
+            app._create_view_from_spec(
+                app._get_current_buffer(), parse_view_spec(spec), "warnings", done
+            )
+            await _settle(pilot, app)
+            buf, warnings = done.result(timeout=10)
+            assert not warnings, warnings
+            await _settle(pilot, app)
+            expected = self._per_bucket(stream, 1, lambda line: "Warning" in line)
+            assert self._counts(buf, "second") == expected
+            assert (await self._recount(app, buf))["reconciles"] is True
+
+    async def test_a_filter_on_any_column_does_not_search_the_hidden_time(self):
+        async with self._live() as (pilot, app, stream, feed):
+            await _ex(pilot, app, "let n = len(_arrival)")
+            year = str(datetime.now(timezone.utc).year)
+            await _ex(pilot, app, f"filter any {year}")
+            buf = app._get_current_buffer()
+            result = await self._recount(app, buf)
+            assert result["reconciles"] is True, result
+
+    async def test_a_recipe_is_refused(self):
+        async with self._live() as (pilot, app, stream, feed):
+            await _ex(pilot, app, "bucket _arrival 1m")
+            with pytest.raises(R.RecipeError, match="different on every run"):
+                await asyncio.to_thread(
+                    R.export_buffer,
+                    app._get_current_buffer(),
+                    app.call_from_thread,
+                    "minutes",
+                )
+
+    async def test_a_recipe_written_by_hand_is_refused_too(self, workdir):
+        path = _write(workdir, _log(30))
+        app, stream = _app(path)
+        async with app.run_test(size=SIZE) as pilot:
+            await _start(pilot, app, stream)
+            await _ex(pilot, app, "bucket time 1m")
+            recipe = await asyncio.to_thread(
+                R.export_buffer,
+                app._get_current_buffer(),
+                app.call_from_thread,
+                "minutes",
+            )
+        for column in recipe["spec"]["compute"]:
+            column["expr"] = column["expr"].replace("time", "_arrival")
+        out = await asyncio.to_thread(R.replay, recipe, path)
+        assert out.code == R.FAILED
+        assert "different on every run" in out.error
+
+
 class TestForAgentsAndRecipes:
     SPEC = {
         "compute": [{"name": "minute", "expr": "bucket(time, '1m')"}],
@@ -661,6 +860,7 @@ class TestCompletion:
             "bucket time",
             "bucket status",
             'bucket "seen at"',
+            "bucket _arrival",
         ]
         assert provider.get_suggestions("bucket ti") == ["bucket time"]
 

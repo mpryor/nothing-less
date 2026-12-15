@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
+from itertools import repeat
 from typing import TYPE_CHECKING
 
 from .dataprocessing import (
@@ -87,6 +88,8 @@ class StreamingMixin:
         self: NlessBuffer, log_lines: list[str], source: str | None = None
     ) -> None:
         needs_deferred = False
+        # Read before anything below makes a plain list of the batch
+        arrivals = getattr(log_lines, "arrivals", None)
         self._skipped_lines = []
         with self._lock:
             self.locked = True
@@ -102,7 +105,7 @@ class StreamingMixin:
             was_loading = self.loading_state.reason is not None
             try:
                 self._needs_deferred_update = False
-                self._add_logs_inner(log_lines)
+                self._add_logs_inner(log_lines, arrivals)
                 needs_deferred = self._needs_deferred_update
             except Exception:
                 logger.debug(
@@ -383,7 +386,22 @@ class StreamingMixin:
 
         return log_lines
 
-    def _add_logs_inner(self: NlessBuffer, log_lines: list[str]) -> None:
+    @staticmethod
+    def _batch_arrivals(arrivals: list[float] | None, n: int) -> list[float]:
+        """The arrival times of the last *n* lines of a batch.
+
+        Lines are only ever dropped from its front.  A JSON document that was
+        taken apart has its own number of rows, which came at the same time.
+        """
+        if not arrivals:
+            return [time.time()] * n
+        if n > len(arrivals):
+            return [arrivals[-1]] * n
+        return arrivals[len(arrivals) - n :]
+
+    def _add_logs_inner(
+        self: NlessBuffer, log_lines: list[str], arrivals: list[float] | None = None
+    ) -> None:
         data_table = self.query_one(".nless-view")
 
         if not self.delim.value and log_lines:
@@ -409,6 +427,7 @@ class StreamingMixin:
             log_lines = self._skip_preamble(log_lines)
 
         if not self.first_row_parsed:
+            self._first_line_ts = self._batch_arrivals(arrivals, len(log_lines))[0]
             log_lines = self._parse_first_row(log_lines, data_table)
 
             if self._pending_session_state is not None:
@@ -420,8 +439,7 @@ class StreamingMixin:
                 # _deferred_update_table (that would invoke UI ops from this
                 # streaming thread and hang).  _needs_deferred_update below
                 # ensures the main thread triggers the rebuild.
-                now = time.time()
-                batch_timestamps = [now] * len(log_lines)
+                batch_timestamps = self._batch_arrivals(arrivals, len(log_lines))
                 batch_src = (
                     [self._current_source or ""] * len(log_lines)
                     if self._has_source_column
@@ -434,8 +452,7 @@ class StreamingMixin:
                 self._needs_deferred_update = True
                 return
 
-        now = time.time()
-        batch_timestamps = [now] * len(log_lines)
+        batch_timestamps = self._batch_arrivals(arrivals, len(log_lines))
         batch_source_labels = (
             [self._current_source or ""] * len(log_lines)
             if self._has_source_column
@@ -474,7 +491,7 @@ class StreamingMixin:
                 self._needs_deferred_update = True
             elif pivot_revealed:
                 # Track new lines so the rebuild can highlight them green
-                self._green_lines = set(filtered)
+                self._green_lines = dict(zip(filtered, filtered_timestamps))
                 self.call_after_refresh(
                     lambda: self._deferred_update_table(
                         restore_position=False, reason=self._reload_reason()
@@ -492,9 +509,9 @@ class StreamingMixin:
                 self._update_status_bar()
                 self._needs_deferred_update = True
             else:
-                for line in filtered:
+                for line, ts in zip(filtered, filtered_timestamps):
                     try:
-                        self._add_log_line(line, arrival_ts=now)
+                        self._add_log_line(line, arrival_ts=ts)
                     except SortKeyMismatchError:
                         # Not a bad row: the rows are already in raw_rows,
                         # so rebuild the view rather than leave them off it.
@@ -524,7 +541,7 @@ class StreamingMixin:
                     self._add_rows_incremental(
                         filtered[i : i + CHUNK],
                         highlight=had_rows,
-                        arrival_ts=now,
+                        arrivals=filtered_timestamps[i : i + CHUNK],
                     )
                     if is_large_batch:
                         self._update_status_bar()
@@ -584,7 +601,7 @@ class StreamingMixin:
         self: NlessBuffer,
         new_lines: list[str],
         highlight: bool = True,
-        arrival_ts: float | None = None,
+        arrivals: list[float] | None = None,
     ) -> None:
         """Parse and add new lines to the table without a full rebuild.
 
@@ -601,7 +618,12 @@ class StreamingMixin:
                 if c.name in metadata or c.aggregate is not None
             ]
         )
-        formatted_arrival = self._format_arrival(arrival_ts or time.time())
+        arrivals = self._batch_arrivals(arrivals, len(new_lines))
+        if arrivals and arrivals.count(arrivals[0]) == len(arrivals):
+            # The usual case: a batch that was read in one go
+            arrival_cells = repeat(self._format_arrival(arrivals[0]))
+        else:
+            arrival_cells = map(self._format_arrival, arrivals)
         column_widths = data_table.column_widths
         n_visible = len(col_positions)
         if len(column_widths) < n_visible:
@@ -627,9 +649,9 @@ class StreamingMixin:
         cached_cells = []
         skipped_lines = []
         skipped_count = 0
-        for line in new_lines:
+        for line, arrival in zip(new_lines, arrival_cells):
             try:
-                cells = parse(line)
+                cells = parse(line, arrival)
             except (json.JSONDecodeError, csv.Error, ValueError, StopIteration):
                 skipped_count += 1
                 if _len(skipped_lines) < _MAX_SKIPPED_SAMPLE:
@@ -641,7 +663,7 @@ class StreamingMixin:
                     skipped_lines.append(line)
                 continue
             # Append arrival timestamp (metadata column at end)
-            cells.append(formatted_arrival)
+            cells.append(arrival)
             # Append source label if source column exists
             if self._has_source_column:
                 cells.append(self._current_source or "")
@@ -694,13 +716,15 @@ class StreamingMixin:
         if self._time_window_ceiling is not None and ts > self._time_window_ceiling:
             return
         data_table = self.query_one(".nless-view")
+        arrival = self._format_arrival(ts)
         cells = split_line(
             log_line,
             self.delim.value,
             self.current_columns,
             column_positions=self.delim.column_positions,
+            arrival=arrival,
         )
-        cells.append(self._format_arrival(ts))
+        cells.append(arrival)
         if self._has_source_column:
             cells.append(self._current_source or "")
         if self.query.unique_column_names:

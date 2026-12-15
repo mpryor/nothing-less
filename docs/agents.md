@@ -56,6 +56,7 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
   `{"compute": [{"name": "seconds", "expr": "latency / 1000"}], "where": ["latency > 500 && status != 200"]}`
   To count rows per stretch of time, compute a [time bucket](keybindings.md#time-buckets) and group by it. For example, errors per minute with their average latency, in time order:
   `{"compute": [{"name": "minute", "expr": "bucket(time, '1m')"}], "where": ["status >= 500"], "unique": ["minute"], "aggregates": ["avg(latency)"], "sort": "minute"}`
+  A live stream without a timestamp column can be bucketed by when each row was read (UTC) with `bucket(_arrival, '1m')`.
   An expression that names a missing column, or has a mistake in it, fails the whole call and no tab opens. Rows that can't be evaluated (text where a number is needed, say) are left out by `where` and get an empty value from `compute`; the [row accounting](#row-accounting) counts them as `not_evaluated` on the filter step, or in `notes` for a computed column.
 - **`unique`** groups rows by a composite key and adds a `count` column. Without a `sort`, the view is sorted by count, highest first, the same as the `U` keybinding.
 - **`aggregates`** adds a column per group besides the count: `sum`, `avg`, `min`, `max` or `distinct` of a column, the same as the [`:agg` command](keybindings.md#aggregates-per-group). It needs `unique`. For example, revenue by region, largest first:
@@ -98,7 +99,7 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
 }
 ```
 
-- `reconciles` is `true` when the recount agrees with the tab, `false` when it doesn't (`problems` says how), and `null` when part of the view can't be recounted (`unverified` says which part: time windows, filters on arrival time or source, or input that is still arriving).
+- `reconciles` is `true` when the recount agrees with the tab, `false` when it doesn't (`problems` says how), and `null` when part of the view can't be recounted (`unverified` says which part: time windows, pattern filters on arrival time or source, or input that is still arriving).
 - Rows that an `extract` pattern doesn't match stay in the view with an empty value, and are counted in `notes`.
 - A view with `aggregates` has an `aggregates` list when any cell was left out of a sum, average, minimum or maximum. Each entry names the aggregate columns it covers and gives `not_numbers` (cells holding something that isn't a number), the number of `groups` those are in, one `example`, `empty` (empty cells) and `rounded` (groups whose sum has more than 200 digits). The same figures are in `notes` as sentences. If a figure on screen differs from the recount, `reconciles` is `false` and `problems` names the group.
 - When an agent builds a tab, you see a one-line result, such as `✓ reconciles: view shows 3 groups, counts sum to 801`. The full breakdown is added to the tab's tooltip, and `V` opens a [panel](keybindings.md#how-a-view-was-built) with the steps, the derived columns and the breakdown for any tab. A view that doesn't reconcile is shown as an error.

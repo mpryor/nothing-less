@@ -51,8 +51,11 @@ class ActionsMixin:
 
     def _make_shown_filter(
         self: NlessBuffer, *, include_ancestors: bool = True
-    ) -> Callable[[str], bool]:
+    ) -> Callable[..., bool]:
         """Build a filter that returns True if a line would be shown in this buffer.
+
+        The filter takes the line and the time it was read, which filters on
+        the arrival time, or on a column computed from it, go by.
 
         A line is "shown" if it parses with the delimiter, has the right column
         count, and passes all content filters.  When *include_ancestors* is True
@@ -74,12 +77,17 @@ class ActionsMixin:
         any_skip = self._any_filter_skip
         parent = self._source_parse_filter if include_ancestors else None
 
-        def shown(line: str) -> bool:
-            if parent and parent(line):
+        def shown(line: str, ts: float | None = None) -> bool:
+            if parent and parent(line, ts):
                 return True
+            arrival = self._format_arrival(ts) if ts is not None else ""
             try:
                 cells = split_line(
-                    line, delimiter, columns, column_positions=col_positions
+                    line,
+                    delimiter,
+                    columns,
+                    column_positions=col_positions,
+                    arrival=arrival,
                 )
             except (json.JSONDecodeError, csv.Error, ValueError, StopIteration):
                 return False
@@ -87,8 +95,7 @@ class ActionsMixin:
                 return False
             if not filters:
                 return True
-            # Append a dummy arrival timestamp for filter column alignment
-            cells.append("")
+            cells.append(arrival)
             return matches_all_filters(
                 cells,
                 filters,
@@ -107,21 +114,29 @@ class ActionsMixin:
             shown = buf._make_shown_filter(include_ancestors=False)
             if buf.delim.value == "raw" and not buf.query.filters:
                 raw_set = set(buf.raw_rows)
-                buffer_filters.append(lambda line, _s=raw_set: line in _s)
+                buffer_filters.append(lambda line, _ts=None, _s=raw_set: line in _s)
             else:
                 buffer_filters.append(shown)
 
-        def shown_in_any(line: str) -> bool:
-            return any(f(line) for f in buffer_filters)
+        def shown_in_any(line: str, ts: float | None = None) -> bool:
+            return any(f(line, ts) for f in buffer_filters)
 
         if self.line_stream:
-            all_lines = self.line_stream.lines
+            all_lines = self.line_stream.history()
+            arrivals = all_lines.arrivals
         elif self._all_source_lines is not None:
             all_lines = self._all_source_lines
+            arrivals = self._all_source_arrivals
         else:
             all_lines = self.raw_rows
+            arrivals = self._arrival_timestamps
 
-        excluded_rows = [line for line in all_lines if not shown_in_any(line)]
+        excluded = [
+            (line, ts)
+            for line, ts in zip(all_lines, arrivals)
+            if not shown_in_any(line, ts)
+        ]
+        excluded_rows = [line for line, _ in excluded]
 
         if not excluded_rows:
             self.notify("All logs are being shown.", severity="information")
@@ -131,6 +146,7 @@ class ActionsMixin:
             excluded_rows,
             source_parse_filter=shown_in_any,
             line_stream=self.line_stream,
+            arrivals=[ts for _, ts in excluded],
         )
 
     def action_jump_columns(self: NlessBuffer) -> None:

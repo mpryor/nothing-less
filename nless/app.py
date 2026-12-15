@@ -1448,25 +1448,40 @@ class NlessApp(
     ) -> NlessBuffer | None:
         """Re-derive an ~unparsed buffer from the parent during session restore."""
         shown = parent_buf._make_shown_filter(include_ancestors=False)
-        all_lines = stream.lines if stream else parent_buf.raw_rows
-        excluded = [line for line in all_lines if not shown(line)]
+        if stream:
+            all_lines = stream.history()
+            arrivals = all_lines.arrivals
+        else:
+            all_lines = parent_buf.raw_rows
+            arrivals = parent_buf._arrival_timestamps
+        excluded = [
+            (line, ts) for line, ts in zip(all_lines, arrivals) if not shown(line, ts)
+        ]
         if not excluded:
             return None
         extra_buf = NlessBuffer(pane_id=self._get_new_pane_id(), cli_args=None)
-        extra_buf.init_as_unparsed(excluded, shown, stream)
+        extra_buf.init_as_unparsed(
+            [line for line, _ in excluded],
+            shown,
+            stream,
+            arrivals=[ts for _, ts in excluded],
+        )
         extra_buf._pending_session_state = buf_state
         return extra_buf
 
     def _create_unparsed_buffer(
         self,
         unparsed_rows: list[str],
-        source_parse_filter: Callable[[str], bool],
+        source_parse_filter: Callable[..., bool],
         line_stream=None,
+        arrivals: list[float] | None = None,
     ) -> None:
         """Create a new raw-delimiter buffer from lines that didn't parse."""
         new_pane_id = self._get_new_pane_id()
         new_buffer = NlessBuffer(pane_id=new_pane_id, cli_args=None)
-        new_buffer.init_as_unparsed(unparsed_rows, source_parse_filter, line_stream)
+        new_buffer.init_as_unparsed(
+            unparsed_rows, source_parse_filter, line_stream, arrivals
+        )
         self.add_buffer(new_buffer, "~unparsed", reason=UpdateReason.LOADING)
 
     def add_buffer(

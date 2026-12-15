@@ -302,11 +302,12 @@ def _apply_extract(buf: NlessBuffer, extract: ExtractSpec) -> list[str]:
 def expr_resolver(buf: NlessBuffer) -> Resolver:
     """Map a column name as written in an expression to the view's name for it.
 
-    Exact names win; otherwise the match ignores case.  The columns nless adds
-    itself (count, arrival time, source) are refused: their values are not
-    part of the row when filters and computed columns are evaluated.
+    Exact names win; otherwise the match ignores case.  The count and the
+    source label, which nless adds itself, are refused: their values are not
+    part of the row when filters and computed columns are evaluated.  The
+    arrival time is added by nless too, but is known for every row.
     """
-    metadata = {mc.value for mc in MetadataColumn}
+    refused = {MetadataColumn.COUNT.value, MetadataColumn.SOURCE.value}
     exact = _column_names(buf)
     folded: dict[str, str] = {}
     for name in sorted(exact):
@@ -314,7 +315,7 @@ def expr_resolver(buf: NlessBuffer) -> Resolver:
 
     def resolve(name: str) -> str | None:
         found = name if name in exact else folded.get(name.lower())
-        if found in metadata:
+        if found in refused:
             raise ExprError(
                 f"'{found}' is added by nless and cannot be used in an expression"
             )

@@ -36,6 +36,7 @@ KIND = "nless-recipe"
 FORMAT = 1
 
 _COUNT = MetadataColumn.COUNT.value
+_ARRIVAL = MetadataColumn.ARRIVAL.value
 _METADATA = {mc.value for mc in MetadataColumn}
 
 # Exit codes for replay
@@ -131,6 +132,11 @@ def _spec_from_buffer(buf: NlessBuffer, unsupported: list[str]) -> dict[str, Any
                 unsupported.append(f"the view is sorted by '{name}', which is hidden")
             continue
         if col.expr is not None:
+            if _ARRIVAL in col.expr.columns:
+                unsupported.append(
+                    f"column '{name}' is worked out from the time each row "
+                    "arrived, which is different on every run"
+                )
             compute.append({"name": name, "expr": col.expr.source})
             expr_columns.add(name)
             continue
@@ -165,6 +171,11 @@ def _spec_from_buffer(buf: NlessBuffer, unsupported: list[str]) -> dict[str, Any
     where: list[str] = []
     for f in buf.query.filters:
         if f.expr is not None:
+            if _ARRIVAL in f.expr.columns:
+                unsupported.append(
+                    f"a filter on the time each row arrived ({f.expr.source}), "
+                    "which is different on every run"
+                )
             where.append(f.expr.source)
             continue
         if f.column in _METADATA:
@@ -449,6 +460,14 @@ async def _drive(app, stream, recipe: dict[str, Any], out: Replay) -> None:
         return
     if warnings:
         out.error = "the recipe does not fit this input: " + "; ".join(warnings)
+        return
+
+    used = [c.expr for c in buf.current_columns] + [f.expr for f in buf.query.filters]
+    if any(expr is not None and _ARRIVAL in expr.columns for expr in used):
+        out.error = (
+            f"the recipe uses '{_ARRIVAL}', the time each row arrived, which is "
+            "different on every run"
+        )
         return
 
     # The view fills in after it is mounted; its accounting says when every

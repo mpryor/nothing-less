@@ -35,7 +35,7 @@ from .aggregates import (
     numeric_aggregates,
     plan_aggregates,
 )
-from .dataprocessing import cell_getter, first_rejecting_filter
+from .dataprocessing import cell_getter, first_rejecting_filter, format_arrival
 from .delimiter import flatten_json_lines, split_line
 from .expr import BOOL, NUM
 from .types import Column, Filter, MetadataColumn
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
 _METADATA = frozenset(mc.value for mc in MetadataColumn)
 _COUNT = MetadataColumn.COUNT.value
+_ARRIVAL = MetadataColumn.ARRIVAL.value
 _PARSE_ERRORS = (json.JSONDecodeError, csv.Error, ValueError, StopIteration)
 
 MAX_EXAMPLES = 3
@@ -81,6 +82,9 @@ class ViewSnapshot:
     metadata_on_screen: list[str]  # visible arrival / source columns
     busy: bool  # a rebuild is in flight, or the buffer lock could not be taken
     streaming: bool  # the input has not reached its end
+    # When each source line was read, parallel to `segments`.  Only for a view
+    # that uses arrival times; None when they are not known.
+    arrivals: list[list[float]] | None = None
 
     @property
     def in_flux(self) -> bool:
@@ -103,6 +107,42 @@ def _source_segments(buf: NlessBuffer) -> tuple[str, list[list[str]]]:
     if buf._all_source_lines is not None and buf._source_parse_filter is None:
         return SOURCE_PARENT, [list(buf._all_source_lines)]
     return SOURCE_VIEW, [list(buf.raw_rows)]
+
+
+def _source_arrivals(
+    buf: NlessBuffer, kind: str, segments: list[list[str]]
+) -> list[list[float]] | None:
+    """When each of the lines in *segments* was read, or None if not known."""
+    if kind == SOURCE_INPUT:
+        stream = buf.line_stream
+        streams = getattr(stream, "_children", None) or [stream]
+        # Lines that came in since `segments` was copied are left out
+        times = [s.arrivals[: len(seg)] for s, seg in zip(streams, segments)]
+    elif kind == SOURCE_PARENT:
+        times = [list(buf._all_source_arrivals or [])]
+    else:
+        times = [list(buf._arrival_timestamps)]
+    if [len(t) for t in times] != [len(seg) for seg in segments]:
+        return None
+    return times
+
+
+def arrival_columns(columns: list[Column]) -> set[str]:
+    """The columns whose cells are worked out from the arrival time."""
+    found: set[str] = set()
+    for c in sorted(columns, key=lambda c: c.data_position):
+        refs = set(c.expr.columns) if c.expr is not None else {c.col_ref}
+        if c.json_ref:
+            refs.add(c.json_ref.split(".")[0])
+        if refs & (found | {_ARRIVAL}):
+            found.add(c.name)
+    return found
+
+
+def _uses_arrival(columns: list[Column], filters: list[Filter]) -> bool:
+    return bool(arrival_columns(columns)) or any(
+        f.expr is not None and _ARRIVAL in f.expr.columns for f in filters
+    )
 
 
 def source_shape(buf: NlessBuffer) -> tuple[str, int, int]:
@@ -211,6 +251,11 @@ def snapshot(buf: NlessBuffer) -> ViewSnapshot:
             ],
             busy=not locked or buf.loading_state.reason is not None,
             streaming=bool(stream is not None and not stream.done),
+            arrivals=(
+                _source_arrivals(buf, kind, segments)
+                if _uses_arrival(buf.current_columns, buf.query.filters)
+                else None
+            ),
         )
     finally:
         if locked:
@@ -236,20 +281,35 @@ def _example(line: str) -> str:
     return line if len(line) <= EXAMPLE_WIDTH else line[: EXAMPLE_WIDTH - 1] + "…"
 
 
-def _strip_non_data(s: ViewSnapshot) -> tuple[list[str], int, int, list[str]]:
-    """Return (data lines, preamble lines, header lines, notes)."""
+def _strip_non_data(
+    s: ViewSnapshot,
+) -> tuple[list[str], list[float], int, int, list[str]]:
+    """Return (data lines, arrival times, preamble lines, header lines, notes).
+
+    The arrival times are parallel to the data lines, or empty when the view
+    does not use them.
+    """
+    arrivals = s.arrivals or [[] for _ in s.segments]
     if s.source_kind != SOURCE_INPUT:
         # Rows handed down from a view never included the header.
-        return [line for seg in s.segments for line in seg], 0, 0, []
+        return (
+            [line for seg in s.segments for line in seg],
+            [ts for seg in arrivals for ts in seg],
+            0,
+            0,
+            [],
+        )
 
     headered = isinstance(s.delimiter, str) and s.delimiter not in ("raw", "json")
     header = s.header.strip()
     data: list[str] = []
+    data_arrivals: list[float] = []
     n_preamble = n_header = 0
     notes: list[str] = []
-    for i, seg in enumerate(s.segments):
+    for i, (seg, times) in enumerate(zip(s.segments, arrivals)):
         if i == 0 and s.preamble and seg[: len(s.preamble)] == s.preamble:
             seg = seg[len(s.preamble) :]
+            times = times[len(s.preamble) :]
             n_preamble = len(s.preamble)
         if headered and seg:
             # The header is usually the first line, but lines above it that
@@ -264,6 +324,7 @@ def _strip_non_data(s: ViewSnapshot) -> tuple[list[str], int, int, list[str]]:
             )
             if at is not None:
                 seg = seg[:at] + seg[at + 1 :]
+                times = times[:at] + times[at + 1 :]
                 n_header += 1
             elif i == 0:
                 notes.append(
@@ -271,7 +332,8 @@ def _strip_non_data(s: ViewSnapshot) -> tuple[list[str], int, int, list[str]]:
                     "so every line was counted as data"
                 )
         data.extend(seg)
-    return data, n_preamble, n_header, notes
+        data_arrivals.extend(times)
+    return data, data_arrivals, n_preamble, n_header, notes
 
 
 def reconcile(s: ViewSnapshot) -> dict[str, Any]:
@@ -286,7 +348,7 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
     unverified: list[str] = []
     problems: list[str] = []
 
-    data, n_preamble, n_header, strip_notes = _strip_non_data(s)
+    data, arrivals, n_preamble, n_header, strip_notes = _strip_non_data(s)
     notes.extend(strip_notes)
     remaining = s.source_lines
 
@@ -318,6 +380,8 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             )
             remaining += len(flattened) - len(data)
             data = flattened
+            # One document has one arrival time, if it was read in one go
+            arrivals = arrivals[:1] * len(data) if len(set(arrivals)) == 1 else []
 
     columns = s.columns
     expected = len(
@@ -345,6 +409,24 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             + " and ".join(f"'{m}'" for m in s.metadata_on_screen)
             + ", which cannot be recounted from the source lines"
         )
+    by_arrival = arrival_columns(columns)
+    with_arrival = _uses_arrival(columns, s.filters)
+    if with_arrival and len(arrivals) != len(data):
+        with_arrival = False
+        countable = [
+            f
+            for f in countable
+            if f.column not in by_arrival
+            and not f.any_column
+            and not (
+                f.expr is not None and (by_arrival | {_ARRIVAL}) & set(f.expr.columns)
+            )
+        ]
+        unverified.append(
+            "the view uses the time each row arrived, which was not recorded "
+            "for every line of the input"
+        )
+    arrival_cell_at = frozenset({data_idx[_ARRIVAL]} if _ARRIVAL in data_idx else ())
     if s.time_window:
         unverified.append(
             "a time window is active, and arrival times are not part of the source lines"
@@ -389,15 +471,18 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             "ask": c.expr.kind not in (NUM, BOOL),
         }
         for c in columns
-        if c.expr is not None
+        if c.expr is not None and (with_arrival or c.name not in by_arrival)
     ]
     expr_empty = [0] * len(expr_columns)
     kept = 0
     delimiter, positions = s.delimiter, s.column_positions
 
-    for line in data:
+    for n_line, line in enumerate(data):
+        arrival = format_arrival(arrivals[n_line]) if with_arrival else None
         try:
-            cells = split_line(line, delimiter, columns, column_positions=positions)
+            cells = split_line(
+                line, delimiter, columns, column_positions=positions, arrival=arrival
+            )
         except _PARSE_ERRORS:
             cells = None
         if cells is None or len(cells) != expected:
@@ -407,6 +492,8 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             elif len(unparsed_examples) < MAX_EXAMPLES:
                 unparsed_examples.append(_example(line))
             continue
+        if arrival is not None:
+            cells.append(arrival)  # expressions look it up by its position
         if countable:
             rejected = first_rejecting_filter(
                 cells,
@@ -414,6 +501,7 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
                 lookup,
                 adjust_for_count=True,
                 has_unique_columns=bool(shift),
+                any_column_skip=arrival_cell_at,
             )
             if rejected is not None:
                 filter_drops[rejected] += 1

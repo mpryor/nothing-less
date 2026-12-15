@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import bisect
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable
 
 from .cellstyle import Span, with_spans
@@ -662,6 +662,21 @@ def _match_spans(pattern: re.Pattern, text: str, style: str) -> list[Span]:
     ]
 
 
+_arrival_format_cache: dict[int, str] = {}
+
+
+def format_arrival(ts: float) -> str:
+    """The ``_arrival`` cell for an epoch time: ISO 8601, in UTC."""
+    sec = int(ts)
+    base = _arrival_format_cache.get(sec)
+    if base is None:
+        base = datetime.fromtimestamp(sec, tz=timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S"
+        )
+        _arrival_format_cache[sec] = base
+    return f"{base}.{int(ts % 1 * 1000):03d}"
+
+
 def cell_getter(
     cells: list[str], col_lookup_fn: ColLookupFn, offset: int = 0
 ) -> Callable[[str], str | None]:
@@ -770,6 +785,9 @@ def first_rejecting_filter(
 def choose_parse_strategy(delimiter, has_nested, columns, column_positions=None):
     """Return (parse_fn, needs_cleanup) for a given delimiter.
 
+    ``parse_fn`` takes the line and the row's arrival cell, which only
+    computed columns can use.
+
     Selecting the strategy once outside a hot loop avoids repeated
     isinstance / equality checks per row. This is a pure function —
     it depends only on the delimiter type, not on buffer state.
@@ -780,33 +798,37 @@ def choose_parse_strategy(delimiter, has_nested, columns, column_positions=None)
 
     if not has_nested and delimiter == ",":
 
-        def parse_csv(line):
+        def parse_csv(line, _arrival=None):
             s = line.strip()
             return next(csv.reader([s])) if '"' in s else s.split(",")
 
         return parse_csv, True
 
     if not has_nested and delimiter == "\t":
-        return lambda line: line.split("\t"), True
+        return lambda line, _arrival=None: line.split("\t"), True
 
     if (
         not has_nested
         and isinstance(delimiter, str)
         and delimiter not in ("raw", "json", " ", "  ")
     ):
-        return lambda line: line.split(delimiter), True
+        return lambda line, _arrival=None: line.split(delimiter), True
 
     if delimiter == "raw":
 
-        def parse_raw(line):
+        def parse_raw(line, _arrival=None):
             return [line.rstrip("\n\r").expandtabs()]
 
         return parse_raw, False
 
     # split_line already cleans cells
     return (
-        lambda line: split_line(
-            line, delimiter, columns, column_positions=column_positions
+        lambda line, arrival=None: split_line(
+            line,
+            delimiter,
+            columns,
+            column_positions=column_positions,
+            arrival=arrival,
         ),
         False,
     )

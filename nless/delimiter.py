@@ -39,6 +39,7 @@ def split_line(
     columns: list[Column],
     column_positions: list[int] | None = None,
     has_computed: bool | None = None,
+    arrival: str | None = None,
 ) -> list[str]:
     """Split a line using the appropriate delimiter method.
 
@@ -49,9 +50,12 @@ def split_line(
         has_computed: Pre-computed flag for whether any column has
             computed fields (delimiter/json_ref/col_ref/substitution).
             Pass ``False`` to skip the per-row check in hot loops.
+        arrival: The row's ``_arrival`` cell, for computed columns that use
+            it.  Not part of the line, so the caller has to supply it;
+            without it such a column is empty.
 
     Returns:
-        List of fields from the line
+        List of fields from the line (the arrival cell is not among them)
     """
     if delimiter in (" ", "  ") and column_positions:
         cells = split_by_positions(line, column_positions)
@@ -120,6 +124,8 @@ def split_line(
     # that nested splits (split-on-split) can look up their parent.
     computed = []  # list of (insert_position, value)
     computed_values: dict[str, str] = {}
+    if arrival is not None:
+        computed_values[MetadataColumn.ARRIVAL.value] = arrival
     for i, col in enumerate(sorted_columns):
         pos = col.data_position - count_metadata_columns
         if col.expr is not None:

@@ -89,6 +89,19 @@ class MetadataColumn(Enum):
     SOURCE = "_source"
 
 
+class ArrivedLines(list):
+    """A batch of input lines, with the time each of them was read.
+
+    An ordinary list of lines to anything that does not care.  ``arrivals``
+    covers the batch as it was read: code that drops lines does so from the
+    front, so the last *n* times belong to the last *n* lines.
+    """
+
+    def __init__(self, lines: "list[str]", arrivals: "list[float]") -> None:
+        super().__init__(lines)
+        self.arrivals = arrivals
+
+
 def trailing_columns(columns: "list[Column]") -> "tuple[int, list[Column]]":
     """Where a new data column goes, and the columns whose cells follow it.
 

@@ -719,6 +719,9 @@ class ExModeSuggestionProvider(SuggestionProvider):
             arg_parts = args.split(None, 1)
             col_part = arg_parts[0] if arg_parts else ""
             cols = [c for c in self._column_names() if "(" not in c and c != "count"]
+            # Usually hidden, and the way to do it when no column has a time
+            if "_arrival" not in cols:
+                cols.append("_arrival")
             col_matched = col_part and any(c.lower() == col_part.lower() for c in cols)
             if col_matched and (len(arg_parts) > 1 or args.endswith(" ")):
                 size_part = arg_parts[1].lower() if len(arg_parts) > 1 else ""

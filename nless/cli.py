@@ -11,7 +11,7 @@ from nless.batch import run_batch
 from nless.version import get_version
 
 from .input import MergedLineStream, StdinLineStream
-from .types import CliArgs, Filter
+from .types import ArrivedLines, CliArgs, Filter
 
 
 def parse_args(argv=None) -> CliArgs:
@@ -339,7 +339,10 @@ def main():
                 if cli_args.delimiter == "raw":
                     # Expand tabs so len() matches visual width in raw mode
                     def _add_logs_expand(lines, _src=source_name):
-                        buf.add_logs([ln.expandtabs() for ln in lines], source=_src)
+                        expanded = [ln.expandtabs() for ln in lines]
+                        buf.add_logs(
+                            ArrivedLines(expanded, lines.arrivals), source=_src
+                        )
 
                     add_fn = _add_logs_expand
                 else:
