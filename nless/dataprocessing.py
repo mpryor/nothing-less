@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import bisect
 import re
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from .cellstyle import Span, with_spans
 
 if TYPE_CHECKING:
-    from .types import ColumnType, Filter
+    from .types import ColumnType, Filter, Highlight
 
 # Type aliases for callbacks passed from NlessBuffer
 ColLookupFn = Callable[[str, bool], int | None]
@@ -649,31 +650,61 @@ def highlight_search_matches(
     return result, new_matches
 
 
+def _highlighted_cells(
+    row: list[str], highlight: Highlight, column_names: Sequence[str], first: int = 0
+) -> list[int]:
+    """Indexes of the cells of *row* that *highlight* matches.
+
+    A highlight on one column looks only there, and matches nothing while
+    that column is not shown.  Otherwise cells from *first* on are tried.
+    """
+    if highlight.column is not None:
+        if highlight.column not in column_names:
+            return []
+        candidates = [column_names.index(highlight.column)]
+    else:
+        candidates = range(first, len(row))
+    return [i for i in candidates if i < len(row) and highlight.pattern.search(row[i])]
+
+
+def count_highlighted_rows(
+    rows: Iterable[list[str]], highlight: Highlight, column_names: Sequence[str]
+) -> int:
+    """How many of *rows* a highlight matches."""
+    return sum(1 for row in rows if _highlighted_cells(row, highlight, column_names))
+
+
 def highlight_regex_patterns(
     rows: list[list[str]],
-    patterns: list[tuple[re.Pattern, str]],
+    highlights: list[Highlight],
     fixed_columns: int,
+    column_names: Sequence[str] = (),
 ) -> list[list[str]]:
     """Apply multiple regex highlights with distinct colors.
 
-    Each entry in *patterns* is a ``(compiled_regex, color)`` pair.  Every
-    pattern is matched against the cell's own text, so one highlight never
-    changes what another matches.
+    Every pattern is matched against the cell's own text, so one highlight
+    never changes what another matches.  Whole-row colors go underneath, so a
+    match inside a colored row keeps its own color.  *column_names* are the
+    columns of *rows*, for highlights that look in one of them.
     """
-    if not patterns:
+    if not highlights:
         return rows
+    ordered = sorted(highlights, key=lambda h: not h.whole_row)
     result = []
     for cells in rows:
         highlighted_cells = list(cells)
-        for col_idx, cell in enumerate(cells):
-            if col_idx < fixed_columns:
+        for h in ordered:
+            if h.whole_row:
+                if _highlighted_cells(cells, h, column_names):
+                    highlighted_cells = [
+                        with_spans(cell, [(0, len(cell), h.color)] if cell else ())
+                        for cell in highlighted_cells
+                    ]
                 continue
-            for pattern, color in patterns:
-                if pattern.search(cell):
-                    highlighted_cells[col_idx] = with_spans(
-                        highlighted_cells[col_idx],
-                        _match_spans(pattern, cell, color),
-                    )
+            for i in _highlighted_cells(cells, h, column_names, fixed_columns):
+                highlighted_cells[i] = with_spans(
+                    highlighted_cells[i], _match_spans(h.pattern, cells[i], h.color)
+                )
         result.append(highlighted_cells)
     return result
 

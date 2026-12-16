@@ -16,6 +16,7 @@ from .aggregates import (
     aggregate_columns,
     parse_aggregate,
 )
+from .types import Highlight
 
 if TYPE_CHECKING:
     from .buffer import NlessBuffer
@@ -67,6 +68,11 @@ class SessionFilter:
 class SessionHighlight:
     pattern: str  # regex pattern string
     color: str
+    # Highlights come from searches, which ignore case.  Files written before
+    # this was recorded have no flags.
+    flags: int = re.IGNORECASE.value
+    column: str | None = None
+    whole_row: bool = False
 
 
 @dataclass
@@ -225,8 +231,16 @@ def capture_buffer_state(buf: NlessBuffer) -> SessionBufferState:
 
     # Highlights
     highlights = []
-    for pattern, color in buf.regex_highlights:
-        highlights.append(SessionHighlight(pattern=pattern.pattern, color=color))
+    for h in buf.regex_highlights:
+        highlights.append(
+            SessionHighlight(
+                pattern=h.pattern.pattern,
+                color=h.color,
+                flags=h.pattern.flags,
+                column=h.column,
+                whole_row=h.whole_row,
+            )
+        )
 
     # Search term
     search_term = buf.query.search_term.pattern if buf.query.search_term else None
@@ -517,7 +531,10 @@ def apply_buffer_state(buf: NlessBuffer, state: SessionBufferState) -> list[str]
     _apply_session_columns(buf, state, skipped)
 
     # Highlights
-    buf.regex_highlights = [(re.compile(h.pattern), h.color) for h in state.highlights]
+    buf.regex_highlights = [
+        Highlight(re.compile(h.pattern, h.flags), h.color, h.column, h.whole_row)
+        for h in state.highlights
+    ]
 
     # Time window
     buf.time_window = state.time_window
@@ -593,7 +610,13 @@ def _deserialize_buffer_state(b: dict) -> SessionBufferState:
             SessionComputedColumn(**cc) for cc in b.get("computed_columns", [])
         ],
         highlights=[
-            SessionHighlight(pattern=h["pattern"], color=h["color"])
+            SessionHighlight(
+                pattern=h["pattern"],
+                color=h["color"],
+                flags=h.get("flags", re.IGNORECASE.value),
+                column=h.get("column"),
+                whole_row=h.get("whole_row", False),
+            )
             for h in b.get("highlights", [])
         ],
         time_window=b.get("time_window"),

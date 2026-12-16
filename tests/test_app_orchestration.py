@@ -12,7 +12,7 @@ from nless.session import (
     capture_buffer_state,
     capture_view_state,
 )
-from nless.types import CliArgs, Column, Filter, MetadataColumn
+from nless.types import CliArgs, Column, Filter, Highlight, MetadataColumn
 
 
 async def _wait(pilot, app):
@@ -124,12 +124,13 @@ class TestSessionRoundTrip:
             await _wait(pilot, app)
 
             buf.regex_highlights = [
-                (re.compile("Alice"), "red"),
-                (re.compile(r"\d+"), "blue"),
+                Highlight(re.compile("Alice", re.IGNORECASE), "red"),
+                Highlight(re.compile(r"\d+"), "blue", column="age", whole_row=True),
             ]
 
             state = capture_buffer_state(buf)
 
+            before = buf.regex_highlights
             # Clear highlights
             buf.regex_highlights = []
 
@@ -140,6 +141,8 @@ class TestSessionRoundTrip:
             assert buf.regex_highlights[0][1] == "red"
             assert buf.regex_highlights[1][0].pattern == r"\d+"
             assert buf.regex_highlights[1][1] == "blue"
+            # Case, column and whole-row coloring come back too
+            assert buf.regex_highlights == before
 
     @pytest.mark.asyncio
     async def test_computed_columns_survive_round_trip(self, cli_args):

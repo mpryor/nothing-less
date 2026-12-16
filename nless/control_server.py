@@ -25,6 +25,8 @@ from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import TYPE_CHECKING, Any
 
+from rich.markup import escape
+
 from .accounting import account_buffer
 from .control import (
     DEFAULT_ROW_LIMIT,
@@ -32,8 +34,12 @@ from .control import (
     buffer_rows,
     default_view_name,
     describe_buffer,
+    describe_highlight,
+    parse_highlight,
     parse_view_spec,
 )
+from .dataprocessing import count_highlighted_rows
+from .types import UpdateReason
 
 if TYPE_CHECKING:
     from .app import NlessApp
@@ -196,6 +202,8 @@ class ControlServer:
             "create_view": self._create_view,
             "focus_tab": self._focus_tab,
             "close_tab": self._close_tab,
+            "rename_tab": self._rename_tab,
+            "highlight": self._highlight,
             "export_recipe": self._export_recipe,
         }
 
@@ -324,6 +332,80 @@ class ControlServer:
             return {"tab": idx}
 
         return self._on_ui(_run)
+
+    def _rename_tab(self, params: dict) -> dict:
+        if not isinstance(params.get("tab"), int):
+            raise ControlError("'tab' is required")
+        name = params.get("name")
+        if not isinstance(name, str):
+            raise ControlError("'name' is required")
+        # One line, and never a mark the tab has not earned
+        name = " ".join(name.split()).removeprefix(AGENT_TAB_PREFIX.strip()).strip()
+        if not name:
+            raise ControlError("'name' must not be empty")
+
+        def _run():
+            buf = self._resolve_tab(params)
+            idx = self.app.buffers.index(buf)
+            old = self.app._get_tab_names(self.app._current_group)[idx]
+            self.app._rename_buffer_at(
+                idx, AGENT_TAB_PREFIX + name if buf.agent_created else name
+            )
+            new = self.app._get_tab_names(self.app._current_group)[idx]
+            self.app.notify(
+                escape(f"Renamed tab {idx + 1}: {old} → {new}"), title="Agent control"
+            )
+            return {"tab": idx, "name": new, "previous_name": old}
+
+        return self._on_ui(_run)
+
+    def _highlight(self, params: dict) -> dict:
+        """Pin, recolor or remove a colored highlight on any tab.
+
+        Only colors change, so the user's own tabs are allowed too; the user
+        is told, and can change or remove the highlight with ``-``.
+        """
+        remove = bool(params.get("remove"))
+
+        def _run():
+            buf = self._resolve_tab(params)
+            names = buf._visible_column_names()
+            new = parse_highlight(params, names)
+            existing = next(
+                (i for i, h in enumerate(buf.regex_highlights) if h.same_target(new)),
+                None,
+            )
+            if remove:
+                if existing is None:
+                    raise ControlError("no such highlight on this tab")
+                new = buf.regex_highlights.pop(existing)
+            elif existing is None:
+                buf.regex_highlights.append(new)
+            else:
+                buf.regex_highlights[existing] = new
+            buf._deferred_update_table(reason=UpdateReason.HIGHLIGHT)
+            return buf, new, names, list(buf.displayed_rows)
+
+        buf, new, names, rows = self._on_ui(_run)
+        count = count_highlighted_rows(rows, new, names)
+
+        def _report():
+            text = f"[{new.color}]{escape(new.label)}[/{new.color}]"
+            self.app.notify(
+                f"Removed highlight: {text}"
+                if remove
+                else f"Highlighted {text}: {count:,} of {len(rows):,} rows "
+                "(press - to change it)",
+                title="Agent control",
+            )
+            return self._locate(buf) | {
+                "highlights": [describe_highlight(h) for h in buf.regex_highlights]
+            }
+
+        result = self._on_ui(_report)
+        if not remove:
+            result |= {"rows_highlighted": count, "rows_shown": len(rows)}
+        return result
 
     def _export_recipe(self, params: dict) -> dict:
         """The recipe for a tab's view.  Nothing is written to disk here."""

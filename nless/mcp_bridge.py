@@ -21,6 +21,7 @@ import sys
 from typing import Any
 
 from .control_server import send_line, socket_dir, sweep_stale_sockets
+from .types import HIGHLIGHT_COLORS
 from .version import get_version
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -34,7 +35,8 @@ Typical flow: nless_list_sessions -> nless_get_view (columns, filters, cursor) -
 nless_get_rows (small samples) -> nless_create_view to open a filtered / \
 grouped / sorted tab for the user. Prefer creating views over pulling many rows: \
 a `unique` view returns counts per key, and with `aggregates` sums, averages, \
-minimums, maximums and distinct counts per key, which is usually what you need."""
+minimums, maximums and distinct counts per key, which is usually what you need. \
+To color rows without hiding any, use nless_highlight."""
 
 
 class ControlClientError(RuntimeError):
@@ -155,7 +157,7 @@ TOOLS: list[dict] = [
         "name": "nless_get_view",
         "description": (
             "Describe a tab: columns (name, type, hidden), active filters, unique keys, sort, "
-            "search, row count, and the user's cursor position. No row data. "
+            "search, highlights, row count, and the user's cursor position. No row data. "
             + _ACCOUNTING_HELP
         ),
         "inputSchema": {
@@ -320,7 +322,10 @@ TOOLS: list[dict] = [
                 },
                 "search": {
                     "type": "string",
-                    "description": "Regex to highlight/jump to",
+                    "description": (
+                        "Regex the user can step through with n/p. To color rows or "
+                        "text, use nless_highlight on the new tab instead."
+                    ),
                 },
                 "focus": {
                     "type": "boolean",
@@ -347,6 +352,68 @@ TOOLS: list[dict] = [
                 },
             },
             "required": ["tab"],
+        },
+    },
+    {
+        "name": "nless_highlight",
+        "description": (
+            "Color rows, or just the matching text, in a tab and keep every row visible. "
+            "Use this when the user asks to highlight, mark or color something; it is not a "
+            "filter or a search. Works on any tab, the user's own included, and changes "
+            "colors only; new streamed rows are colored as they arrive. Several highlights "
+            "can be active with different colors. Calling again with the same pattern and "
+            "column changes its color or scope. Look at the columns and a few rows first to "
+            "choose a pattern: 'highlight error rows' may be column 'status' with '^5', or "
+            "column 'type' with 'Warning'. Returns how many of the rows now shown match; if "
+            "that is 0, say so."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": _PID,
+                "tab": _TAB,
+                "pattern": {"type": "string", "description": "Case-insensitive regex"},
+                "column": {
+                    "type": "string",
+                    "description": "Visible column to match in; omit for any column",
+                },
+                "color": {
+                    "type": "string",
+                    "enum": list(HIGHLIGHT_COLORS),
+                    "default": "red",
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["row", "match"],
+                    "default": "row",
+                    "description": "Color the whole row, or only the matching text",
+                },
+                "remove": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Remove the highlight with this pattern and column",
+                },
+            },
+            "required": ["pattern"],
+        },
+    },
+    {
+        "name": "nless_rename_tab",
+        "description": (
+            "Rename a tab in the active group, the user's own included. Rename a tab the "
+            "user made only when they ask. Tabs you created keep their ✦ mark."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": _PID,
+                "tab": {
+                    "type": "integer",
+                    "description": "Tab index within the active group",
+                },
+                "name": {"type": "string", "description": "New name, without the ✦"},
+            },
+            "required": ["tab", "name"],
         },
     },
     {
@@ -419,6 +486,11 @@ def call_tool(name: str, args: dict) -> Any:
         return client.call("create_view", params)
     if name == "nless_close_tab":
         return client.call("close_tab", {"tab": args.get("tab")})
+    if name == "nless_rename_tab":
+        return client.call("rename_tab", {k: args.get(k) for k in ("tab", "name")})
+    if name == "nless_highlight":
+        keys = ("tab", "pattern", "column", "color", "scope", "remove")
+        return client.call("highlight", {k: args[k] for k in keys if k in args})
     if name == "nless_export_recipe":
         return client.call("export_recipe", {"tab": args.get("tab")})
     if name == "nless_focus_tab":

@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING
 
 from .dataprocessing import (
     choose_parse_strategy,
-    highlight_regex_patterns,
     match_column_name,
 )
 from .delimiter import split_line
@@ -627,10 +626,7 @@ class StreamingMixin:
         else:
             styled = new_rows
 
-        if self.regex_highlights:
-            styled = highlight_regex_patterns(
-                styled, self.regex_highlights, data_table.fixed_columns
-            )
+        styled = self._apply_regex_highlights(styled, data_table.fixed_columns)
 
         # Highlight new streaming rows green (skip initial load)
         if highlight and self.displayed_rows:
@@ -807,10 +803,7 @@ class StreamingMixin:
             [cells], data_table.fixed_columns, row_offset=new_index
         )[0]
 
-        if self.regex_highlights:
-            cells = highlight_regex_patterns(
-                [cells], self.regex_highlights, data_table.fixed_columns
-            )[0]
+        cells = self._apply_regex_highlights([cells], data_table.fixed_columns)[0]
 
         # Highlight new/updated rows green (dedup updates already have green from _handle_dedup_for_line)
         if not is_dedup_update and self.displayed_rows:

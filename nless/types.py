@@ -4,7 +4,14 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, ClassVar, Protocol, overload, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    ClassVar,
+    NamedTuple,
+    Protocol,
+    overload,
+    runtime_checkable,
+)
 
 
 class ListView(Sequence[str]):
@@ -227,6 +234,42 @@ class Filter:
         if self.expr is not None:
             return self.expr.source
         return self.pattern.pattern if self.pattern is not None else ""
+
+
+HIGHLIGHT_COLORS = {
+    "red": "#ff5555",
+    "orange": "#ffb86c",
+    "yellow": "#f1fa8c",
+    "green": "#50fa7b",
+    "cyan": "#8be9fd",
+    "purple": "#bd93f9",
+    "pink": "#ff79c6",
+    "blue-grey": "#6272a4",
+}
+
+
+class Highlight(NamedTuple):
+    """A pattern that stays colored in a view."""
+
+    pattern: re.Pattern
+    color: str
+    column: str | None = None  # None = match in any column
+    whole_row: bool = False  # color the matching row, not just the match
+
+    @property
+    def label(self) -> str:
+        """The highlight in words, e.g. ``rows where type ~ Warning``."""
+        text = self.pattern.pattern
+        if self.column:
+            text = f"{self.column} ~ {text}"
+        return f"rows where {text}" if self.whole_row else text
+
+    def same_target(self, other: "Highlight") -> bool:
+        """Whether both look for the same text in the same place."""
+        return (self.pattern.pattern, self.column) == (
+            other.pattern.pattern,
+            other.column,
+        )
 
 
 @dataclass

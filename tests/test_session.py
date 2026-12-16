@@ -20,7 +20,7 @@ from nless.session import (
     apply_buffer_state,
     capture_buffer_state,
 )
-from nless.types import CliArgs, Filter
+from nless.types import CliArgs, Filter, Highlight
 
 
 @pytest.fixture
@@ -153,7 +153,7 @@ class TestCaptureAndApplyRoundTrip:
         async with app.run_test():
             buf = app.buffers[0]
             buf.add_logs(["name,age", "Alice,30"])
-            buf.regex_highlights = [(re.compile("Alice"), "#ff0000")]
+            buf.regex_highlights = [Highlight(re.compile("Alice"), "#ff0000")]
 
             state = capture_buffer_state(buf)
             assert len(state.highlights) == 1

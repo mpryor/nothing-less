@@ -93,7 +93,6 @@ class NlessApp(
     inherit_bindings = False
     ENABLE_COMMAND_PALETTE = False
     _control_server: ControlServer | None = None
-    _TAB_LABEL_RE = re.compile(r"((\[#[0-9a-fA-F]+\])?(\d+?)(\[/#[0-9a-fA-F]+\])?) .*")
 
     def _build_demo_key_map(self) -> dict[str, str]:
         """Build a mapping of Textual key name → description from all bindings."""
@@ -1497,7 +1496,10 @@ class NlessApp(
         tabbed_content = self._get_active_tabbed_content()
         buffer_number = len(self.buffers)
         tab_pane = TabPane(
-            f"{self.nless_theme.markup('accent', str(buffer_number))} {self.curr_buffer_idx + 1 if add_prev_index else ''}{name}",
+            self._tab_label(
+                buffer_number,
+                f"{self.curr_buffer_idx + 1 if add_prev_index else ''}{name}",
+            ),
             id=f"buffer{new_buffer.pane_id}",
         )
         tabbed_content.add_pane(tab_pane)
@@ -1577,16 +1579,7 @@ class NlessApp(
         except NoMatches:
             return
         for i, pane in enumerate(tabbed_content.query(Tab).results()):
-            curr_title = str(pane.content)
-            pattern_matches = self._TAB_LABEL_RE.match(curr_title)
-            if pattern_matches:
-                old_index = pattern_matches.group(1)
-                curr_title = curr_title.replace(
-                    old_index,
-                    self.nless_theme.markup("accent", str(i + 1)),
-                    count=1,
-                )
-                pane.update(curr_title)
+            pane.update(self._tab_label(i + 1, self._tab_name(pane)))
 
     def on_tabbed_content_tab_activated(
         self, event: TabbedContent.TabActivated
@@ -2165,7 +2158,7 @@ class NlessApp(
         with Vertical(id="group_1", classes="buffer-group"):
             with TabbedContent():
                 with TabPane(
-                    f"{self.nless_theme.markup('accent', '1')} {self.groups[0].name}",
+                    self._tab_label(1, self.groups[0].name),
                     id=f"buffer{init_buffer.pane_id}",
                 ):
                     yield init_buffer

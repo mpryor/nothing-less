@@ -18,7 +18,7 @@ import pytest
 from nless.batch import _run_batch_inner
 from nless.cellstyle import StyledCell, cell_text, with_base, with_spans, without_base
 from nless.operations import write_buffer
-from nless.types import CliArgs
+from nless.types import CliArgs, Highlight
 
 from .test_recipe import SIZE, _app, _settle, _spec, _write
 
@@ -276,8 +276,8 @@ class TestHighlightsLeaveTheTextAlone:
     async def test_pinned_highlights(self):
         async with _Session() as s:
             buf = s.buf
-            buf.regex_highlights.append((re.compile(r"\]"), "#ff5555"))
-            buf.regex_highlights.append((re.compile("e"), "reverse"))
+            buf.regex_highlights.append(Highlight(re.compile(r"\]"), "#ff5555"))
+            buf.regex_highlights.append(Highlight(re.compile("e"), "reverse"))
             buf._deferred_update_table(reason="Highlighting")
             await _settle(s.pilot, s.app)
             assert _notes(buf) == AWKWARD

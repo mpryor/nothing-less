@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from textual.css.query import NoMatches
+from rich.markup import escape
 from textual.containers import Vertical
+from textual.content import Content
+from textual.css.query import NoMatches
 from textual.widgets import (
     Static,
     Tab,
@@ -52,7 +54,7 @@ class GroupMixin:
         container = Vertical(id=f"group_{group_id}", classes="buffer-group")
         tabbed_content = TabbedContent()
         tab_pane = TabPane(
-            f"{self.nless_theme.markup('accent', '1')} {name}",
+            self._tab_label(1, name),
             id=f"buffer{first_buffer.pane_id}",
         )
         # Mount container before status_bar so it stays above it
@@ -165,6 +167,18 @@ class GroupMixin:
             return self._ICON_BLANK
         return source
 
+    def _tab_label(self: NlessApp, number: int, name: str) -> str:
+        """Markup for a tab.  *name* is plain text: ``[error]`` is drawn as is."""
+        return f"{self.nless_theme.markup('accent', str(number))} {escape(name)}"
+
+    @staticmethod
+    def _tab_name(tab: Tab) -> str:
+        """The plain name on a tab, without its number."""
+        content = tab.content
+        if not isinstance(content, Content):
+            content = Content.from_markup(str(content))
+        return re.sub(r"^\d+\s*", "", content.plain).strip()
+
     def _strip_tab_icon(self: NlessApp, name: str) -> str:
         """Remove any streaming/status icon prefix from a tab name."""
         for prefix in ("⏵ ", "📄 ", "✓ ", f"{self._ICON_BLANK} "):
@@ -181,9 +195,7 @@ class GroupMixin:
             name = self._strip_tab_icon(name)
             icon = self._resolve_icon(group)
             icon_prefix = f"{icon} " if icon else ""
-            first_tab.update(
-                f"{self.nless_theme.markup('accent', '1')} {icon_prefix}{name}"
-            )
+            first_tab.update(self._tab_label(1, f"{icon_prefix}{name}"))
         except (NoMatches, StopIteration):
             pass
 
@@ -195,16 +207,10 @@ class GroupMixin:
             container = self.query_one(f"#group_{group.group_id}")
             tabbed_content = container.query_one(TabbedContent)
             first_tab = next(tabbed_content.query(Tab).results())
-            content = str(first_tab.content)
-            # Strip Rich markup and index number to get the plain name
-            name = re.sub(r"\[/?[^\]]*\]", "", content)
-            name = re.sub(r"^\d+\s*", "", name)
-            name = self._strip_tab_icon(name)
+            name = self._strip_tab_icon(self._tab_name(first_tab))
             icon = self._resolve_icon(group, animate=animate)
             icon_prefix = f"{icon} " if icon else ""
-            first_tab.update(
-                f"{self.nless_theme.markup('accent', '1')} {icon_prefix}{name}"
-            )
+            first_tab.update(self._tab_label(1, f"{icon_prefix}{name}"))
         except (NoMatches, StopIteration):
             pass
 
@@ -311,13 +317,17 @@ class GroupMixin:
         event.control.remove()
         name = event.value.strip()
         if name:
-            tabbed_content = self._get_active_tabbed_content()
-            idx = self.curr_buffer_idx
-            tab_label = f"{self.nless_theme.markup('accent', str(idx + 1))} {name}"
-            for i, tab in enumerate(tabbed_content.query(Tab).results()):
-                if i == idx:
-                    tab.update(tab_label)
-                    break
+            self._rename_buffer_at(self.curr_buffer_idx, name)
+
+    def _rename_buffer_at(self: NlessApp, idx: int, name: str) -> None:
+        """Rename the tab at *idx* in the active group."""
+        if idx == 0:
+            # Carries the group's source icon, which is not part of the name
+            self._rename_first_buffer(self._current_group, name)
+            return
+        tabs = list(self._get_active_tabbed_content().query(Tab).results())
+        if idx < len(tabs):
+            tabs[idx].update(self._tab_label(idx + 1, name))
 
     def action_rename_group(self: NlessApp) -> None:
         self._create_prompt("Enter new group name", "rename_group_input")

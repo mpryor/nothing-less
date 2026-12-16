@@ -30,7 +30,9 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
 | `nless_get_rows` | Rows exactly as displayed, with a limit (default 50, max 1000) |
 | `nless_create_view` | Open a new tab derived from a source tab |
 | `nless_export_recipe` | A tab's view as a [recipe](keybindings.md#recipes): the spec, the input's line count and hash, the accounting and the result's hash. Saved to a file, `nless --replay` rebuilds and checks the view without the TUI. |
+| `nless_highlight` | Color matching rows, or just the matching text, in any tab. It changes colors only: no rows are hidden, and new rows are colored as they arrive. |
 | `nless_focus_tab` | Switch your nless to a tab |
+| `nless_rename_tab` | Rename a tab. Tabs the agent created keep their `✦`. |
 | `nless_close_tab` | Close a tab the agent created (`✦`). The agent can't close your tabs. |
 
 ### View specs
@@ -71,6 +73,21 @@ Tabs created by an agent are marked with `✦`. A notification appears the first
   ```
   `nless_get_view` returns the same list as `recipe`. It also marks every derived column with `derived_from`, giving its source column and how it's extracted, so an agent can tell where a column came from.
 - Anything that can't be applied, such as an unknown column, is skipped and reported in `warnings`. It doesn't fail the request.
+
+### Highlights
+
+Ask for something like *"highlight the error rows in red"* and the agent calls `nless_highlight`:
+
+```json
+{"tab": 0, "pattern": "^5", "column": "status", "color": "red", "scope": "row"}
+```
+
+- `column` limits the match to one visible column. Without it, any column can match.
+- `scope` is `row` (the default) to color the whole row, or `match` to color only the matching text.
+- `color` is `red` (the default), `orange`, `yellow`, `green`, `cyan`, `purple`, `pink` or `blue-grey`.
+- The same pattern and column again changes the color or scope. `"remove": true` takes the highlight off.
+
+These are the same highlights you pin with `+`, so `-` lists them for you to recolor or remove, and they're saved with sessions and views. A notification tells you what was colored and how many rows match. Highlights aren't part of a recipe.
 
 ### Recipes
 

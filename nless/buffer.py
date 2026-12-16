@@ -40,6 +40,7 @@ from .types import (
     Column,
     DelimiterState,
     FilterSortState,
+    Highlight,
     LoadingState,
     MetadataColumn,
     StatusContext,
@@ -285,7 +286,7 @@ class NlessBuffer(
         self._source_parse_filter: Callable[[str], bool] | None = None
         self._bp_timer = None
         self._bp_behind: bool = False
-        self.regex_highlights: list[tuple[re.Pattern, str]] = []
+        self.regex_highlights: list[Highlight] = []
         self.marks: dict[str, int] = {}  # letter → display row index
         self._previous_cursor_row: int | None = None  # for '' jump-back
 
@@ -1178,10 +1179,7 @@ class NlessBuffer(
             styled_rows = self._highlight_search_matches(aligned_rows, fixed_columns)
 
             # Apply user-defined regex highlights
-            if self.regex_highlights:
-                styled_rows = highlight_regex_patterns(
-                    styled_rows, self.regex_highlights, fixed_columns
-                )
+            styled_rows = self._apply_regex_highlights(styled_rows, fixed_columns)
 
             # Highlight rows affected by newly streamed lines
             green_lines = self._green_lines
@@ -1650,6 +1648,20 @@ class NlessBuffer(
             from .theme import BUILTIN_THEMES
 
             return BUILTIN_THEMES["default"]
+
+    def _apply_regex_highlights(
+        self, rows: list[list[str]], fixed_columns: int
+    ) -> list[list[str]]:
+        """Draw the pinned highlights on rows of visible cells."""
+        if not self.regex_highlights:
+            return rows
+        return highlight_regex_patterns(
+            rows, self.regex_highlights, fixed_columns, self._visible_column_names()
+        )
+
+    def _visible_column_names(self) -> list[str]:
+        """The columns on screen, left to right."""
+        return [c.name for c in self.cache.sorted_visible_columns]
 
     def _mark_new(self, cell: str) -> str:
         """Return *cell* drawn in the theme's color for new or changed rows."""

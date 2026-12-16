@@ -6,6 +6,7 @@ import pytest
 
 from nless.app import NlessApp
 from nless.datatable import Datatable
+from nless.nlessselect import NlessSelect
 from nless.types import CliArgs, MetadataColumn
 
 
@@ -3062,9 +3063,9 @@ class TestPinSearchAsHighlight:
             # Search should be cleared, highlight should be added
             assert buf.query.search_term is None
             assert len(buf.regex_highlights) == 1
-            pattern, color = buf.regex_highlights[0]
-            assert pattern.pattern == "Alice"
-            assert color == "#ff5555"  # First color in palette (red)
+            highlight = buf.regex_highlights[0]
+            assert highlight.pattern.pattern == "Alice"
+            assert highlight.color == "#ff5555"  # First color in palette (red)
 
     @pytest.mark.asyncio
     async def test_pin_multiple_highlights(self, cli_args):
@@ -3288,10 +3289,10 @@ class TestPinSearchAsHighlight:
             await pilot.press("enter")
             await _wait(pilot, app)
 
-            # Verify match count via the helper method
-            pattern = buf.regex_highlights[0][0]
-            count = app._count_highlight_matches(buf, pattern)
-            assert count == 2, f"Expected 2 rows matching 'Alice', got {count}"
+            app.action_navigate_highlight()
+            await _wait(pilot, app)
+            select = app.query_one("#highlight_navigate_select", NlessSelect)
+            assert "Navigate Alice (2)" in select.options[0][0]
 
     @pytest.mark.asyncio
     async def test_duplicate_highlight_prevented(self, cli_args):

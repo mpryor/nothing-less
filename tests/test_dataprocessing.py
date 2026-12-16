@@ -3,6 +3,7 @@
 import re
 
 from nless.dataprocessing import (
+    count_highlighted_rows,
     build_composite_key,
     coerce_sort_key,
     coerce_to_numeric,
@@ -16,7 +17,7 @@ from nless.dataprocessing import (
     update_dedup_indices_after_removal,
     update_sort_keys_for_line,
 )
-from nless.types import ColumnType, Filter
+from nless.types import ColumnType, Filter, Highlight
 
 
 class TestCoerceToNumeric:
@@ -230,6 +231,31 @@ class TestHighlightSearchMatches:
 
 
 class TestHighlightRegexPatterns:
+    NAMES = ["status", "note"]
+
+    def test_a_whole_row_is_colored_under_its_matches(self):
+        rows = [["503", "a 503 b"], ["200", "fine"]]
+        highlights = [
+            Highlight(re.compile("b"), "cyan"),
+            Highlight(re.compile("^5"), "red", column="status", whole_row=True),
+        ]
+        result = highlight_regex_patterns(rows, highlights, 1, self.NAMES)
+        # The pinned first column is part of the row
+        assert result[0][0].spans == ((0, 3, "red"),)
+        assert result[0][1].spans == ((0, 7, "red"), (6, 7, "cyan"))
+        assert result[1] == ["200", "fine"]
+        assert all(type(c) is str for c in result[1])
+
+    def test_a_column_highlight_looks_nowhere_else(self):
+        rows = [["200", "503 earlier"], ["503", "down"]]
+        h = Highlight(re.compile("503"), "red", column="status")
+        result = highlight_regex_patterns(rows, [h], 0, self.NAMES)
+        assert type(result[0][1]) is str
+        assert result[1][0].spans == ((0, 3, "red"),)
+        assert count_highlighted_rows(rows, h, self.NAMES) == 1
+        # While the column is hidden there is nothing to match
+        assert count_highlighted_rows(rows, h, ["other", "note"]) == 0
+
     def test_empty_patterns_returns_original(self):
         rows = [["a", "b"], ["c", "d"]]
         result = highlight_regex_patterns(rows, [], 0)
@@ -238,7 +264,7 @@ class TestHighlightRegexPatterns:
     def test_single_pattern(self):
         rows = [["hello", "world"]]
         pattern = re.compile("hello")
-        result = highlight_regex_patterns(rows, [(pattern, "#ff5555")], 0)
+        result = highlight_regex_patterns(rows, [Highlight(pattern, "#ff5555")], 0)
         assert result[0] == ["hello", "world"]
         assert result[0][0].spans == ((0, 5, "#ff5555"),)
         assert type(result[0][1]) is str
@@ -246,8 +272,8 @@ class TestHighlightRegexPatterns:
     def test_multiple_patterns(self):
         rows = [["hello world", "foo"]]
         patterns = [
-            (re.compile("hello"), "#ff5555"),
-            (re.compile("world"), "#ffb86c"),
+            Highlight(re.compile("hello"), "#ff5555"),
+            Highlight(re.compile("world"), "#ffb86c"),
         ]
         result = highlight_regex_patterns(rows, patterns, 0)
         assert result[0][0] == "hello world"
@@ -256,26 +282,26 @@ class TestHighlightRegexPatterns:
     def test_skips_fixed_columns(self):
         rows = [["hello", "world"]]
         pattern = re.compile("hello")
-        result = highlight_regex_patterns(rows, [(pattern, "#ff5555")], 1)
+        result = highlight_regex_patterns(rows, [Highlight(pattern, "#ff5555")], 1)
         assert result[0][0] == "hello"  # Fixed column not highlighted
 
     def test_multiple_rows(self):
         rows = [["ERROR foo", "bar"], ["baz", "ERROR qux"]]
         pattern = re.compile("ERROR")
-        result = highlight_regex_patterns(rows, [(pattern, "#ff5555")], 0)
+        result = highlight_regex_patterns(rows, [Highlight(pattern, "#ff5555")], 0)
         assert result[0][0].spans == ((0, 5, "#ff5555"),)
         assert result[1][1].spans == ((0, 5, "#ff5555"),)
 
     def test_no_match_unchanged(self):
         rows = [["abc", "def"]]
         pattern = re.compile("xyz")
-        result = highlight_regex_patterns(rows, [(pattern, "#ff5555")], 0)
+        result = highlight_regex_patterns(rows, [Highlight(pattern, "#ff5555")], 0)
         assert result[0] == ["abc", "def"]
 
     def test_partial_match(self):
         rows = [["foobar", "baz"]]
         pattern = re.compile("bar")
-        result = highlight_regex_patterns(rows, [(pattern, "#ff5555")], 0)
+        result = highlight_regex_patterns(rows, [Highlight(pattern, "#ff5555")], 0)
         assert result[0][0] == "foobar"
         assert result[0][0].spans == ((3, 6, "#ff5555"),)
 
@@ -283,14 +309,19 @@ class TestHighlightRegexPatterns:
         # "e" must match the cell's own letters, not the name of a style
         # that an earlier highlight added.
         rows = [["red"]]
-        patterns = [(re.compile("r"), "reverse"), (re.compile("e"), "#ff5555")]
+        patterns = [
+            Highlight(re.compile("r"), "reverse"),
+            Highlight(re.compile("e"), "#ff5555"),
+        ]
         result = highlight_regex_patterns(rows, patterns, 0)
         assert result[0][0] == "red"
         assert result[0][0].spans == ((0, 1, "reverse"), (1, 2, "#ff5555"))
 
     def test_brackets_in_the_data_are_matched_as_text(self):
         rows = [["[ERROR] arr[0] [/b]"]]
-        result = highlight_regex_patterns(rows, [(re.compile(r"\[\w+\]"), "red")], 0)
+        result = highlight_regex_patterns(
+            rows, [Highlight(re.compile(r"\[\w+\]"), "red")], 0
+        )
         assert result[0][0] == "[ERROR] arr[0] [/b]"
         assert result[0][0].spans == ((0, 7, "red"), (11, 14, "red"))
 

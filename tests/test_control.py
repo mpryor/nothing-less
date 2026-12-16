@@ -24,7 +24,7 @@ from nless.control import (
 )
 from nless.control_server import AGENT_TAB_PREFIX, ControlServer
 from nless.mcp_bridge import ControlClient, ControlClientError
-from nless.types import CliArgs
+from nless.types import HIGHLIGHT_COLORS, CliArgs
 
 EVENTS = [
     "namespace,pod,reason",
@@ -458,6 +458,131 @@ class TestControlServer:
             finally:
                 server.stop()
 
+    async def test_rename_tab(self, cli_args, short_tmpdir):
+        app = NlessApp(cli_args=cli_args, starting_stream=None)
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.buffers[0].add_logs(EVENTS)
+            await _wait(pilot, app)
+            server = ControlServer(app, path=os.path.join(short_tmpdir, "t.sock"))
+            server.start()
+            try:
+                call = ControlClient(server.path, timeout=10).call
+                for name in ("a", "[error] by pod"):
+                    spec = {"name": name, "unique": ["pod"]}
+                    await asyncio.to_thread(
+                        call, "create_view", {"spec": spec, "source_tab": 0}
+                    )
+                    await _wait(pilot, app)
+
+                def names():
+                    return app._get_tab_names(app.groups[0])
+
+                # A name is text: brackets in it are not styling
+                assert names()[2] == "✦ [error] by pod"
+
+                result = await asyncio.to_thread(
+                    call, "rename_tab", {"tab": 1, "name": "x [/b] \n a[0-9]"}
+                )
+                assert result == {
+                    "tab": 1,
+                    "name": "✦ x [/b] a[0-9]",
+                    "previous_name": "✦ a",
+                }
+                # The user's own tab can be renamed, but not passed off as ✦
+                await asyncio.to_thread(
+                    call, "rename_tab", {"tab": 0, "name": "✦ events"}
+                )
+                assert names()[0] == "events"
+
+                # Names survive the renumbering when a tab closes
+                await asyncio.to_thread(call, "close_tab", {"tab": 1})
+                await _wait(pilot, app)
+                assert names() == ["events", "✦ [error] by pod"]
+
+                for params, match in [
+                    ({"name": "x"}, "'tab' is required"),
+                    ({"tab": 0}, "'name' is required"),
+                    ({"tab": 0, "name": " ✦ "}, "must not be empty"),
+                    ({"tab": 9, "name": "x"}, "tab index"),
+                ]:
+                    with pytest.raises(ControlClientError, match=match):
+                        await asyncio.to_thread(call, "rename_tab", params)
+            finally:
+                server.stop()
+
+    async def test_highlight(self, cli_args, short_tmpdir):
+        app = NlessApp(cli_args=cli_args, starting_stream=None)
+        async with app.run_test(size=(120, 40)) as pilot:
+            buf = app.buffers[0]
+            buf.add_logs(EVENTS)
+            await _wait(pilot, app)
+            server = ControlServer(app, path=os.path.join(short_tmpdir, "t.sock"))
+            server.start()
+
+            def colored():
+                red = HIGHLIGHT_COLORS["red"]
+                return [
+                    [str(c) for c in row]
+                    for row in buf.displayed_rows
+                    if all((0, len(c), red) in getattr(c, "spans", ()) for c in row)
+                ]
+
+            try:
+                call = ControlClient(server.path, timeout=10).call
+                params = {"tab": 0, "pattern": "backoff", "column": "Reason"}
+                result = await asyncio.to_thread(call, "highlight", params)
+                await _wait(pilot, app)
+                expected = {
+                    "pattern": "backoff",
+                    "column": "reason",
+                    "color": "red",
+                    "scope": "row",
+                }
+                assert result["highlights"] == [expected]
+                assert result["rows_highlighted"] == 3
+                assert result["rows_shown"] == len(buf.displayed_rows) == 5
+                assert [r[1] for r in colored()] == ["api-1", "api-1", "web-1"]
+                # No search, no filter, no new tab
+                assert buf.query.search_term is None and len(app.buffers) == 1
+                view = await asyncio.to_thread(call, "get_view", {"tab": 0})
+                assert view["highlights"] == [expected]
+
+                # Rows that arrive later are colored too
+                buf.add_logs(["prod,new-1,BackOff", "prod,new-2,Pulled"])
+                await _wait(pilot, app)
+                assert [r[1] for r in colored()][-1] == "new-1"
+                assert len(colored()) == 4
+
+                # The same pattern and column again changes it
+                result = await asyncio.to_thread(
+                    call, "highlight", params | {"color": "cyan", "scope": "match"}
+                )
+                await _wait(pilot, app)
+                assert result["highlights"] == [
+                    expected | {"color": "cyan", "scope": "match"}
+                ]
+                assert colored() == []
+
+                for bad, match in [
+                    ({}, "'pattern' is required"),
+                    ({"pattern": "("}, "invalid regex"),
+                    ({"pattern": "x", "column": "nope"}, "no column 'nope'"),
+                    ({"pattern": "x", "color": "mauve"}, "'color' must be one of"),
+                    ({"pattern": "x", "scope": "page"}, "'scope' must be"),
+                    ({"pattern": "x", "remove": True}, "no such highlight"),
+                ]:
+                    with pytest.raises(ControlClientError, match=match):
+                        await asyncio.to_thread(call, "highlight", bad)
+                assert len(buf.regex_highlights) == 1
+
+                result = await asyncio.to_thread(
+                    call, "highlight", params | {"remove": True}
+                )
+                await _wait(pilot, app)
+                assert result["highlights"] == [] == buf.regex_highlights
+            finally:
+                server.stop()
+
     async def test_errors_are_reported_not_raised(self, cli_args, short_tmpdir):
         app = NlessApp(cli_args=cli_args, starting_stream=None)
         async with app.run_test(size=(120, 40)) as pilot:
@@ -534,6 +659,7 @@ class TestMcpBridge:
         )
         names = {t["name"] for t in resp["result"]["tools"]}
         assert {"nless_list_sessions", "nless_create_view", "nless_get_rows"} <= names
+        assert {"nless_highlight", "nless_rename_tab"} <= names
         for tool in resp["result"]["tools"]:
             assert tool["inputSchema"]["type"] == "object"
         json.dumps(resp)

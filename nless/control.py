@@ -26,9 +26,10 @@ from .aggregates import (
     aggregate_columns,
     parse_aggregate,
 )
+from .dataprocessing import match_column_name
 from .expr import Expr, ExprError, Resolver, compile_condition, compile_expr
 from .operations import handle_mark_unique
-from .types import Column, Filter, MetadataColumn
+from .types import HIGHLIGHT_COLORS, Column, Filter, Highlight, MetadataColumn
 
 if TYPE_CHECKING:
     from .buffer import NlessBuffer
@@ -228,6 +229,47 @@ def parse_view_spec(data: Any) -> ViewSpec:
         columns=None if columns is None else _str_list(columns, "columns"),
         search=search,
     )
+
+
+def parse_highlight(params: dict[str, Any], visible: list[str]) -> Highlight:
+    """Validate a highlight request for a view showing the *visible* columns."""
+    pattern = params.get("pattern")
+    if not isinstance(pattern, str) or not pattern:
+        raise ControlError("'pattern' is required")
+    column = params.get("column")
+    if column == "any":
+        column = None
+    if column is not None:
+        if not isinstance(column, str):
+            raise ControlError("'column' must be a column name")
+        match = match_column_name(column, visible)
+        if match is None:
+            raise ControlError(
+                f"no column '{column}' on screen; visible: {', '.join(visible)}"
+            )
+        column = match
+    color = params.get("color", "red")
+    if color not in HIGHLIGHT_COLORS:
+        raise ControlError(f"'color' must be one of: {', '.join(HIGHLIGHT_COLORS)}")
+    scope = params.get("scope", "row")
+    if scope not in ("row", "match"):
+        raise ControlError("'scope' must be 'row' or 'match'")
+    return Highlight(
+        _compile(pattern, "highlight"),
+        HIGHLIGHT_COLORS[color],
+        column,
+        scope == "row",
+    )
+
+
+def describe_highlight(h: Highlight) -> dict[str, Any]:
+    names = {code: name for name, code in HIGHLIGHT_COLORS.items()}
+    return {
+        "pattern": h.pattern.pattern,
+        "column": h.column or "any",
+        "color": names.get(h.color, h.color),
+        "scope": "row" if h.whole_row else "match",
+    }
 
 
 def _column_names(buf: NlessBuffer) -> set[str]:
@@ -602,6 +644,7 @@ def describe_buffer(buf: NlessBuffer) -> dict[str, Any]:
         "sort": sort_col,
         "sort_desc": bool(sort_col and buf.query.sort_reverse),
         "search": buf.query.search_term.pattern if buf.query.search_term else None,
+        "highlights": [describe_highlight(h) for h in buf.regex_highlights],
         "delimiter": buf.delim.name
         or (
             buf.delim.value.pattern
