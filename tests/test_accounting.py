@@ -28,7 +28,7 @@ from nless.dataprocessing import (
     matches_all_filters,
 )
 from nless.delimiter import split_line
-from nless.input import StdinLineStream
+from nless.input import LineStream, StdinLineStream
 from nless.mcp_bridge import ControlClient
 from nless.types import CliArgs, Column, Filter
 
@@ -269,6 +269,46 @@ class TestRetry:
     def test_idle_view_on_a_quiet_stream_is_a_failure(self):
         result = self._run([self._snap(3, 5)] * 3)
         assert result["reconciles"] is False
+
+    def test_more_than_the_input_holds_is_a_failure_while_it_grows(self):
+        """Lines still on their way can only make a view show too little."""
+        result = self._run([self._snap(6, 5), self._snap(9, 8), self._snap(12, 11)])
+        assert result["reconciles"] is False
+        assert "shows 12 rows, the recount gives 11" in result["problems"][0]
+        assert result["unverified"] == []
+
+    def test_more_than_the_input_holds_is_not_judged_during_a_rebuild(self):
+        result = self._run([self._snap(6 + i, 5 + i, busy=True) for i in range(3)])
+        assert result["reconciles"] is None
+
+    @staticmethod
+    def _grouped(snap, counts: dict, rows: int | None = None):
+        snap.unique = ["log"]
+        snap.live_group_counts = {(k,): n for k, n in counts.items()}
+        snap.shown_rows = len(counts) if rows is None else rows
+        snap.shown_count_sum = sum(counts.values())
+        return snap
+
+    def test_groups_that_lag_behind_are_not_a_failure(self):
+        snaps = [
+            self._grouped(self._snap(0, n), {f"r{i}": 1 for i in range(n - 2)})
+            for n in (5, 8, 11)
+        ]
+        assert self._run(snaps)["reconciles"] is None
+
+    @pytest.mark.parametrize(
+        "counts, rows",
+        [
+            ({"r0": 2, "r1": 1}, 2),  # a group counted twice, others still to come
+            ({"r0": 1, "zz": 1}, 2),  # a group the input does not have
+            ({"r0": 1, "r1": 1}, 3),  # one group on two rows
+        ],
+    )
+    def test_groups_late_lines_cannot_explain_are_a_failure(self, counts, rows):
+        snaps = [self._grouped(self._snap(0, n), counts, rows) for n in (5, 8, 11)]
+        result = self._run(snaps)
+        assert result["reconciles"] is False
+        assert result["problems"]
 
     def test_finished_input_fails_at_once(self):
         result = self._run([self._snap(3, 5, streaming=False)])
@@ -531,6 +571,76 @@ class TestGroupedStreaming:
             assert len(buf.displayed_rows) == len(expected)
             assert shown == expected
             assert _check(buf)["reconciles"] is True
+
+
+async def _live_view(pilot, app, stream, lines: list[str], spec: dict):
+    """A view made from a spec on a stream that is still running."""
+    await _settle(pilot, app)
+    stream.notify(lines)
+    await _settle(pilot, app)
+    return await _view(pilot, app, app.buffers[0], spec)
+
+
+class TestLiveGroups:
+    """A view of a running stream keeps one row per group, line after line."""
+
+    # Three keys whose values overlap, arriving in no particular order
+    ROWS = [
+        f"{'ab'[i * i % 7 % 2]},{'xy'[i % 5 % 2]},{'pqa'[i * 7 % 11 % 3]},{i}"
+        for i in range(60)
+    ]
+
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            {"unique": ["k1"]},
+            {"unique": ["k1", "k2"]},
+            {"unique": ["k1", "k2", "k3"]},
+            {"unique": ["k3", "k1", "k2"]},
+            {"unique": ["k1", "k2", "k3"], "sort": "count", "sort_desc": True},
+            {"unique": ["k1", "k2", "k3"], "aggregates": ["sum(v)", "distinct(v)"]},
+            # A key that is not on the screen still makes its groups
+            {"unique": ["k1", "k2"], "columns": ["k1"]},
+            # The filter must still know how wide a line is
+            {
+                "unique": ["k1"],
+                "aggregates": ["sum(v)"],
+                "filters": [{"column": "k2", "pattern": "x"}],
+            },
+        ],
+        ids=[
+            "1 key",
+            "2 keys",
+            "3 keys",
+            "3 keys, other order",
+            "3 keys sorted",
+            "3 keys with aggregates",
+            "hidden key",
+            "filter and aggregate",
+        ],
+    )
+    async def test_every_line_lands_in_its_own_group(self, spec):
+        cli = CliArgs(delimiter=",", filters=[], unique_keys=set(), sort_by=None)
+        stream = LineStream()
+        app = NlessApp(cli_args=cli, starting_stream=stream)
+        async with app.run_test(size=(120, 40)) as pilot:
+            buf = await _live_view(
+                pilot, app, stream, ["k1,k2,k3,v", *self.ROWS[:4]], spec
+            )
+            for row in self.ROWS[4:]:
+                stream.notify([row])
+                await _settle(pilot, app)
+
+            kept = [dict(zip(("k1", "k2", "k3", "v"), r.split(","))) for r in self.ROWS]
+            if "filters" in spec:
+                kept = [r for r in kept if r["k2"] == "x"]
+            expected = Counter(tuple(r[k] for k in spec["unique"]) for r in kept)
+            counts = sorted(int(row[0]) for row in buf.displayed_rows)
+            assert counts == sorted(expected.values())
+            rows = sorted(buf.cache.dedup_key_to_row_idx.values())
+            assert rows == list(range(len(expected)))
+            result = _check(buf)
+            assert result["reconciles"] is True, result["problems"]
 
 
 # ── surfaces: control API and the `=` key ────────────────────────────

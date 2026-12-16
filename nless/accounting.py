@@ -25,7 +25,7 @@ import time
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from .aggregates import (
     Accumulator,
@@ -343,6 +343,16 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
     screen agree, False when they do not, and None when the comparison could
     not be made (``unverified`` says why).
     """
+    return _recount(s)[0]
+
+
+def _recount(s: ViewSnapshot) -> tuple[dict[str, Any], list[str]]:
+    """The result of `reconcile`, and the problems late lines cannot explain.
+
+    The source lines are copied before the view is read, so a view that is
+    behind its input shows too little, never too much.
+    """
+    surplus: list[str] = []
     steps: list[dict[str, Any]] = []
     notes: list[str] = []
     unverified: list[str] = []
@@ -597,26 +607,38 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
             problems.append(
                 f"the view shows {s.shown_rows:,} {what}, the recount gives {expected_rows:,}"
             )
+            if s.shown_rows > expected_rows:
+                surplus.append(problems[-1])
         if s.unique:
             if s.shown_count_sum is not None and s.shown_count_sum != kept:
                 problems.append(
                     f"the counts on screen sum to {s.shown_count_sum:,}, "
                     f"but {kept:,} rows reached the grouping step"
                 )
+                if s.shown_count_sum > kept:
+                    surplus.append(problems[-1])
             live = {k: v for k, v in (s.live_group_counts or {}).items() if v}
+            if live and s.shown_rows > len(live):
+                surplus.append(
+                    f"the view has {s.shown_rows:,} rows for {len(live):,} groups"
+                )
             if live != dict(groups):
-                diffs = [
-                    f"'{', '.join(k)}': view {live.get(k, 0):,}, recount {groups.get(k, 0):,}"
+                differing = [
+                    k
                     for k in sorted(set(live) | set(groups))
                     if live.get(k, 0) != groups.get(k, 0)
                 ]
-                more = len(diffs) - MAX_GROUP_DIFFS
-                shown = "; ".join(diffs[:MAX_GROUP_DIFFS])
-                problems.append(
-                    "group counts differ: "
-                    + shown
-                    + (f"; and {more:,} more" if more > 0 else "")
-                )
+                over = [k for k in differing if live.get(k, 0) > groups.get(k, 0)]
+                for keys, found in ((differing, problems), (over, surplus)):
+                    if keys:
+                        found.append(
+                            "group counts differ: "
+                            + _some(
+                                f"'{', '.join(k)}': view {live.get(k, 0):,}, "
+                                f"recount {groups.get(k, 0):,}"
+                                for k in keys
+                            )
+                        )
 
     aggregates: list[dict[str, Any]] = []
     if s.unique and agg_targets:
@@ -632,19 +654,23 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
                     key: accumulators[n].text(function) if n >= 0 else ""
                     for key, accumulators in agg_groups.items()
                 }
-                diffs = [
-                    f"'{', '.join(k)}': view {shown.get(k, '')!r}, "
-                    f"recount {recount.get(k, '')!r}"
+                differing = [
+                    k
                     for k in sorted(set(shown) | set(recount))
                     if shown.get(k) != recount.get(k)
                 ]
-                if diffs:
-                    more = len(diffs) - MAX_GROUP_DIFFS
-                    problems.append(
-                        f"{col.name} differs: "
-                        + "; ".join(diffs[:MAX_GROUP_DIFFS])
-                        + (f"; and {more:,} more" if more > 0 else "")
-                    )
+                # A group with every line counted has nothing left to wait for
+                complete = [k for k in differing if live.get(k) == groups.get(k)]
+                for keys, found in ((differing, problems), (complete, surplus)):
+                    if keys:
+                        found.append(
+                            f"{col.name} differs: "
+                            + _some(
+                                f"'{', '.join(k)}': view {shown.get(k, '')!r}, "
+                                f"recount {recount.get(k, '')!r}"
+                                for k in keys
+                            )
+                        )
 
     if s.source_kind == SOURCE_VIEW:
         notes.append(
@@ -672,7 +698,16 @@ def reconcile(s: ViewSnapshot) -> dict[str, Any]:
     if s.unique:
         result["expected"]["sum_of_counts"] = kept
         result["shown"]["sum_of_counts"] = s.shown_count_sum
-    return result
+    return result, surplus
+
+
+def _some(parts: Iterable[str]) -> str:
+    """The first few of a list of differences, and how many more there are."""
+    parts = list(parts)
+    more = len(parts) - MAX_GROUP_DIFFS
+    return "; ".join(parts[:MAX_GROUP_DIFFS]) + (
+        f"; and {more:,} more" if more > 0 else ""
+    )
 
 
 def account(
@@ -683,14 +718,20 @@ def account(
 ) -> dict[str, Any]:
     """Snapshot and reconcile, retrying while input is still arriving.
 
-    A mismatch seen mid-update is not evidence of a wrong view.  It is reported
-    as a failure only when the view is idle and the input did not grow between
-    the last two attempts; otherwise the result is "not verified".
+    A mismatch seen mid-update is not evidence of a wrong view: it may only be
+    behind its input.  It is reported as a failure when the view is idle and
+    either the input did not grow between the last two attempts, or both times
+    the view had something that lines still to come cannot explain, such as a
+    group counted too often.  Otherwise the result is "not verified".
     """
     previous_lines = -1
+    surplus: list[str] = []
     for attempt in range(attempts):
         snap = first if first is not None and attempt == 0 else take_snapshot()
-        result = reconcile(snap)
+        had_surplus = bool(surplus)
+        result, surplus = _recount(snap)
+        if snap.busy:  # the rows and the counts may be from different moments
+            surplus = []
         if result["reconciles"] is not False or not snap.in_flux:
             return result
         settled = not snap.busy and snap.source_lines == previous_lines
@@ -698,6 +739,9 @@ def account(
         if attempt < attempts - 1:
             time.sleep(delay)
     if settled:
+        return result
+    if surplus and had_surplus:
+        result["problems"] = surplus
         return result
     result["reconciles"] = None
     result["unverified"] = [
