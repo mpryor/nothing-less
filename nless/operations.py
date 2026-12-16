@@ -86,17 +86,15 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
             ),
         )
 
-    pinned_columns_visible = len(
-        [c for c in new_buffer.current_columns if c.pinned and not c.hidden]
-    )
+    # Hidden ones too: marking the first key hides the columns that become the
+    # later keys, and a key left out here would share its place with the next.
+    n_pinned = len([c for c in new_buffer.current_columns if c.pinned])
     if new_unique_column_name in new_buffer.query.unique_column_names:
         old_position = new_unique_column.render_position
         for col in new_buffer.current_columns:
             col_name = col.name
             if col_name == new_unique_column_name:
-                col.render_position = (
-                    pinned_columns_visible  # bubble to just after last pinned column
-                )
+                col.render_position = n_pinned  # just after the last pinned column
                 col.pinned = True
             elif (
                 col_name != new_unique_column_name
@@ -107,14 +105,12 @@ def handle_mark_unique(new_buffer: NlessBuffer, new_unique_column_name: str) -> 
                 col.render_position += 1  # shift right to make space
     else:
         old_position = new_unique_column.render_position
-        pinned_columns_visible -= 1
+        n_pinned -= 1
         for col in new_buffer.current_columns:
             col_name = col.name
             if col_name == new_unique_column_name:
                 col.pinned = False
-                col.render_position = (
-                    pinned_columns_visible if pinned_columns_visible > 0 else 0
-                )
+                col.render_position = max(n_pinned, 0)
             elif col.pinned and col.render_position >= old_position:
                 col.render_position -= 1
 

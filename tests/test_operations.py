@@ -1512,6 +1512,85 @@ class TestFilterCompositeKey:
             filter_columns = [f.column for f in filtered_buf.query.filters]
             assert "city" in filter_columns
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hide", [None, "k2"])
+    async def test_a_group_of_several_keys_opens_its_own_rows(self, cli_args, hide):
+        from nless.operations import handle_mark_unique
+
+        rows = ["a,x,p,1", "a,x,q,2", "b,x,q,3", "a,y,q,4", "a,x,q,5"]
+        app = NlessApp(cli_args=cli_args, starting_stream=None)
+        async with app.run_test(size=(120, 40)) as pilot:
+            buf = app.buffers[0]
+            _load(buf, ["k1,k2,k3,v", *rows])
+            for key in ("k1", "k2", "k3"):
+                handle_mark_unique(buf, key)
+            for col in buf.current_columns:
+                if col.name in buf.query.unique_column_names:
+                    col.hidden = col.name == hide
+            buf._rebuild_column_caches()
+            buf._deferred_update_table()
+            await _wait(pilot, app)
+
+            # Groups are in the order they were first seen: a,x,q is second
+            buf.query_one(Datatable).move_cursor(row=1)
+            assert buf.displayed_rows[1][0] == "2"
+            app._filter_composite_key(buf)
+            await _wait(pilot, app)
+
+            opened = app.buffers[-1]
+            found = {f.column: f.pattern.pattern for f in opened.query.filters}
+            assert found == {
+                k: rf"(?-i:^{v}\Z)" for k, v in (("k1", "a"), ("k2", "x"), ("k3", "q"))
+            }
+            assert len(opened.displayed_rows) == 2
+
+
+class TestKeyColumnPositions:
+    """No two columns share a place on the screen, whatever is grouped."""
+
+    @staticmethod
+    def _buffer():
+        from types import SimpleNamespace
+
+        from nless.types import Column
+
+        return SimpleNamespace(
+            current_columns=[
+                Column(
+                    name=f"c{i}",
+                    labels=set(),
+                    render_position=i,
+                    data_position=i,
+                    hidden=False,
+                )
+                for i in range(5)
+            ],
+            query=SimpleNamespace(
+                unique_column_names=set(), sort_column=None, count_by_column_key={}
+            ),
+            first_row_parsed=True,
+            _pivot_hidden_columns=set(),
+        )
+
+    @pytest.mark.parametrize("n_keys", [1, 2, 3, 4, 5])
+    def test_marking_and_unmarking(self, n_keys):
+        from itertools import permutations
+
+        from nless.operations import handle_mark_unique
+
+        for keys in permutations(range(5), n_keys):
+            buf = self._buffer()
+            for i in keys:
+                handle_mark_unique(buf, f"c{i}")
+            at = {c.name: c.render_position for c in buf.current_columns}
+            assert sorted(at.values()) == list(range(6)), (keys, at)
+            assert [at[f"c{i}"] for i in keys] == list(range(1, n_keys + 1))
+
+            for i in keys[:-1]:
+                handle_mark_unique(buf, f"c{i}")
+                at = {c.name: c.render_position for c in buf.current_columns}
+                assert len(set(at.values())) == 6, (keys, i, at)
+
 
 # ---------------------------------------------------------------------------
 # Close Buffer (action_close_active_buffer)

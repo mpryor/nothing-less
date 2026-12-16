@@ -830,7 +830,7 @@ class StreamingMixin:
             raise SortKeyMismatchError() from e
 
         if self.query.unique_column_names:
-            dedup_key = self._build_composite_key(cells, render_position=True)
+            dedup_key = self._build_composite_key(data_cells)
             self._update_dedup_indices_after_insertion(dedup_key, new_index)
 
         if self.is_tailing:

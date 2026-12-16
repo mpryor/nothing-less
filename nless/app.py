@@ -51,7 +51,7 @@ from .procutil import get_stdin_source
 from .help import HelpScreen
 from .input import LineStream, ShellCommandLineStream, StdinLineStream
 from .nlessselect import NlessSelect
-from .datatable import Coordinate as NlessCoordinate, Datatable
+from .datatable import Datatable
 from .rawpager import RawPager
 from .keymap import get_all_keymaps, resolve_keymap
 from .theme import get_all_themes, resolve_theme
@@ -1000,16 +1000,13 @@ class NlessApp(
         if not current_buffer.query.unique_column_names:
             return
         data_table = current_buffer.query_one(".nless-view")
-        # Pre-read cell values on main thread (widget access)
+        group = current_buffer._group_at_row(data_table.cursor_row)
+        if group is None:
+            return
         filters = []
         shown = []
         unique_columns = list(current_buffer.query.unique_column_names)
-        for column in unique_columns:
-            col_idx = current_buffer._get_col_idx_by_name(column, render_position=True)
-            cell_value = data_table.get_cell_at(
-                NlessCoordinate(data_table.cursor_row, col_idx)
-            )
-            cell_value = cell_value or ""
+        for column, cell_value in group.items():
             # The rows of this group and no others: the whole cell, case and
             # all, so the rows shown are the rows the count counted.  Written
             # as a scoped flag so the filter is an ordinary one everywhere

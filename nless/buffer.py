@@ -598,7 +598,14 @@ class NlessBuffer(
         if not self.query.filters:
             return lines, timestamps, source_labels
         metadata = [mc.value for mc in MetadataColumn]
-        expected = len([c for c in self.current_columns if c.name not in metadata])
+        # Aggregate columns, like the count, are not in the line itself
+        expected = len(
+            [
+                c
+                for c in self.current_columns
+                if c.name not in metadata and c.aggregate is None
+            ]
+        )
         matching = []
         kept_timestamps = []
         kept_sources = [] if source_labels is not None else None
@@ -1193,10 +1200,9 @@ class NlessBuffer(
                     cells.insert(0, "")  # placeholder for count
                     key = self._build_composite_key(cells, render_position=False)
                     green_keys.add(key)
-                for i, row in enumerate(styled_rows):
-                    key = self._build_composite_key(row, render_position=True)
-                    if key in green_keys:
-                        styled_rows[i] = [self._mark_new(c) for c in row]
+                for i, row in enumerate(deduped_rows):
+                    if self._build_composite_key(row) in green_keys:
+                        styled_rows[i] = [self._mark_new(c) for c in styled_rows[i]]
                 self._green_lines = None
 
             self._last_flushed_idx = len(self.raw_rows)
@@ -1674,6 +1680,23 @@ class NlessBuffer(
             render_position=render_position,
         )
 
+    def _group_at_row(self, row_idx: int) -> dict[str, str] | None:
+        """The value of each grouping column for the group shown in a row.
+
+        From the index rather than the screen, where a key can be hidden.
+        None when the row is not a group, or the view is being rebuilt.
+        """
+        for key, row in self.cache.dedup_key_to_row_idx.items():
+            if row == row_idx:
+                # The order the key was put together in (build_composite_key)
+                names = [
+                    name
+                    for name in self.query.unique_column_names
+                    if self._get_col_idx_by_name(name) is not None
+                ]
+                return dict(zip(names, key))
+        return None
+
     def _handle_dedup_for_line(
         self, cells: list[str]
     ) -> tuple[list[str], int | None, list[str] | None]:
@@ -1764,13 +1787,16 @@ class NlessBuffer(
         # still in place here, so skip over it when looking rows up.
         lo -= old_index < lo
         hi -= old_index < hi
-        rows = self.displayed_rows
+        if lo == hi:
+            return lo
+        # Which group a row is comes from the index, never from the row: a key
+        # column can be hidden, moved or shown in another format.
+        key_of_row = {r: k for k, r in self.cache.dedup_key_to_row_idx.items()}
         rank = self.cache.group_rank
         mine = rank.get(self._build_composite_key(cells), len(rank))
         while lo < hi:
             mid = (lo + hi) // 2
-            row = rows[mid if mid < old_index else mid + 1]
-            key = self._build_composite_key(row, render_position=True)
+            key = key_of_row.get(mid if mid < old_index else mid + 1)
             if rank.get(key, -1) < mine:
                 lo = mid + 1
             else:
