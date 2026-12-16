@@ -203,10 +203,10 @@ def _resolve_tz(name: str):
         return None
     # Support common abbreviations
     _ALIASES = {
-        "EST": "US/Eastern",
-        "PST": "US/Pacific",
-        "CST": "US/Central",
-        "MST": "US/Mountain",
+        "EST": "America/New_York",
+        "PST": "America/Los_Angeles",
+        "CST": "America/Chicago",
+        "MST": "America/Denver",
     }
     name = _ALIASES.get(name.upper(), name)
     try:
