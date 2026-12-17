@@ -393,9 +393,15 @@ class DelimiterMixin:
     def _should_auto_switch_delimiter(
         self: NlessBuffer, n_bad: int, n_total: int
     ) -> bool:
-        """Check whether auto-switch conditions are met."""
+        """Check whether auto-switch conditions are met.
+
+        Never away from a regex: a log format was picked because its lines
+        match, and the lines that don't (stack traces, wrapped messages) are
+        the wrong ones to infer a delimiter from.
+        """
         return (
             self.delim.inferred
+            and not isinstance(self.delim.value, re.Pattern)
             and not self.delim.suggestion_shown
             and not self._initial_load_done
             and n_bad >= 3

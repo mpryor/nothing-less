@@ -483,3 +483,47 @@ class TestColumnNamesFromTheCommandLine:
             buf, seen = await self._open(pilot, app)
             assert buf.displayed_rows == []
             assert any("'nope'" in message for message in seen)
+
+
+class TestStackTraceAfterLogFormat:
+    """A stack trace early on must not replace a detected log format."""
+
+    @staticmethod
+    def _log(second: int, level: str, cls: str, msg: str) -> str:
+        return f"2026-12-17 09:57:{second:02d}.338 {level:>5} 1 --- [7891-399] {cls:<45} : {msg}"
+
+    @pytest.mark.asyncio
+    async def test_detected_format_survives_an_early_stack_trace(self, cli_args):
+        messages = [
+            ("c.a.p.OrderService", "Order #848752 status updated to CONFIRMED"),
+            ("o.s.w.s.DispatcherServlet", "GET /metrics 200 56ms"),
+            ("c.a.p.CacheManager", "Cache MISS for key=inventory:26011 - fetching"),
+            ("c.a.p.AuthFilter", "JWT token validated for session 81f2"),
+            ("c.a.p.RateLimiter", "Request allowed for 10.30.210.49 [72/100]"),
+            ("o.a.c.h.Http11Processor", "Connection accepted from 10.0.0.7:4431"),
+        ]
+        logs = [self._log(i, "INFO", cls, msg) for i, (cls, msg) in enumerate(messages)]
+        trace = [
+            self._log(7, "ERROR", "c.a.p.DatabaseConnectionPool", "Failed to connect"),
+            "org.springframework.dao.DataAccessResourceFailureException: "
+            "Failed to acquire connection from pool",
+            "    at org.springframework.jdbc.datasource.DataSourceUtils"
+            ".getConnection(DataSourceUtils.java:82)",
+            "    at com.acme.payments.OrderService.processOrder(OrderService.java:89)",
+            "    at com.acme.payments.PaymentController.submitPayment(PaymentController.java:54)",
+            "Caused by: java.sql.SQLTransientConnectionException: "
+            "HikariPool-1 - Connection is not available",
+            "    at com.zaxxer.hikari.pool.HikariPool.createTimeoutException(HikariPool.java:696)",
+            "    at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:197)",
+        ]
+        app = NlessApp(cli_args=cli_args, starting_stream=None)
+        async with app.run_test():
+            buf = app.buffers[0]
+            buf.add_logs(logs)
+            assert isinstance(buf.delim.value, re.Pattern)
+            assert "Spring" in (buf.delim.name or "")
+            assert not buf._initial_load_done
+            buf.add_logs(trace)
+            assert isinstance(buf.delim.value, re.Pattern)
+            assert "Spring" in (buf.delim.name or "")
+            assert len(buf.displayed_rows) == 7
