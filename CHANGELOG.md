@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.18.0 (2026-12-17)
+
+### Feat
+
+- v1.5 — agent control API and audit (#79)
+
 ## 1.17.0 (2026-05-08)
 
 ### Feat
