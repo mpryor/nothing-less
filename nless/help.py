@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import os
+import re
 
 from rich.columns import Columns
 from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from rich.markdown import Markdown as RichMarkdown
-from textual.widgets import Static, TabbedContent, TabPane, Tabs
+from textual.widgets import Input, Static, TabbedContent, TabPane, Tabs
 
 from nless.config import CONFIG_FILE, NlessConfig
 from nless.theme import NlessTheme, BUILTIN_THEMES
@@ -206,6 +208,90 @@ KEYBINDING_CATEGORIES: list[tuple[str, list[tuple[str | None, str, str]]]] = [
 ]
 
 
+# Ex-mode commands by section: (command, alias, description).
+EXMODE_CATEGORIES: list[tuple[str, list[tuple[str, str, str]]]] = [
+    (
+        "Substitution",
+        [
+            ("s/pat/rep/", "", "Substitute in current column"),
+            ("s/pat/rep/g", "", "Substitute in all columns"),
+            ("s/pat/rep/i", "", "Case-insensitive substitute"),
+            ("s/pat/rep/gi", "", "All columns, case-insensitive"),
+        ],
+    ),
+    (
+        "Filtering & Sorting",
+        [
+            ("sort <col> [asc|desc]", "", "Sort by column name"),
+            ("filter <col> <pat>", "f", "Filter column by pattern"),
+            ("exclude <col> <pat>", "e", "Exclude matches from column"),
+            (
+                "where <condition>",
+                "",
+                "Filter by expression: latency > 500 && code != 200",
+            ),
+            (
+                "let <name> = <expr>",
+                "add-column",
+                "Add a computed column: secs = ms / 1000",
+            ),
+            (
+                "agg <fn>(<col>), ...",
+                "aggregate",
+                "Per-group sum, avg, min, max, distinct",
+            ),
+            ("bucket <col> <size>", "", "Group into time buckets: bucket time 5m"),
+            ("bucket _arrival <size>", "", "The same, by when each row was read"),
+            ("clear", "reset", "Reset sort, search, and columns"),
+        ],
+    ),
+    (
+        "Columns",
+        [
+            ("cols <c1|c2|...>", "columns", "Show only named columns"),
+            ("cols all", "", "Show all columns"),
+        ],
+    ),
+    (
+        "Navigation",
+        [
+            (":<number>", "", "Jump to line number"),
+            (":<number>%", "", "Jump to percentage of file"),
+        ],
+    ),
+    (
+        "Files & Buffers",
+        [
+            ("w [path]", "write", "Write buffer to file (prompts if no path)"),
+            ("recipe [path]", "", "Export this view for nless --replay"),
+            ("o <path>", "open", "Open file in new group"),
+            ("q", "quit", "Close buffer or quit"),
+            ("q!", "quit!", "Pipe to stdout and exit"),
+        ],
+    ),
+    (
+        "Settings",
+        [
+            ("set theme <name>", "", "Switch theme"),
+            ("set keymap <name>", "", "Switch keymap"),
+            ("delim <d>", "delimiter", "Change delimiter"),
+        ],
+    ),
+    (
+        "Column Types",
+        [
+            ("type <col> <type>", "", "Set column type (numeric/date/string/auto)"),
+        ],
+    ),
+    (
+        "Other",
+        [
+            ("help", "", "Show this help screen"),
+        ],
+    ),
+]
+
+
 def _resolve_key(
     binding_id: str | None,
     default_key: str,
@@ -219,6 +305,81 @@ def _resolve_key(
     return default_key
 
 
+# Tabs the search box works on, keyed by their TabPane id.
+KEYS_TAB = "help-keys"
+EXMODE_TAB = "help-exmode"
+
+# (key or command, alias, description), grouped under a section name.
+HelpEntry = tuple[str, str, str]
+HelpCategory = tuple[str, list[HelpEntry]]
+
+# Without a search the keybindings keep this split between the two columns.
+_LEFT_CATEGORY_COUNT = 5
+
+
+def _filter_categories(
+    categories: list[HelpCategory], query: str
+) -> list[HelpCategory]:
+    """Entries whose key, alias or description contains *query*, any case.
+
+    Sections left with no entries are dropped.
+    """
+    q = query.strip().lower()
+    if not q:
+        return categories
+    kept = []
+    for name, entries in categories:
+        matches = [e for e in entries if any(q in field.lower() for field in e)]
+        if matches:
+            kept.append((name, matches))
+    return kept
+
+
+def _split_columns(
+    categories: list[HelpCategory], searching: bool
+) -> tuple[list[HelpCategory], list[HelpCategory]]:
+    """Split sections between the two keybinding columns.
+
+    Unfiltered, the layout is fixed.  While searching, results are balanced by
+    row count so they don't all land on one side.
+    """
+    if not searching:
+        return categories[:_LEFT_CATEGORY_COUNT], categories[_LEFT_CATEGORY_COUNT:]
+    total = sum(len(e) + 2 for _, e in categories)
+    rows = 0
+    for i, (_, entries) in enumerate(categories):
+        if rows and rows + (len(entries) + 2) / 2 > total / 2:
+            return categories[:i], categories[i:]
+        rows += len(entries) + 2
+    return categories, []
+
+
+def _add_category_rows(
+    table: Table, categories: list[HelpCategory], query: str, t: NlessTheme
+) -> None:
+    """Add a section header and one row per entry, with matches highlighted.
+
+    Rows are plain Text, so a command such as ``w [path]`` is shown as written
+    rather than read as markup.
+    """
+    q = query.strip()
+    pattern = re.compile(re.escape(q), re.IGNORECASE) if q else None
+    match_style = f"{t.search_match_fg} on {t.search_match_bg}"
+    for i, (name, entries) in enumerate(categories):
+        table.add_row("", Text(name, style=f"bold {t.accent}"))
+        for key, alias, description in entries:
+            key_text = Text(key)
+            desc_text = Text(description)
+            if alias:
+                desc_text.append(f" (alias: {alias})", style=t.muted)
+            if pattern:
+                key_text.highlight_regex(pattern, match_style)
+                desc_text.highlight_regex(pattern, match_style)
+            table.add_row(key_text, desc_text)
+        if i < len(categories) - 1:
+            table.add_row("", "")
+
+
 class HelpScroll(VerticalScroll):
     """VerticalScroll with cursor-movement bindings for the help screen."""
 
@@ -230,6 +391,20 @@ class HelpScroll(VerticalScroll):
         Binding("G", "scroll_end", "Bottom", id="table.scroll_bottom"),
         Binding("g", "scroll_home", "Top", id="table.scroll_top"),
     ]
+
+
+class HelpSearch(Input):
+    """The search box of one help tab.
+
+    Escape clears the search; Enter keeps it.  Either way focus goes back to
+    the list, so j/k scroll the results.
+    """
+
+    BINDINGS = [Binding("escape", "clear_search", "Clear search", show=False)]
+
+    def action_clear_search(self) -> None:
+        self.value = ""
+        self.post_message(self.Submitted(self, self.value))
 
 
 class HelpScreen(ModalScreen):
@@ -249,12 +424,20 @@ class HelpScreen(ModalScreen):
         padding-top: 1;
         background: $surface;
     }
+    HelpSearch {
+        display: none;
+        margin: 0 2;
+    }
+    HelpSearch.-shown {
+        display: block;
+    }
     """
 
     BINDINGS = [
         ("q", "app.pop_screen", "Close Help"),
         Binding("l", "next_tab", "Next tab", show=False),
         Binding("h", "previous_tab", "Previous tab", show=False),
+        Binding("slash", "search", "Search", show=False),
     ]
 
     def __init__(
@@ -271,6 +454,8 @@ class HelpScreen(ModalScreen):
         self.help_theme = theme or BUILTIN_THEMES["default"]
         self.config = config
         self.release_notes = release_notes
+        # Each searchable tab keeps its own query.
+        self._queries: dict[str, str] = {}
 
     def on_mount(self) -> None:
         if self.keymap_bindings:
@@ -280,11 +465,13 @@ class HelpScreen(ModalScreen):
     def on_tabbed_content_tab_activated(self) -> None:
         self._focus_active_scroll()
 
+    def _active_pane(self) -> TabPane:
+        tc = self.query_one(TabbedContent)
+        return tc.get_pane(tc.active)
+
     def _focus_active_scroll(self) -> None:
         """Focus the HelpScroll inside the active tab pane."""
-        tc = self.query_one(TabbedContent)
-        pane = tc.get_pane(tc.active)
-        pane.query_one(HelpScroll).focus()
+        self._active_pane().query_one(HelpScroll).focus()
 
     def action_next_tab(self) -> None:
         self.query_one(Tabs).action_next_tab()
@@ -292,107 +479,89 @@ class HelpScreen(ModalScreen):
     def action_previous_tab(self) -> None:
         self.query_one(Tabs).action_previous_tab()
 
+    # ── Search ─────────────────────────────────────────────────────
+
+    def action_search(self) -> None:
+        """Open the search box of the active tab, if it has one."""
+        boxes = self._active_pane().query(HelpSearch)
+        if not boxes:
+            return
+        box = boxes.first()
+        box.add_class("-shown")
+        box.focus()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if not isinstance(event.input, HelpSearch):
+            return
+        event.stop()
+        tab = event.input.id.removesuffix("-search")
+        self._queries[tab] = event.value
+        self._refresh_tab(tab)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if not isinstance(event.input, HelpSearch):
+            return
+        event.stop()
+        if not event.value.strip():
+            event.input.remove_class("-shown")
+        self._focus_active_scroll()
+
+    def _refresh_tab(self, tab: str) -> None:
+        t = self.help_theme
+        if tab == KEYS_TAB:
+            self.query_one("#help-keys-body", Static).update(self._build_keys_body(t))
+        elif tab == EXMODE_TAB:
+            self.query_one("#help-exmode-body", Static).update(
+                self._build_exmode_table(t)
+            )
+        self._active_pane().query_one(HelpScroll).scroll_home(animate=False)
+
+    # ── Tables ─────────────────────────────────────────────────────
+
+    def _keybinding_categories(self) -> list[HelpCategory]:
+        """The keybinding sections, with keys as the active keymap has them."""
+        return [
+            (
+                name,
+                [
+                    (_resolve_key(bid, key, self.keymap_bindings), "", desc)
+                    for bid, key, desc in bindings
+                ],
+            )
+            for name, bindings in KEYBINDING_CATEGORIES
+        ]
+
     def _build_column_table(
-        self,
-        categories: list[tuple[str, list[tuple[str | None, str, str]]]],
-        t: NlessTheme,
+        self, categories: list[HelpCategory], query: str, t: NlessTheme
     ) -> Table:
         """Build a Rich Table for one side of the two-column help layout."""
         table = Table(show_header=False, box=None, pad_edge=False, padding=(0, 1))
         table.add_column(justify="right", width=12, style=t.highlight, no_wrap=True)
         table.add_column()
-        for i, (category, bindings) in enumerate(categories):
-            table.add_row("", f"[bold {t.accent}]{category}[/bold {t.accent}]")
-            for binding_id, default_key, description in bindings:
-                key = _resolve_key(binding_id, default_key, self.keymap_bindings)
-                table.add_row(key, description)
-            if i < len(categories) - 1:
-                table.add_row("", "")
+        _add_category_rows(table, categories, query, t)
         return table
 
-    def _build_exmode_table(self, t: NlessTheme) -> Table:
+    def _build_keys_body(self, t: NlessTheme) -> Columns | Text:
+        query = self._queries.get(KEYS_TAB, "")
+        categories = _filter_categories(self._keybinding_categories(), query)
+        if not categories:
+            return Text(f"  No keybindings match {query.strip()!r}", style=t.muted)
+        left, right = _split_columns(categories, bool(query.strip()))
+        tables = [self._build_column_table(left, query, t)]
+        if right:
+            tables.append(self._build_column_table(right, query, t))
+        return Columns(tables, padding=(0, 3), equal=True)
+
+    def _build_exmode_table(self, t: NlessTheme) -> Table | Text:
         """Build a Rich Table showing ex-mode commands."""
+        query = self._queries.get(EXMODE_TAB, "")
+        categories = _filter_categories(EXMODE_CATEGORIES, query)
+        if not categories:
+            return Text(f"  No commands match {query.strip()!r}", style=t.muted)
         table = Table(show_header=False, box=None, pad_edge=False, padding=(0, 1))
         table.add_column(justify="right", width=22, style=t.highlight, no_wrap=True)
         table.add_column()
-
-        commands: list[tuple[str, str, str]] = [
-            ("Substitution", "", ""),
-            ("s/pat/rep/", "", "Substitute in current column"),
-            ("s/pat/rep/g", "", "Substitute in all columns"),
-            ("s/pat/rep/i", "", "Case-insensitive substitute"),
-            ("s/pat/rep/gi", "", "All columns, case-insensitive"),
-            ("", "", ""),
-            ("Filtering & Sorting", "", ""),
-            ("sort <col> [asc|desc]", "", "Sort by column name"),
-            ("filter <col> <pat>", "f", "Filter column by pattern"),
-            ("exclude <col> <pat>", "e", "Exclude matches from column"),
-            (
-                "where <condition>",
-                "",
-                "Filter by expression: latency > 500 && code != 200",
-            ),
-            (
-                "let <name> = <expr>",
-                "add-column",
-                "Add a computed column: secs = ms / 1000",
-            ),
-            (
-                "agg <fn>(<col>), ...",
-                "aggregate",
-                "Per-group sum, avg, min, max, distinct",
-            ),
-            (
-                "bucket <col> <size>",
-                "",
-                "Group into time buckets: bucket time 5m",
-            ),
-            (
-                "bucket _arrival <size>",
-                "",
-                "The same, by when each row was read",
-            ),
-            ("clear", "reset", "Reset sort, search, and columns"),
-            ("", "", ""),
-            ("Columns", "", ""),
-            ("cols <c1|c2|...>", "columns", "Show only named columns"),
-            ("cols all", "", "Show all columns"),
-            ("", "", ""),
-            ("Navigation", "", ""),
-            (":<number>", "", "Jump to line number"),
-            (":<number>%", "", "Jump to percentage of file"),
-            ("", "", ""),
-            ("Files & Buffers", "", ""),
-            ("w [path]", "write", "Write buffer to file (prompts if no path)"),
-            ("recipe [path]", "", "Export this view for nless --replay"),
-            ("o <path>", "open", "Open file in new group"),
-            ("q", "quit", "Close buffer or quit"),
-            ("q!", "quit!", "Pipe to stdout and exit"),
-            ("", "", ""),
-            ("Settings", "", ""),
-            ("set theme <name>", "", "Switch theme"),
-            ("set keymap <name>", "", "Switch keymap"),
-            ("delim <d>", "delimiter", "Change delimiter"),
-            ("", "", ""),
-            ("Column Types", "", ""),
-            ("type <col> <type>", "", "Set column type (numeric/date/string/auto)"),
-            ("", "", ""),
-            ("Other", "", ""),
-            ("help", "", "Show this help screen"),
-        ]
-
-        for command, alias, description in commands:
-            if not command and not alias and not description:
-                table.add_row("", "")
-            elif not alias and not description:
-                # Section header
-                table.add_row("", f"[bold {t.accent}]{command}[/bold {t.accent}]")
-            else:
-                desc = description
-                if alias:
-                    desc += f" [{t.muted}](alias: {alias})[/{t.muted}]"
-                table.add_row(command, desc)
-
+        _add_category_rows(table, categories, query, t)
         return table
 
     def _build_config_table(self, t: NlessTheme) -> Table:
@@ -413,26 +582,32 @@ class HelpScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         t = self.help_theme
 
-        left_categories = KEYBINDING_CATEGORIES[:5]
-        right_categories = KEYBINDING_CATEGORIES[5:]
-
-        left_table = self._build_column_table(left_categories, t)
-        right_table = self._build_column_table(right_categories, t)
-
-        columns = Columns([left_table, right_table], padding=(0, 3), equal=True)
-
         keybindings_title = Static(
             f"  [{t.muted}]keymap: {self.keymap_name}[/{t.muted}]"
         )
 
         with TabbedContent():
-            with TabPane("Keybindings"):
-                yield HelpScroll(keybindings_title, Static(columns))
-            with TabPane("Ex Mode"):
+            with TabPane("Keybindings", id=KEYS_TAB):
+                yield HelpSearch(
+                    placeholder="Search keys and descriptions",
+                    id=f"{KEYS_TAB}-search",
+                )
+                yield HelpScroll(
+                    keybindings_title,
+                    Static(self._build_keys_body(t), id="help-keys-body"),
+                )
+            with TabPane("Ex Mode", id=EXMODE_TAB):
                 exmode_title = Static(
                     f"  [{t.muted}]Press : to open ex-mode prompt[/{t.muted}]"
                 )
-                yield HelpScroll(exmode_title, Static(self._build_exmode_table(t)))
+                yield HelpSearch(
+                    placeholder="Search commands and descriptions",
+                    id=f"{EXMODE_TAB}-search",
+                )
+                yield HelpScroll(
+                    exmode_title,
+                    Static(self._build_exmode_table(t), id="help-exmode-body"),
+                )
             if self.config:
                 config_path = os.path.expanduser(CONFIG_FILE)
                 config_title = Static(f"  [{t.muted}]{config_path}[/{t.muted}]")
@@ -447,7 +622,7 @@ class HelpScreen(ModalScreen):
                     )
 
         yield Static(
-            f"[{t.muted}]q to close · h/l to switch tabs[/{t.muted}]",
+            f"[{t.muted}]q to close · h/l to switch tabs · / to search[/{t.muted}]",
             id="help-footer",
         )
         yield Static(f"[bold {t.accent}] x [/bold {t.accent}]", id="help-close")
