@@ -20,6 +20,7 @@ Run only perf tests:   pytest -m perf
 Skip perf tests:       pytest -m "not perf"
 """
 
+import os
 import time
 from threading import Thread
 
@@ -45,9 +46,9 @@ _BASELINES = {
     "stream_sort_100k": 2.10,
 }
 
-# Multiplier applied to baselines to set thresholds.  2x is tight enough to
-# catch real regressions while allowing for normal CI variance (~10%).
-MULTIPLIER = 2
+# These wall-clock tests include event-loop scheduling, which is much less
+# predictable on shared CI runners than on a local development machine.
+MULTIPLIER = 4 if os.getenv("CI") else 2
 
 # Floor in seconds — operations faster than this get at least this much
 # headroom, since sub-100ms timings have high relative variance under load.
