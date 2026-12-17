@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
+from typing import Any
 
 from rich.columns import Columns
 from rich.markup import escape
@@ -9,13 +11,25 @@ from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from rich.markdown import Markdown as RichMarkdown
-from textual.widgets import Input, Static, TabbedContent, TabPane, Tabs
+from textual.widgets import (
+    Button,
+    Input,
+    OptionList,
+    Select,
+    Static,
+    Switch,
+    TabbedContent,
+    TabPane,
+    Tabs,
+)
 
 from nless.config import CONFIG_FILE, NlessConfig
-from nless.theme import NlessTheme, BUILTIN_THEMES
+from nless.keymap import get_all_keymaps
+from nless.settings import SETTINGS, Setting
+from nless.theme import BUILTIN_THEMES, NlessTheme, get_all_themes
 
 
 def _format_key(key_str: str) -> str:
@@ -308,6 +322,7 @@ def _resolve_key(
 # Tabs the search box works on, keyed by their TabPane id.
 KEYS_TAB = "help-keys"
 EXMODE_TAB = "help-exmode"
+CONFIG_TAB = "help-config"
 
 # (key or command, alias, description), grouped under a section name.
 HelpEntry = tuple[str, str, str]
@@ -407,6 +422,26 @@ class HelpSearch(Input):
         self.post_message(self.Submitted(self, self.value))
 
 
+class SettingInput(Input):
+    """A text setting.  Enter applies it; Escape puts back the saved value.
+
+    j and k type here, so up and down move to the next or previous setting.
+    """
+
+    BINDINGS = [
+        Binding("escape", "revert", "Revert", show=False),
+        Binding("down", "screen.next_setting", "Next setting", show=False),
+        Binding("up", "screen.previous_setting", "Previous setting", show=False),
+    ]
+
+    def __init__(self, saved: str, **kwargs) -> None:
+        super().__init__(value=saved, **kwargs)
+        self.saved = saved
+
+    def action_revert(self) -> None:
+        self.value = self.saved
+
+
 class HelpScreen(ModalScreen):
     """A screen displaying keybindings and config in separate tabs."""
 
@@ -431,13 +466,38 @@ class HelpScreen(ModalScreen):
     HelpSearch.-shown {
         display: block;
     }
+    .setting {
+        height: auto;
+        margin: 0 2 1 2;
+    }
+    .setting-row {
+        height: auto;
+    }
+    .setting-name {
+        width: 24;
+        padding-top: 1;
+    }
+    .setting-row Select {
+        width: 40;
+    }
+    .setting-row Input {
+        width: 1fr;
+    }
+    .setting-row Button {
+        min-width: 9;
+    }
+    .setting-desc {
+        padding-left: 24;
+    }
     """
 
     BINDINGS = [
-        ("q", "app.pop_screen", "Close Help"),
+        ("q", "close", "Close Help"),
         Binding("l", "next_tab", "Next tab", show=False),
         Binding("h", "previous_tab", "Previous tab", show=False),
         Binding("slash", "search", "Search", show=False),
+        Binding("j", "next_setting", "Next setting", show=False),
+        Binding("k", "previous_setting", "Previous setting", show=False),
     ]
 
     def __init__(
@@ -447,6 +507,7 @@ class HelpScreen(ModalScreen):
         theme: NlessTheme | None = None,
         config: NlessConfig | None = None,
         release_notes: tuple[str, str] | None = None,
+        apply_setting: Callable[[str, Any], str | None] | None = None,
     ) -> None:
         super().__init__()
         self.keymap_name = keymap_name
@@ -454,6 +515,9 @@ class HelpScreen(ModalScreen):
         self.help_theme = theme or BUILTIN_THEMES["default"]
         self.config = config
         self.release_notes = release_notes
+        # Applies and saves a setting, returning why it was refused.  Without
+        # it the Config tab only shows the settings.
+        self.apply_setting = apply_setting
         # Each searchable tab keeps its own query.
         self._queries: dict[str, str] = {}
 
@@ -470,8 +534,28 @@ class HelpScreen(ModalScreen):
         return tc.get_pane(tc.active)
 
     def _focus_active_scroll(self) -> None:
-        """Focus the HelpScroll inside the active tab pane."""
-        self._active_pane().query_one(HelpScroll).focus()
+        """Focus the first setting on the Config tab, else the tab's scroll."""
+        pane = self._active_pane()
+        controls = self._setting_controls() if pane.id == CONFIG_TAB else []
+        if controls:
+            controls[0].focus()
+        else:
+            pane.query_one(HelpScroll).focus()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool:
+        try:
+            pane_id = self._active_pane().id
+        except Exception:
+            return True
+        if action in ("next_setting", "previous_setting"):
+            return pane_id == CONFIG_TAB
+        # Keys meant for an open dropdown or a text box don't leave the tab.
+        if action in ("close", "next_tab", "previous_tab"):
+            return not isinstance(self.focused, (Input, OptionList))
+        return True
+
+    def action_close(self) -> None:
+        self.app.pop_screen()
 
     def action_next_tab(self) -> None:
         self.query_one(Tabs).action_next_tab()
@@ -498,7 +582,12 @@ class HelpScreen(ModalScreen):
         self._queries[tab] = event.value
         self._refresh_tab(tab)
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        if isinstance(event.input, SettingInput):
+            event.stop()
+            name = (event.input.id or "").removeprefix("setting-")
+            await self._change_setting(name, event.value)
+            return
         if not isinstance(event.input, HelpSearch):
             return
         event.stop()
@@ -515,6 +604,122 @@ class HelpScreen(ModalScreen):
                 self._build_exmode_table(t)
             )
         self._active_pane().query_one(HelpScroll).scroll_home(animate=False)
+
+    # ── Settings ───────────────────────────────────────────────────
+
+    def _setting_controls(self) -> list:
+        """The Config tab's controls, top to bottom."""
+        return list(self.query(".setting-control"))
+
+    def _move_setting(self, step: int) -> None:
+        controls = self._setting_controls()
+        if not controls:
+            return
+        if self.focused in controls:
+            i = controls.index(self.focused) + step
+        else:
+            i = 0
+        controls[max(0, min(i, len(controls) - 1))].focus()
+
+    def action_next_setting(self) -> None:
+        self._move_setting(1)
+
+    def action_previous_setting(self) -> None:
+        self._move_setting(-1)
+
+    def _setting_row(self, setting: Setting, t: NlessTheme) -> Vertical:
+        assert self.config is not None
+        name = setting.name
+        saved = getattr(self.config, name)
+        control_id = f"setting-{name}"
+        controls: list = []
+        if setting.kind == "choice":
+            choices = setting.choices() if setting.choices else []
+            if saved not in choices:
+                choices = [saved, *choices]
+            controls.append(
+                Select(
+                    [(c, c) for c in choices],
+                    value=saved,
+                    allow_blank=False,
+                    id=control_id,
+                    classes="setting-control",
+                )
+            )
+        elif setting.kind == "toggle":
+            controls.append(
+                Switch(value=bool(saved), id=control_id, classes="setting-control")
+            )
+        else:
+            controls.append(
+                SettingInput(str(saved), id=control_id, classes="setting-control")
+            )
+            if setting.default is not None:
+                controls.append(
+                    Button("Reset", id=f"reset-{name}", classes="setting-control")
+                )
+        return Vertical(
+            Horizontal(
+                Static(Text(name, style=t.highlight), classes="setting-name"),
+                *controls,
+                classes="setting-row",
+            ),
+            Static(Text(setting.description, style=t.muted), classes="setting-desc"),
+            classes="setting",
+        )
+
+    async def _change_setting(self, name: str, value: Any) -> None:
+        """Apply a setting from its control, or put the control back if refused."""
+        if self.apply_setting is None or self.config is None:
+            return
+        saved = getattr(self.config, name)
+        if value == saved:
+            return
+        control = self.query_one(f"#setting-{name}")
+        if self.apply_setting(name, value) is not None:
+            if isinstance(control, (Select, Switch)):
+                control.value = saved
+            return
+        if isinstance(control, SettingInput):
+            control.saved = str(value)
+            control.value = str(value)
+        if name == "theme":
+            self.help_theme = get_all_themes()[value]
+            await self._rebuild(f"setting-{name}")
+        elif name == "keymap":
+            keymap = get_all_keymaps()[value]
+            self.keymap_name = keymap.name
+            self.keymap_bindings = keymap.bindings
+            self.set_keymap(keymap.bindings)
+            await self._rebuild(f"setting-{name}")
+
+    async def _rebuild(self, focus_id: str) -> None:
+        """Draw the screen again in the new theme or keymap, staying put."""
+        active = self.query_one(TabbedContent).active
+        await self.recompose()
+        self.query_one(TabbedContent).active = active
+        self.call_after_refresh(lambda: self.query_one(f"#{focus_id}").focus())
+
+    async def on_select_changed(self, event: Select.Changed) -> None:
+        select_id = event.select.id or ""
+        if select_id.startswith("setting-"):
+            event.stop()
+            await self._change_setting(select_id.removeprefix("setting-"), event.value)
+
+    async def on_switch_changed(self, event: Switch.Changed) -> None:
+        switch_id = event.switch.id or ""
+        if switch_id.startswith("setting-"):
+            event.stop()
+            await self._change_setting(switch_id.removeprefix("setting-"), event.value)
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        if not button_id.startswith("reset-"):
+            return
+        event.stop()
+        name = button_id.removeprefix("reset-")
+        default = next(s.default for s in SETTINGS if s.name == name)
+        await self._change_setting(name, default)
 
     # ── Tables ─────────────────────────────────────────────────────
 
@@ -579,6 +784,14 @@ class HelpScreen(ModalScreen):
             )
         return table
 
+    def _search_box(self, tab: str, placeholder: str) -> HelpSearch:
+        """A tab's search box, holding its query across a rebuild."""
+        query = self._queries.get(tab, "")
+        box = HelpSearch(value=query, placeholder=placeholder, id=f"{tab}-search")
+        if query:
+            box.add_class("-shown")
+        return box
+
     def compose(self) -> ComposeResult:
         t = self.help_theme
 
@@ -588,10 +801,7 @@ class HelpScreen(ModalScreen):
 
         with TabbedContent():
             with TabPane("Keybindings", id=KEYS_TAB):
-                yield HelpSearch(
-                    placeholder="Search keys and descriptions",
-                    id=f"{KEYS_TAB}-search",
-                )
+                yield self._search_box(KEYS_TAB, "Search keys and descriptions")
                 yield HelpScroll(
                     keybindings_title,
                     Static(self._build_keys_body(t), id="help-keys-body"),
@@ -600,19 +810,25 @@ class HelpScreen(ModalScreen):
                 exmode_title = Static(
                     f"  [{t.muted}]Press : to open ex-mode prompt[/{t.muted}]"
                 )
-                yield HelpSearch(
-                    placeholder="Search commands and descriptions",
-                    id=f"{EXMODE_TAB}-search",
-                )
+                yield self._search_box(EXMODE_TAB, "Search commands and descriptions")
                 yield HelpScroll(
                     exmode_title,
                     Static(self._build_exmode_table(t), id="help-exmode-body"),
                 )
             if self.config:
                 config_path = os.path.expanduser(CONFIG_FILE)
-                config_title = Static(f"  [{t.muted}]{config_path}[/{t.muted}]")
-                with TabPane("Config"):
-                    yield HelpScroll(config_title, Static(self._build_config_table(t)))
+                with TabPane("Config", id=CONFIG_TAB):
+                    if self.apply_setting is None:
+                        yield HelpScroll(
+                            Static(Text(f"  {config_path}", style=t.muted)),
+                            Static(self._build_config_table(t)),
+                        )
+                    else:
+                        note = "changes apply and are saved right away"
+                        yield HelpScroll(
+                            Static(Text(f"  {config_path} · {note}\n", style=t.muted)),
+                            *(self._setting_row(s, t) for s in SETTINGS),
+                        )
             if self.release_notes:
                 version, notes = self.release_notes
                 with TabPane("What's New"):

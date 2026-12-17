@@ -2017,8 +2017,34 @@ class NlessApp(
                 theme=self.nless_theme,
                 config=self.config,
                 release_notes=release_notes,
+                apply_setting=self.apply_setting,
             )
         )
+
+    def apply_setting(self, name: str, value: object) -> str | None:
+        """Check, apply and save one setting from :data:`nless.settings.SETTINGS`.
+
+        Returns why the value was refused, which is also shown to the user, or
+        None once it is applied.
+        """
+        from .settings import setting_error
+
+        error = setting_error(name, value)
+        if error is not None:
+            self.notify(error, severity="error")
+            return error
+        if name == "theme":
+            self.apply_theme(str(value))
+        elif name == "keymap":
+            self.apply_keymap(str(value))
+        else:
+            setattr(self.config, name, value)
+            save_config(self.config)
+            if name == "status_format":
+                self._sync_status_context()
+                self._get_current_buffer()._update_status_bar()
+            self.notify(f"Saved {name}")
+        return None
 
     def action_select_keymap(self) -> None:
         """Open a select widget to pick a keymap."""

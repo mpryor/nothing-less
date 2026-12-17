@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import string
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -210,3 +211,75 @@ def build_status_text(
     result = re.sub(rf"^\s*{_sep}\s*", "", result)
     result = re.sub(rf"\s*{_sep}\s*$", "", result)
     return result.strip()
+
+
+# The {variables} a status format may use besides the theme's color slots.
+STATUS_VARIABLES = frozenset(
+    {
+        "sort",
+        "filter",
+        "search",
+        "position",
+        "row",
+        "rows",
+        "col",
+        "cols",
+        "unique",
+        "time_window",
+        "delimiter",
+        "skipped",
+        "tailing",
+        "loading",
+        "behind",
+        "pipe",
+        "session",
+        "keymap",
+        "theme",
+    }
+)
+
+
+def status_format_error(format_str: str) -> str | None:
+    """Why *format_str* can't be used as a status format, or None if it can.
+
+    At render time a bad format falls back to the default without a word, so
+    this is the place to tell the user.
+    """
+    from rich.errors import MarkupError
+    from rich.text import Text
+
+    from .theme import NlessTheme
+
+    if not isinstance(format_str, str) or not format_str.strip():
+        return "The status format can't be empty"
+    try:
+        fields = [
+            f for _, f, _, _ in string.Formatter().parse(format_str) if f is not None
+        ]
+    except ValueError as e:
+        return f"Invalid status format: {e}"
+    allowed = STATUS_VARIABLES | (set(NlessTheme.__dataclass_fields__) - {"name"})
+    unknown = sorted({f for f in fields if f not in allowed})
+    if unknown:
+        return "Unknown status variable: " + ", ".join("{" + f + "}" for f in unknown)
+    text = build_status_text(
+        sort_column=None,
+        sort_reverse=False,
+        filters=[],
+        search_term=None,
+        search_matches_count=0,
+        current_match_index=0,
+        total_rows=0,
+        total_cols=0,
+        current_row=0,
+        current_col=0,
+        is_tailing=False,
+        unique_column_names=set(),
+        loading_reason=None,
+        format_str=format_str,
+    )
+    try:
+        Text.from_markup(text)
+    except MarkupError as e:
+        return f"Invalid markup in status format: {e}"
+    return None
