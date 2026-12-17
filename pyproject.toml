@@ -11,6 +11,7 @@ dependencies = [
     "textual (>=8.0.2,<9.0.0)",
     "pyperclip (>=1.11.0,<2.0.0)",
     "packaging (>=26.0,<27.0)",
+    "tzdata (>=2025.2)",
 ]
 license = "MIT"
 license-files = ["LICENSE"]
@@ -25,6 +26,7 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.poetry.scripts]
 nless = "nless.cli:main"
+nless-mcp = "nless.mcp_bridge:main"
 
 [tool.poetry.group.dev.dependencies]
 textual-dev = "^1.7.0"
@@ -40,7 +42,10 @@ mkdocs-material = "^9.6"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-markers = ["perf: performance regression tests (may be slow)"]
+markers = [
+    "perf: performance regression tests (may be slow)",
+    "reconcile: large reconciliation run against sqlite (only with -m reconcile)",
+]
 
 [tool.poetry]
 packages = [

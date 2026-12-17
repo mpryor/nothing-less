@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from rich.cells import cell_len
 from rich.segment import Segment
 from rich.style import Style
-from rich.text import Text
+from .cellstyle import cell_text
 from textual import events
 from textual.binding import Binding
 from textual.geometry import Region, Size
@@ -158,7 +158,7 @@ class RawPager(ScrollView):
 
     def get_cell_at(self, coordinate: Coordinate) -> str | None:
         try:
-            return self.rows[coordinate.row][0]
+            return str(self.rows[coordinate.row][0])
         except (IndexError, TypeError):
             return None
 
@@ -289,13 +289,7 @@ class RawPager(ScrollView):
         else:
             style = self._style_default
 
-        if "[" in line:
-            try:
-                text = Text.from_markup(line)
-            except Exception:
-                text = Text(line)
-        else:
-            text = Text(line)
+        text = cell_text(line)
 
         # Render to segments, then apply horizontal scroll offset
         console = self.app.console

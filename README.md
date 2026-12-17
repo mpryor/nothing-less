@@ -115,7 +115,8 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - **Filtering** — filter by column (`f`/`F`), exclude (`e`/`E`), across all columns (`|`), or from a search (`&`).
 - **Sorting** — toggle ascending/descending sort on any column with `s`.
 - **Searching** — search (`/`), search by cell value (`*`), navigate matches (`n`/`p`).
-- **Pivoting** — group records by composite key with `U`, focused summary view, dive into grouped data with `enter`.
+- **Pivoting** — group records by composite key with `U`, focused summary view, dive into grouped data with `enter`. Add a sum, average, minimum, maximum or distinct count per group with `:agg sum(amount)`.
+- **Time buckets** — count rows per minute, hour or day by a column of timestamps with `:bucket time 5m`, in time order, with the same buckets on every machine. For a stream without timestamps, `:bucket _arrival 1m` goes by when each row was read.
 - **Column management** — show/hide columns (`C`), reorder columns (`<`/`>`).
 - **JSON extraction** — promote nested JSON fields to columns with `J`.
 - **Shell commands** — run a shell command and pipe its output into a new buffer with `!`.
@@ -214,12 +215,23 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - `T` - open the theme selector
 - `K` - open the keymap selector
 
+**Expressions**:
+- `:where latency > 500 && status != 200` - filter by a condition over several columns
+- `:let seconds = latency / 1000` - add a computed column (exact decimal arithmetic)
+- rows an expression can't evaluate are counted and reported, never dropped quietly
+
+**Recipes**:
+- `:recipe [path]` - export the view as a recipe: how it's built from the input, plus hashes of the input and the result
+- `nless --replay view.recipe.json [file]` - rebuild the table without the TUI, checked against the recording
+
 **Excluded Lines**:
 - `~` - view excluded lines (parse failures + filtered rows), with chained accumulation
 
 **Sorting & Aggregations**:
 - `s` - toggle ascending/descending sort on the current column
 - `a` - show column aggregations (count, distinct, sum, avg, min, max)
+- `=` - row accounting: recount the view from its source lines and show where every line went
+- `V` - recipe panel: how this view was built, step by step, with its derived columns and row accounting
 
 **JSON**:
 - `J` - select a JSON field under the current cell to add as a column

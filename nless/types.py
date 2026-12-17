@@ -4,7 +4,14 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, ClassVar, Protocol, overload, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    ClassVar,
+    NamedTuple,
+    Protocol,
+    overload,
+    runtime_checkable,
+)
 
 
 class ListView(Sequence[str]):
@@ -59,6 +66,9 @@ class ListView(Sequence[str]):
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from .aggregates import GroupAggregate
+    from .expr import Expr
+
 
 class ColumnType(Enum):
     AUTO = "auto"
@@ -71,10 +81,46 @@ class RowLengthMismatchError(Exception):
     pass
 
 
+class SortKeyMismatchError(Exception):
+    """A new row's sort key cannot be compared with the keys already held.
+
+    The view's sort keys were built under one column type and the type has
+    since changed, so the row cannot be placed incrementally.  The row is
+    valid; the view needs a rebuild.
+    """
+
+
 class MetadataColumn(Enum):
     COUNT = "count"
     ARRIVAL = "_arrival"
     SOURCE = "_source"
+
+
+class ArrivedLines(list):
+    """A batch of input lines, with the time each of them was read.
+
+    An ordinary list of lines to anything that does not care.  ``arrivals``
+    covers the batch as it was read: code that drops lines does so from the
+    front, so the last *n* times belong to the last *n* lines.
+    """
+
+    def __init__(self, lines: "list[str]", arrivals: "list[float]") -> None:
+        super().__init__(lines)
+        self.arrivals = arrivals
+
+
+def trailing_columns(columns: "list[Column]") -> "tuple[int, list[Column]]":
+    """Where a new data column goes, and the columns whose cells follow it.
+
+    nless adds cells of its own to the end of a row: the arrival time, the
+    source label and a grouped view's aggregates.  A new column goes before
+    them, and each of them moves along by one.
+    """
+    names = (MetadataColumn.ARRIVAL.value, MetadataColumn.SOURCE.value)
+    trailing = [c for c in columns if c.name in names or c.aggregate is not None]
+    if not trailing:
+        return len(columns), []
+    return min(c.data_position for c in trailing), trailing
 
 
 class UpdateReason(StrEnum):
@@ -135,6 +181,9 @@ class BufferProtocol(Protocol):
     current_columns: list["Column"]
     _has_nested_delimiters: bool
     _has_source_column: bool
+    _aggregate_plan: list[tuple[int, bool]]
+    _aggregate_targets: list[tuple[int, int, str]]
+    _any_filter_skip: frozenset[int]
 
     def notify(self, message: str, severity: str = ...) -> None: ...
     def query_one(self, selector: str) -> object: ...
@@ -160,9 +209,67 @@ class BufferProtocol(Protocol):
 
 @dataclass
 class Filter:
+    """One row filter: a regex on a column (or any column), or an expression.
+
+    An expression filter has ``expr`` set and no ``column`` or ``pattern``.
+    """
+
     column: str | None  # None means any column
-    pattern: re.Pattern[str]
+    pattern: re.Pattern[str] | None
     exclude: bool = False
+    expr: "Expr | None" = None
+
+    @classmethod
+    def where(cls, expr: "Expr") -> "Filter":
+        return cls(column=None, pattern=None, expr=expr)
+
+    @property
+    def any_column(self) -> bool:
+        """True for a regex filter that searches every column."""
+        return self.column is None and self.expr is None
+
+    @property
+    def text(self) -> str:
+        """What the filter matches on: the regex or the expression source."""
+        if self.expr is not None:
+            return self.expr.source
+        return self.pattern.pattern if self.pattern is not None else ""
+
+
+HIGHLIGHT_COLORS = {
+    "red": "#ff5555",
+    "orange": "#ffb86c",
+    "yellow": "#f1fa8c",
+    "green": "#50fa7b",
+    "cyan": "#8be9fd",
+    "purple": "#bd93f9",
+    "pink": "#ff79c6",
+    "blue-grey": "#6272a4",
+}
+
+
+class Highlight(NamedTuple):
+    """A pattern that stays colored in a view."""
+
+    pattern: re.Pattern
+    color: str
+    column: str | None = None  # None = match in any column
+    whole_row: bool = False  # color the matching row, not just the match
+
+    @property
+    def label(self) -> str:
+        """The highlight in words, e.g. ``rows where type ~ Warning``."""
+        text = self.pattern.pattern
+        if self.column:
+            text = f"{self.column} ~ {text}"
+        return f"rows where {text}" if self.whole_row else text
+
+    def same_target(self, other: "Highlight") -> bool:
+        """Whether both look for the same text in the same place."""
+        return (self.pattern.pattern, self.column) == (
+            other.pattern.pattern,
+            other.column,
+        )
 
 
 @dataclass
@@ -187,6 +294,8 @@ class CliArgs:
     output_format: str = "csv"  # csv, tsv, json, raw
     format_timestamp: str | None = None  # "colname -> format" conversion
     demo: bool = False  # show keybinding captions on every action
+    listen: bool = False  # open a local control socket for agents (nless-mcp)
+    replay: str | None = None  # recipe file to replay without the TUI
 
 
 @dataclass
@@ -213,6 +322,9 @@ class Column:
     datetime_display_fmt: str | None = (
         None  # target display format for converted DATETIME columns
     )
+    expr: "Expr | None" = None  # computed from other columns by an expression
+    # Set on a column of a grouped view that shows an aggregate of each group
+    aggregate: "GroupAggregate | None" = None
 
     @property
     def effective_type(self) -> "ColumnType":
@@ -401,7 +513,9 @@ class FilterSortState:
     search_matches: list = field(default_factory=list)
     current_match_index: int = -1
     unique_column_names: set[str] = field(default_factory=set)
-    count_by_column_key: dict = field(default_factory=lambda: defaultdict(lambda: 0))
+    count_by_column_key: dict[tuple[str, ...], int] = field(
+        default_factory=lambda: defaultdict(lambda: 0)
+    )
 
     def clear_all(self) -> None:
         """Reset all query state. Called on delimiter change."""
@@ -457,7 +571,12 @@ class CacheState:
     col_data_idx: dict[str, int] = field(default_factory=dict)
     col_render_idx: dict[str, int] = field(default_factory=dict)
     sorted_visible_columns: list = field(default_factory=list)
-    dedup_key_to_row_idx: dict[str, int] = field(default_factory=dict)
+    dedup_key_to_row_idx: dict[tuple[str, ...], int] = field(default_factory=dict)
+    # Group key -> the order groups were first seen in.  Groups that tie on
+    # the sort key are kept in this order.
+    group_rank: dict[tuple[str, ...], int] = field(default_factory=dict)
+    # Group key -> one Accumulator per aggregated column (see aggregates.py)
+    group_accumulators: dict[tuple[str, ...], list] = field(default_factory=dict)
 
     def invalidate(self) -> None:
         """Full invalidation. Forces reparse on next rebuild.

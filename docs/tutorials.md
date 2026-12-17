@@ -169,6 +169,25 @@ nless orders.csv
 
 This is equivalent to `SELECT customer, status, COUNT(*) FROM orders GROUP BY customer, status`.
 
+**Totals and averages per group:**
+
+1. Start from the original data again and group by `status` (`U` on the `status` column)
+2. Type `:agg sum(quantity), avg(price)` and press ++enter++
+3. A new buffer opens with a column for each, after the key:
+
+    | count | status    | sum(quantity) | avg(price) |
+    |-------|-----------|---------------|------------|
+    | 5     | shipped   | 13            | 11.99      |
+    | 3     | pending   | 7             | 19.99      |
+    | 2     | cancelled | 3             | 19.99      |
+
+4. Press `s` on `sum(quantity)` to sort the groups by it
+
+This is `SELECT status, COUNT(*), SUM(quantity), AVG(price) FROM orders GROUP BY status`. The functions are `sum`, `avg`, `min`, `max` and `distinct`.
+
+!!! tip "When a cell isn't a number"
+    Sums add the cells that are numbers, as decimals, and leave the rest out. If a `quantity` cell held `n/a` or `$5`, nless would warn you when the buffer opens and name an example, and `=` would list how many cells were left out. See [Aggregates per group](keybindings.md#aggregates-per-group).
+
 ---
 
 ## 4. Working with JSON Lines
@@ -766,6 +785,29 @@ nless server.log
 
 The autocomplete suggests column-prefixed durations (e.g. `timestamp 5m`, `timestamp 15m+`) for any detected DATETIME column.
 
+### Counting rows per stretch of time
+
+A time window narrows the view to recent rows. To see how activity is spread over time, group the rows into time buckets instead.
+
+Using the same `server.log`:
+
+1. Type `:bucket timestamp 5m` and press ++enter++ — each row is counted in the five-minute stretch its timestamp falls in, in time order:
+
+    ```
+     count │ timestamp_5m
+     ──────┼─────────────────────
+         1 │ 2024-01-15 09:50:00
+         2 │ 2024-01-15 09:55:00
+         3 │ 2024-01-15 10:00:00
+    ```
+
+2. Move to the `09:55:00` row and press ++enter++ on the `timestamp_5m` cell to see the two rows it counted
+3. Press `q` to go back, then `=` to check that every row of the file is in a bucket
+
+The bucket comes from the clock time written in the cell, never from your machine's time zone, so the counts are the same wherever the file is read. A row whose timestamp can't be read is kept in a group of its own and nless tells you how many there are. See [Time buckets](keybindings.md#time-buckets) for the sizes and timestamp formats.
+
+If you are watching a stream that has no timestamp column, type `:bucket _arrival 1m` instead to count rows by the minute in which nless read them.
+
 ### Timestamp format conversion
 
 You can convert a timestamp column to a different display format. This creates a new buffer with the converted values — sort, filter, and search all work on the converted output.
@@ -889,6 +931,14 @@ nless events.csv --no-tui -F 'timestamp -> epoch' -o json
 # Convert timestamps to a short time format
 cat events.csv | nless --no-tui -F 'timestamp -> %H:%M'
 ```
+
+Batch mode reads a file the way the TUI does. A line is a row when it splits into as many cells as the header; other lines are left out of the output, never padded or cut to fit, and reported on stderr:
+
+```
+nless: 3 lines left out: not 5 columns like the header (first: line 1042)
+```
+
+In the TUI the same lines are in the `~` view, and `=` counts them.
 
 ### Interactive pipe mode
 

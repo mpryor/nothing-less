@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import pyperclip
 
-from .dataprocessing import matches_all_filters, strip_markup
+from .cellstyle import without_base
+from .dataprocessing import matches_all_filters
 from .delimiter import split_line
 from .nlessselect import NlessSelect
 from .types import MetadataColumn, UpdateReason
@@ -19,6 +21,8 @@ if TYPE_CHECKING:
     from .buffer import NlessBuffer
 
     from textual.widgets import Select
+
+logger = logging.getLogger(__name__)
 
 
 class ActionsMixin:
@@ -30,7 +34,6 @@ class ActionsMixin:
         coordinate = data_table.cursor_coordinate
         try:
             cell_value = data_table.get_cell_at(coordinate)
-            cell_value = strip_markup(cell_value)
         except (IndexError, TypeError):
             self.notify("Cannot get cell value.", severity="error")
             return
@@ -48,8 +51,11 @@ class ActionsMixin:
 
     def _make_shown_filter(
         self: NlessBuffer, *, include_ancestors: bool = True
-    ) -> Callable[[str], bool]:
+    ) -> Callable[..., bool]:
         """Build a filter that returns True if a line would be shown in this buffer.
+
+        The filter takes the line and the time it was read, which filters on
+        the arrival time, or on a column computed from it, go by.
 
         A line is "shown" if it parses with the delimiter, has the right column
         count, and passes all content filters.  When *include_ancestors* is True
@@ -62,17 +68,26 @@ class ActionsMixin:
         columns = list(self.current_columns)
         col_positions = self.delim.column_positions
         metadata = {mc.value for mc in MetadataColumn}
-        expected = len([c for c in columns if c.name not in metadata])
+        expected = len(
+            [c for c in columns if c.name not in metadata and c.aggregate is None]
+        )
         filters = list(self.query.filters)
         col_lookup = dict(self.cache.col_data_idx)
+        has_unique = bool(self.query.unique_column_names)
+        any_skip = self._any_filter_skip
         parent = self._source_parse_filter if include_ancestors else None
 
-        def shown(line: str) -> bool:
-            if parent and parent(line):
+        def shown(line: str, ts: float | None = None) -> bool:
+            if parent and parent(line, ts):
                 return True
+            arrival = self._format_arrival(ts) if ts is not None else ""
             try:
                 cells = split_line(
-                    line, delimiter, columns, column_positions=col_positions
+                    line,
+                    delimiter,
+                    columns,
+                    column_positions=col_positions,
+                    arrival=arrival,
                 )
             except (json.JSONDecodeError, csv.Error, ValueError, StopIteration):
                 return False
@@ -80,10 +95,14 @@ class ActionsMixin:
                 return False
             if not filters:
                 return True
-            # Append a dummy arrival timestamp for filter column alignment
-            cells.append("")
+            cells.append(arrival)
             return matches_all_filters(
-                cells, filters, lambda name, _rp=False: col_lookup.get(name)
+                cells,
+                filters,
+                lambda name, _rp=False: col_lookup.get(name),
+                adjust_for_count=True,
+                has_unique_columns=has_unique,
+                any_column_skip=any_skip,
             )
 
         return shown
@@ -95,21 +114,29 @@ class ActionsMixin:
             shown = buf._make_shown_filter(include_ancestors=False)
             if buf.delim.value == "raw" and not buf.query.filters:
                 raw_set = set(buf.raw_rows)
-                buffer_filters.append(lambda line, _s=raw_set: line in _s)
+                buffer_filters.append(lambda line, _ts=None, _s=raw_set: line in _s)
             else:
                 buffer_filters.append(shown)
 
-        def shown_in_any(line: str) -> bool:
-            return any(f(line) for f in buffer_filters)
+        def shown_in_any(line: str, ts: float | None = None) -> bool:
+            return any(f(line, ts) for f in buffer_filters)
 
         if self.line_stream:
-            all_lines = self.line_stream.lines
+            all_lines = self.line_stream.history()
+            arrivals = all_lines.arrivals
         elif self._all_source_lines is not None:
             all_lines = self._all_source_lines
+            arrivals = self._all_source_arrivals
         else:
             all_lines = self.raw_rows
+            arrivals = self._arrival_timestamps
 
-        excluded_rows = [line for line in all_lines if not shown_in_any(line)]
+        excluded = [
+            (line, ts)
+            for line, ts in zip(all_lines, arrivals)
+            if not shown_in_any(line, ts)
+        ]
+        excluded_rows = [line for line, _ in excluded]
 
         if not excluded_rows:
             self.notify("All logs are being shown.", severity="information")
@@ -119,12 +146,13 @@ class ActionsMixin:
             excluded_rows,
             source_parse_filter=shown_in_any,
             line_stream=self.line_stream,
+            arrivals=[ts for _, ts in excluded],
         )
 
     def action_jump_columns(self: NlessBuffer) -> None:
         """Show columns by user input."""
         column_options = [
-            (strip_markup(c.name), c.render_position)
+            (c.name, c.render_position)
             for c in sorted(self.current_columns, key=lambda c: c.render_position)
             if not c.hidden
         ]
@@ -291,9 +319,8 @@ class ActionsMixin:
     def action_reset_highlights(self: NlessBuffer) -> None:
         """Remove new-line highlights from all displayed rows."""
         data_table = self.query_one(".nless-view")
-        highlight_re = self._get_theme().highlight_re
         for row_idx, row in enumerate(self.displayed_rows):
-            new_row = [highlight_re.sub(r"\1", cell) for cell in row]
+            new_row = [without_base(cell) for cell in row]
             self.displayed_rows[row_idx] = new_row
             data_table.rows[row_idx] = new_row
         data_table.refresh()
@@ -315,7 +342,7 @@ class ActionsMixin:
                 self.notify("No column selected for sorting", severity="error")
                 return
 
-            new_sort_column_name = strip_markup(selected_column.name)
+            new_sort_column_name = selected_column.name
 
             if (
                 self.query.sort_column == new_sort_column_name
@@ -359,7 +386,7 @@ class ActionsMixin:
             self.notify("No column selected", severity="error")
             return
 
-        col_name = strip_markup(selected_column.name)
+        col_name = selected_column.name
 
         # Infer type if not yet detected so aggregations are type-aware
         from .types import ColumnType
@@ -369,7 +396,7 @@ class ActionsMixin:
 
             render_idx_for_sample = data_table.cursor_column
             sample = [
-                strip_markup(str(row[render_idx_for_sample]))
+                str(row[render_idx_for_sample])
                 for row in self.displayed_rows[:100]
                 if render_idx_for_sample < len(row)
             ]
@@ -383,6 +410,32 @@ class ActionsMixin:
             return
 
         self.notify(f"[bold]{col_name}[/bold]: {result}", timeout=10)
+
+    def action_row_accounting(self: NlessBuffer) -> None:
+        """Recount this view from its source lines and show how it adds up."""
+        from threading import Thread
+
+        from .accounting import account_buffer
+
+        app = self.app
+        self._flash_status("Counting rows…")
+
+        def work() -> None:
+            try:
+                result = account_buffer(self, app.call_from_thread)
+                app.call_from_thread(
+                    lambda: app._show_accounting(self, result, full=True)
+                )
+            except Exception:  # noqa: BLE001 — the app may be shutting down
+                logger.debug("Row accounting failed", exc_info=True)
+
+        Thread(target=work, daemon=True).start()
+
+    def action_view_recipe(self: NlessBuffer) -> None:
+        """Show how this view was built: its steps, derived columns and rows."""
+        from .recipepanel import open_recipe
+
+        open_recipe(self.app, self)
 
     def action_undo_columns(self: NlessBuffer) -> None:
         """Undo the last column split operation."""

@@ -1,6 +1,5 @@
 import csv
 import logging
-from datetime import datetime, timezone
 import json
 import re
 import threading
@@ -9,13 +8,13 @@ from collections import defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 
-from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import Static
 from textual import work
 
+from .aggregates import Accumulator
 from .delimiter import split_line
 from .input import LineStream
 from .datatable import Datatable as NlessDataTable
@@ -23,21 +22,25 @@ from .dataprocessing import (
     build_composite_key,
     coerce_sort_key,
     find_sorted_insert_index,
+    format_arrival,
+    sorted_tie_range,
     highlight_regex_patterns,
     matches_all_filters,
-    strip_markup,
     update_dedup_indices_after_insertion,
     update_dedup_indices_after_removal,
     update_sort_keys_for_line,
 )
+from .cellstyle import with_base
 from .statusbar import build_status_text
 from .types import (
+    ArrivedLines,
     CliArgs,
     CacheState,
     ChainTimerState,
     Column,
     DelimiterState,
     FilterSortState,
+    Highlight,
     LoadingState,
     MetadataColumn,
     StatusContext,
@@ -177,6 +180,18 @@ class NlessBuffer(
             id="buffer.aggregations",
         ),
         Binding(
+            "=",
+            "row_accounting",
+            "Row accounting: reconcile this view against its source",
+            id="buffer.row_accounting",
+        ),
+        Binding(
+            "V",
+            "view_recipe",
+            "Recipe: how this view was built",
+            id="buffer.view_recipe",
+        ),
+        Binding(
             "u",
             "undo_columns",
             "Undo last column split",
@@ -206,6 +221,10 @@ class NlessBuffer(
         self.stream = StreamState()
         self.first_row_parsed = False
         self._all_source_lines: list[str] | None = None  # unfiltered history for ~
+        self._all_source_arrivals: list[float] | None = None  # parallel to it
+        # When the line the columns came from was read, for when a change of
+        # delimiter turns it back into a row
+        self._first_line_ts: float | None = None
         self.displayed_rows = []
         self.first_log_line = ""
         self._last_flushed_idx = 0
@@ -237,6 +256,18 @@ class NlessBuffer(
         self._pivot_hidden_columns: set[str] = set()
         self._current_source: str | None = None
         self._has_source_column: bool = False
+        # Per-group aggregates (see aggregates.py), from the columns:
+        # (data position of an aggregated column, whether its distinct values
+        # are needed), and for each aggregate column (its data position, the
+        # index of its column in the plan or -1 if that column is gone, its
+        # function).
+        self._aggregate_plan: list[tuple[int, bool]] = []
+        self._aggregate_targets: list[tuple[int, int, str]] = []
+        # Data positions an any-column filter must not search (see
+        # matches_all_filters); rebuilt with the column caches.
+        self._any_filter_skip: frozenset[int] = frozenset()
+        # (fingerprint, result) of the last row accounting; see accounting.py
+        self._accounting_cache: tuple[tuple, dict] | None = None
 
         self.time_window: float | None = None
         self.rolling_time_window: bool = False
@@ -251,11 +282,11 @@ class NlessBuffer(
         self._needs_deferred_update = False
         self._skipped_lines: list[str] = []
 
-        self._green_lines: set[str] | None = None
+        self._green_lines: dict[str, float] | None = None  # line -> arrival
         self._source_parse_filter: Callable[[str], bool] | None = None
         self._bp_timer = None
         self._bp_behind: bool = False
-        self.regex_highlights: list[tuple[re.Pattern, str]] = []
+        self.regex_highlights: list[Highlight] = []
         self.marks: dict[str, int] = {}  # letter → display row index
         self._previous_cursor_row: int | None = None  # for '' jump-back
 
@@ -266,6 +297,10 @@ class NlessBuffer(
         self._pending_session_state = None
         self._pending_cursor_position: tuple[int, int] | None = None
         self.chain = ChainTimerState()
+        # Set on tabs built via the agent control API; agents may close only these
+        self.agent_created = False
+        # Steps an agent applied to build this tab (see control.describe_spec)
+        self.agent_recipe: list[str] | None = None
 
     # ── StreamState compatibility properties ─────────────────
     @property
@@ -373,6 +408,7 @@ class NlessBuffer(
             new_buffer.first_row_parsed = self.first_row_parsed
             new_buffer.displayed_rows = []
             new_buffer.first_log_line = self.first_log_line
+            new_buffer._first_line_ts = self._first_line_ts
             new_buffer.delim.preamble_lines = list(self.delim.preamble_lines)
             new_buffer.current_columns = deepcopy(self.current_columns)
             new_buffer.query.filters = deepcopy(self.query.filters)
@@ -425,6 +461,7 @@ class NlessBuffer(
         # Keep unfiltered history so ~ can find excluded lines even without
         # a line_stream.  The snapshot is shared (not copied) to save memory.
         new_buffer._all_source_lines = raw_rows_snapshot
+        new_buffer._all_source_arrivals = timestamps_snapshot
         return new_buffer
 
     @staticmethod
@@ -474,8 +511,9 @@ class NlessBuffer(
     def init_as_unparsed(
         self,
         rows: list[str],
-        source_parse_filter: Callable[[str], bool],
+        source_parse_filter: Callable[..., bool],
         line_stream: LineStream | None = None,
+        arrivals: list[float] | None = None,
     ) -> None:
         """Set up this buffer as a raw view of unparsed/excluded lines.
 
@@ -485,10 +523,15 @@ class NlessBuffer(
 
         Configures delimiter, columns, raw_rows, and optionally subscribes
         to ongoing stream updates so newly rejected lines appear automatically.
+
+        *arrivals* holds the time each of *rows* was read.
         """
         from .buffer_delimiter import _sample_lines
         from .delimiter import infer_delimiter
 
+        if arrivals is None:
+            arrivals = [time.time()] * len(rows)
+        self._first_line_ts = arrivals[0]
         sample = _sample_lines(rows, max_total=15)
         inferred = infer_delimiter(sample)
 
@@ -504,6 +547,7 @@ class NlessBuffer(
             )
             if header_consumed:
                 rows = rows[1:]
+                arrivals = arrivals[1:]
         else:
             self.delim.value = "raw"
             self.delim.inferred = False
@@ -514,18 +558,25 @@ class NlessBuffer(
         self.first_row_parsed = True
         self._ensure_arrival_column(self.current_columns)
         self._rebuild_column_caches()
-        now = time.time()
-        self.stream.replace_raw_rows(rows, [now] * len(rows))
+        self.stream.replace_raw_rows(rows, arrivals)
         self._initial_load_done = True
         self._source_parse_filter = source_parse_filter
 
         if line_stream:
             parse_filter = source_parse_filter
 
-            def unparsed_stream_filter(lines: list[str]) -> None:
-                rejected = [line for line in lines if not parse_filter(line)]
+            def unparsed_stream_filter(lines: ArrivedLines) -> None:
+                rejected = [
+                    (line, ts)
+                    for line, ts in zip(lines, lines.arrivals)
+                    if not parse_filter(line, ts)
+                ]
                 if rejected:
-                    self.add_logs(rejected)
+                    self.add_logs(
+                        ArrivedLines(
+                            [line for line, _ in rejected], [ts for _, ts in rejected]
+                        )
+                    )
 
             line_stream.subscribe_future_only(
                 self,
@@ -548,23 +599,32 @@ class NlessBuffer(
         if not self.query.filters:
             return lines, timestamps, source_labels
         metadata = [mc.value for mc in MetadataColumn]
-        expected = len([c for c in self.current_columns if c.name not in metadata])
+        # Aggregate columns, like the count, are not in the line itself
+        expected = len(
+            [
+                c
+                for c in self.current_columns
+                if c.name not in metadata and c.aggregate is None
+            ]
+        )
         matching = []
         kept_timestamps = []
         kept_sources = [] if source_labels is not None else None
         for i, line in enumerate(lines):
+            arrival = self._format_arrival(timestamps[i])
             try:
                 cells = split_line(
                     line,
                     self.delim.value,
                     self.current_columns,
                     column_positions=self.delim.column_positions,
+                    arrival=arrival,
                 )
             except (json.JSONDecodeError, csv.Error, ValueError):
                 continue
             if len(cells) != expected:
                 continue
-            cells.append(self._format_arrival(timestamps[i]))
+            cells.append(arrival)
             if self._has_source_column:
                 cells.append(source_labels[i] if source_labels else "")
             if self._matches_all_filters(cells, adjust_for_count=True):
@@ -636,7 +696,7 @@ class NlessBuffer(
             mismatched = []
             for i in range(len(parsed), len(self.raw_rows)):
                 row_str = self.raw_rows[i]
-                ts = self._arrival_timestamps[i]
+                arrival = self._format_arrival(self._arrival_timestamps[i])
                 try:
                     cells = split_line(
                         row_str,
@@ -644,13 +704,14 @@ class NlessBuffer(
                         self.current_columns,
                         column_positions=self.delim.column_positions,
                         has_computed=has_computed,
+                        arrival=arrival,
                     )
                 except (json.JSONDecodeError, csv.Error, ValueError):
                     continue
                 if len(cells) != expected_cell_count:
                     mismatched.append(row_str)
                     continue
-                cells.append(self._format_arrival(ts))
+                cells.append(arrival)
                 if self._has_source_column and i < len(self._source_labels):
                     cells.append(self._source_labels[i])
                 new_parsed.append(cells)
@@ -672,6 +733,7 @@ class NlessBuffer(
                 # when _dedup_rows prepends a count column.
                 cells = list(parsed[i]) if needs_copy else parsed[i]
             else:
+                arrival = self._format_arrival(ts)
                 try:
                     cells = split_line(
                         row_str,
@@ -679,6 +741,7 @@ class NlessBuffer(
                         self.current_columns,
                         column_positions=self.delim.column_positions,
                         has_computed=has_computed,
+                        arrival=arrival,
                     )
                 except (json.JSONDecodeError, csv.Error, ValueError):
                     unparseable_raw.append(row_str)
@@ -690,7 +753,7 @@ class NlessBuffer(
                     unparseable_timestamps.append(ts)
                     continue
                 # Append arrival timestamp to parsed cells
-                cells.append(self._format_arrival(ts))
+                cells.append(arrival)
                 # Append source label if source column exists
                 if self._has_source_column and i < len(self._source_labels):
                     cells.append(self._source_labels[i])
@@ -731,21 +794,33 @@ class NlessBuffer(
         if not self.query.unique_column_names:
             return filtered_rows
         dedup_map = {}
+        key_idx = []
+        for col_name in self.query.unique_column_names:
+            col_idx = self._get_col_idx_by_name(col_name)
+            if col_idx is not None:
+                key_idx.append(col_idx - 1)  # these rows have no count cell yet
+        aggregating = bool(self._aggregate_targets)
+        plan = [(idx - 1, track) for idx, track in self._aggregate_plan]
+        accumulators = self.cache.group_accumulators
         for cells in filtered_rows:
-            composite_key = []
-            for col_name in self.query.unique_column_names:
-                col_idx = self._get_col_idx_by_name(col_name)
-                if col_idx is None:
-                    continue
-                col_idx -= 1  # account for count column
-                composite_key.append(strip_markup(cells[col_idx]))
-            key = ",".join(composite_key)
+            key = tuple([cells[i] for i in key_idx])
             dedup_map[key] = cells
             self.query.count_by_column_key[key] += 1
+            if aggregating:
+                group = accumulators.get(key)
+                if group is None:
+                    group = accumulators[key] = [Accumulator(t) for _, t in plan]
+                for acc, (idx, _) in zip(group, plan):
+                    acc.add(cells[idx])
         deduped_rows = []
+        self.cache.group_rank = {}
         for idx, (k, cells) in enumerate(dedup_map.items()):
             cells = [str(self.query.count_by_column_key[k])] + cells
+            if aggregating:
+                # Aggregate cells come last, as their columns do.
+                cells += self._aggregate_cells(accumulators[k])
             self.cache.dedup_key_to_row_idx[k] = idx
+            self.cache.group_rank[k] = idx  # dict order: first seen first
             deduped_rows.append(cells)
         return deduped_rows
 
@@ -771,9 +846,7 @@ class NlessBuffer(
         if sort_col is not None:
             if sort_col.effective_type == ColumnType.AUTO and rows:
                 sample = [
-                    strip_markup(r[sort_column_idx])
-                    for r in rows[:100]
-                    if sort_column_idx < len(r)
+                    r[sort_column_idx] for r in rows[:100] if sort_column_idx < len(r)
                 ]
                 sort_col.detected_type = infer_column_type(sample)
                 self._update_type_label(sort_col)
@@ -788,8 +861,7 @@ class NlessBuffer(
             # Precompute sort keys in one O(N) pass to avoid calling
             # coerce_to_numeric O(N log N) times inside the sort comparator.
             keys = [
-                coerce_sort_key(strip_markup(r[sort_column_idx]), col_type, fmt_hint)
-                for r in rows
+                coerce_sort_key(r[sort_column_idx], col_type, fmt_hint) for r in rows
             ]
             indices = sorted(
                 range(len(rows)), key=keys.__getitem__, reverse=self.query.sort_reverse
@@ -817,7 +889,7 @@ class NlessBuffer(
         if self.query.sort_column is None:
             return None
         for col in self.current_columns:
-            if strip_markup(col.name) == self.query.sort_column:
+            if col.name == self.query.sort_column:
                 return col
         return None
 
@@ -852,7 +924,7 @@ class NlessBuffer(
         from .types import ColumnType
 
         return [
-            strip_markup(c.name)
+            c.name
             for c in self.current_columns
             if c.effective_type == ColumnType.DATETIME
         ]
@@ -875,7 +947,7 @@ class NlessBuffer(
             if col.name in metadata_names:
                 continue
             if col.effective_type == ColumnType.AUTO:
-                if strip_markup(col.name).lower() in self._DATETIME_COLUMN_NAMES:
+                if col.name.lower() in self._DATETIME_COLUMN_NAMES:
                     col.detected_type = ColumnType.DATETIME
                     self._update_type_label(col)
 
@@ -889,11 +961,11 @@ class NlessBuffer(
                     and col.datetime_fmt_hint is None
                 ):
                     idx = col.data_position
-                    sample = [strip_markup(r[idx]) for r in rows[:100] if idx < len(r)]
+                    sample = [r[idx] for r in rows[:100] if idx < len(r)]
                     col.datetime_fmt_hint = _detect_datetime_format(sample)
                 continue
             idx = col.data_position
-            sample = [strip_markup(r[idx]) for r in rows[:100] if idx < len(r)]
+            sample = [r[idx] for r in rows[:100] if idx < len(r)]
             col.detected_type = infer_column_type(sample)
             self._update_type_label(col)
             if col.detected_type == ColumnType.DATETIME:
@@ -918,7 +990,7 @@ class NlessBuffer(
             if col.effective_type not in (ColumnType.STRING, ColumnType.AUTO):
                 continue
             idx = col.data_position
-            sample = [strip_markup(r[idx]) for r in rows[:100] if idx < len(r)]
+            sample = [r[idx] for r in rows[:100] if idx < len(r)]
             non_empty = [s for s in sample if s.strip()]
             if len(non_empty) < 3:
                 continue
@@ -943,9 +1015,7 @@ class NlessBuffer(
                 continue
             if col.effective_type not in (ColumnType.STRING, ColumnType.AUTO):
                 continue
-            sample = [
-                strip_markup(r[render_idx]) for r in rows[:100] if render_idx < len(r)
-            ]
+            sample = [r[render_idx] for r in rows[:100] if render_idx < len(r)]
             non_empty = [s for s in sample if s.strip()]
             if len(non_empty) < 3:
                 continue
@@ -974,7 +1044,7 @@ class NlessBuffer(
             if col.name in metadata_names:
                 continue
             if col.effective_type == ColumnType.AUTO:
-                if strip_markup(col.name).lower() in self._DATETIME_COLUMN_NAMES:
+                if col.name.lower() in self._DATETIME_COLUMN_NAMES:
                     col.detected_type = ColumnType.DATETIME
                     self._update_type_label(col)
                     changed = True
@@ -989,16 +1059,14 @@ class NlessBuffer(
                     and col.datetime_fmt_hint is None
                 ):
                     sample = [
-                        strip_markup(r[render_idx])
+                        r[render_idx]
                         for r in self.displayed_rows[:100]
                         if render_idx < len(r)
                     ]
                     col.datetime_fmt_hint = _detect_datetime_format(sample)
                 continue
             sample = [
-                strip_markup(r[render_idx])
-                for r in self.displayed_rows[:100]
-                if render_idx < len(r)
+                r[render_idx] for r in self.displayed_rows[:100] if render_idx < len(r)
             ]
             col.detected_type = infer_column_type(sample)
             self._update_type_label(col)
@@ -1025,7 +1093,7 @@ class NlessBuffer(
         if not target_fmt:
             return
         for c in self.current_columns:
-            if strip_markup(c.name) == col_name and c.datetime_display_fmt is None:
+            if c.name == col_name and c.datetime_display_fmt is None:
                 c.datetime_display_fmt = target_fmt
                 self._rebuild_column_caches()
                 break
@@ -1040,6 +1108,7 @@ class NlessBuffer(
             self._get_col_idx_by_name,
             adjust_for_count=adjust_for_count,
             has_unique_columns=bool(self.query.unique_column_names),
+            any_column_skip=self._any_filter_skip,
         )
 
     # ── Deferred Rebuild Pipeline ──────────────────────────────────
@@ -1064,7 +1133,12 @@ class NlessBuffer(
             curr_metadata_columns = {
                 c.name for c in self.current_columns if c.name in metadata_names
             }
-            expected_cell_count = len(self.current_columns) - len(curr_metadata_columns)
+            # Neither metadata cells nor aggregate cells come from the line.
+            expected_cell_count = (
+                len(self.current_columns)
+                - len(curr_metadata_columns)
+                - len([c for c in self.current_columns if c.aggregate is not None])
+            )
             self._rebuild_column_caches()
             fixed_columns = len(
                 [c for c in self.current_columns if c.pinned and not c.hidden]
@@ -1074,6 +1148,8 @@ class NlessBuffer(
             self.query.current_match_index = -1
             self.query.count_by_column_key = defaultdict(lambda: 0)
             self.cache.dedup_key_to_row_idx = {}
+            self.cache.group_rank = {}
+            self.cache.group_accumulators = {}
             self.cache.sort_keys = []
 
             filtered_rows, rows_with_inconsistent_length = self._filter_rows(
@@ -1103,30 +1179,28 @@ class NlessBuffer(
             styled_rows = self._highlight_search_matches(aligned_rows, fixed_columns)
 
             # Apply user-defined regex highlights
-            if self.regex_highlights:
-                styled_rows = highlight_regex_patterns(
-                    styled_rows, self.regex_highlights, fixed_columns
-                )
+            styled_rows = self._apply_regex_highlights(styled_rows, fixed_columns)
 
             # Highlight rows affected by newly streamed lines
             green_lines = self._green_lines
             if green_lines and self.query.unique_column_names:
                 green_keys = set()
-                for line in green_lines:
+                for line, ts in green_lines.items():
+                    arrival = self._format_arrival(ts)
                     cells = split_line(
                         line,
                         self.delim.value,
                         self.current_columns,
                         column_positions=self.delim.column_positions,
+                        arrival=arrival,
                     )
-                    cells.append("")  # placeholder for arrival
+                    cells.append(arrival)
                     cells.insert(0, "")  # placeholder for count
                     key = self._build_composite_key(cells, render_position=False)
                     green_keys.add(key)
-                for i, row in enumerate(styled_rows):
-                    key = self._build_composite_key(row, render_position=True)
-                    if key in green_keys:
-                        styled_rows[i] = [self._highlight_markup(c) for c in row]
+                for i, row in enumerate(deduped_rows):
+                    if self._build_composite_key(row) in green_keys:
+                        styled_rows[i] = [self._mark_new(c) for c in styled_rows[i]]
                 self._green_lines = None
 
             self._last_flushed_idx = len(self.raw_rows)
@@ -1150,13 +1224,7 @@ class NlessBuffer(
             col_widths = [len(c) for c in column_labels]
             for row in styled_rows:
                 for i, cell_str in enumerate(row):
-                    if "[" in cell_str:
-                        try:
-                            str_len = Text.from_markup(cell_str).cell_len
-                        except Exception:
-                            str_len = len(cell_str)
-                    else:
-                        str_len = len(cell_str)
+                    str_len = len(cell_str)
                     if str_len > col_widths[i]:
                         col_widths[i] = str_len
             with self._lock:
@@ -1581,31 +1649,30 @@ class NlessBuffer(
 
             return BUILTIN_THEMES["default"]
 
-    def _highlight_markup(self, text: str) -> str:
-        """Wrap text in the current theme's highlight color markup."""
+    def _apply_regex_highlights(
+        self, rows: list[list[str]], fixed_columns: int
+    ) -> list[list[str]]:
+        """Draw the pinned highlights on rows of visible cells."""
+        if not self.regex_highlights:
+            return rows
+        return highlight_regex_patterns(
+            rows, self.regex_highlights, fixed_columns, self._visible_column_names()
+        )
+
+    def _visible_column_names(self) -> list[str]:
+        """The columns on screen, left to right."""
+        return [c.name for c in self.cache.sorted_visible_columns]
+
+    def _mark_new(self, cell: str) -> str:
+        """Return *cell* drawn in the theme's color for new or changed rows."""
         try:
-            open_tag, close_tag = self._highlight_tags
+            style = self._highlight_style
         except AttributeError:
-            color = self._get_theme().highlight
-            self._highlight_tags = (f"[{color}]", f"[/{color}]")
-            open_tag, close_tag = self._highlight_tags
-        return f"{open_tag}{text}{close_tag}"
+            style = self._highlight_style = self._get_theme().highlight
+        return with_base(cell, style)
 
     # ── Utilities (formatting, caches, incremental ops) ────────────
-    _arrival_format_cache: dict[int, str] = {}
-
-    @staticmethod
-    def _format_arrival(ts: float) -> str:
-        """Format an epoch timestamp as ISO 8601 for display."""
-        sec = int(ts)
-        cache = NlessBuffer._arrival_format_cache
-        base = cache.get(sec)
-        if base is None:
-            base = datetime.fromtimestamp(sec, tz=timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%S"
-            )
-            cache[sec] = base
-        return f"{base}.{int(ts % 1 * 1000):03d}"
+    _format_arrival = staticmethod(format_arrival)
 
     def invalidate_caches(self) -> None:
         """Invalidate all data caches, forcing a full reparse on the next update.
@@ -1616,7 +1683,7 @@ class NlessBuffer(
 
     def _build_composite_key(
         self, cells: list[str], render_position: bool = False
-    ) -> str:
+    ) -> tuple[str, ...]:
         """Build a composite key from the unique column values in a row."""
         return build_composite_key(
             cells,
@@ -1624,6 +1691,23 @@ class NlessBuffer(
             self._get_col_idx_by_name,
             render_position=render_position,
         )
+
+    def _group_at_row(self, row_idx: int) -> dict[str, str] | None:
+        """The value of each grouping column for the group shown in a row.
+
+        From the index rather than the screen, where a key can be hidden.
+        None when the row is not a group, or the view is being rebuilt.
+        """
+        for key, row in self.cache.dedup_key_to_row_idx.items():
+            if row == row_idx:
+                # The order the key was put together in (build_composite_key)
+                names = [
+                    name
+                    for name in self.query.unique_column_names
+                    if self._get_col_idx_by_name(name) is not None
+                ]
+                return dict(zip(names, key))
+        return None
 
     def _handle_dedup_for_line(
         self, cells: list[str]
@@ -1642,18 +1726,94 @@ class NlessBuffer(
             if row_idx >= len(self.displayed_rows):
                 # Stale index — table is being rebuilt concurrently
                 return cells, None, None
+            self._aggregate_line(new_key, cells)
             new_cells = []
             for col_idx, cell in enumerate(cells):
                 if col_idx == 0:
                     self.query.count_by_column_key[new_key] += 1
-                    cell = self.query.count_by_column_key[new_key]
-                else:
-                    cell = strip_markup(cell)
-                new_cells.append(self._highlight_markup(str(cell)))
+                    cell = str(self.query.count_by_column_key[new_key])
+                new_cells.append(self._mark_new(cell))
             return new_cells, row_idx, self.displayed_rows[row_idx]
 
         self.query.count_by_column_key[new_key] = 1
+        self.cache.group_rank.setdefault(new_key, len(self.cache.group_rank))
+        self._aggregate_line(new_key, cells)
         return cells, None, None
+
+    def _aggregate_line(self, key: tuple[str, ...], cells: list[str]) -> None:
+        """Add one incoming row to its group's aggregates and fill in its cells.
+
+        *cells* is a whole row in data order, with places for the aggregate
+        cells at the end.  Called exactly where the group's count goes up.
+        """
+        targets = self._aggregate_targets
+        if not targets:
+            return
+        plan = self._aggregate_plan
+        group = self.cache.group_accumulators.get(key)
+        if group is None:
+            group = self.cache.group_accumulators[key] = [
+                Accumulator(track) for _, track in plan
+            ]
+        for acc, (idx, _) in zip(group, plan):
+            acc.add(cells[idx])
+        for (position, _, _), text in zip(targets, self._aggregate_cells(group)):
+            cells[position] = text
+
+    def _aggregate_cells(self, group: list[Accumulator]) -> list[str]:
+        """The aggregate cells of one group, in the order of their columns."""
+        return [
+            group[n].text(function) if n >= 0 else ""
+            for _, n, function in self._aggregate_targets
+        ]
+
+    def _group_insert_index(self, cells: list[str], old_index: int | None) -> int:
+        """Where a group's row belongs once its old row, if any, is removed.
+
+        Groups that tie on the sort key (every group, when there is no sort)
+        stay in the order they were first seen.  A full rebuild gives that
+        order, so a grouped view built up row by row matches one built in a
+        single pass instead of depending on which group was updated last.
+        """
+        sort_col = self._get_sort_column_obj()
+        col_type = sort_col.effective_type if sort_col else None
+        fmt_hint = sort_col.datetime_fmt_hint if sort_col else None
+        from .types import ColumnType
+
+        if col_type == ColumnType.AUTO:
+            col_type = None
+        lo, hi = sorted_tie_range(
+            cells,
+            self.cache.sort_keys,
+            self.query.sort_column,
+            self.query.sort_reverse,
+            self._get_col_idx_by_name,
+            num_displayed_rows=len(self.displayed_rows),
+            column_type=col_type,
+            fmt_hint=fmt_hint,
+        )
+        if old_index is None:
+            return hi  # a new group was first seen last
+
+        # Positions as they will be with the old row gone.  The old row is
+        # still in place here, so skip over it when looking rows up.
+        lo -= old_index < lo
+        hi -= old_index < hi
+        if lo == hi:
+            return lo
+        # Which group a row is comes from the index, never from the row: a key
+        # column can be hidden, moved or shown in another format.
+        key_of_row = {r: k for k, r in self.cache.dedup_key_to_row_idx.items()}
+        rank = self.cache.group_rank
+        mine = rank.get(self._build_composite_key(cells), len(rank))
+        while lo < hi:
+            mid = (lo + hi) // 2
+            key = key_of_row.get(mid if mid < old_index else mid + 1)
+            if rank.get(key, -1) < mine:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo
 
     def _find_sorted_insert_index(self, cells: list[str]) -> int:
         """Find the insertion index for a row based on the current sort."""

@@ -37,6 +37,9 @@ poetry run pytest -m "not perf"
 # Run only perf tests
 poetry run pytest -m perf
 
+# Run the large reconciliation run against sqlite (the small one is in the normal suite)
+poetry run pytest -m reconcile
+
 # Run performance benchmarks (compare against tests/perf_history.json baselines)
 python -m tests.bench_all --json
 ```

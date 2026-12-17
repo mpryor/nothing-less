@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from rich.text import Text
+from .cellstyle import StyledCell, cell_text
 from textual import events
 from textual.binding import Binding
 from textual.geometry import Region, Size
@@ -165,7 +165,7 @@ class Datatable(ScrollView):
 
     def get_cell_at(self, coordinate: Coordinate) -> str | None:
         try:
-            return self.rows[coordinate.row][coordinate.column]
+            return str(self.rows[coordinate.row][coordinate.column])
         except (IndexError, TypeError):
             return None
 
@@ -417,13 +417,7 @@ class Datatable(ScrollView):
     def add_rows(self, rows_data: list[list[str]]) -> None:
         for row in rows_data:
             for i, cell_str in enumerate(row):
-                # Only parse markup if it contains markup characters
-                if "[" in cell_str:
-                    text = Text.from_markup(cell_str)
-                    str_len = text.cell_len
-                else:
-                    str_len = len(cell_str)
-                self.column_widths[i] = max(self.column_widths[i], str_len)
+                self.column_widths[i] = max(self.column_widths[i], len(cell_str))
 
         self.rows.extend(rows_data)
         self.virtual_size = Size(self._calc_max_width(), len(self.rows) + 1)
@@ -439,10 +433,7 @@ class Datatable(ScrollView):
 
     def add_row_at(self, index: int, row_data: list[str]) -> None:
         for i, cell in enumerate(row_data):
-            if "[" in cell:
-                cell_len = Text.from_markup(cell).cell_len
-            else:
-                cell_len = len(cell)
+            cell_len = len(cell)
             if cell_len > self.column_widths[i]:
                 self.column_widths[i] = cell_len
 
@@ -538,8 +529,7 @@ class Datatable(ScrollView):
                         fixed_column_style = self._style_fixed_column + self._style_mark
                     else:
                         fixed_column_style = self._style_fixed_column
-                    cell_text = Text.from_markup(str(cell))
-                    for parsed_text, parsed_style, _ in cell_text.render(console):
+                    for parsed_text, parsed_style, _ in cell_text(cell).render(console):
                         segments.append(
                             Segment(
                                 parsed_text
@@ -575,13 +565,12 @@ class Datatable(ScrollView):
 
                     cell_render_len = 0
                     original_trim_len = trim_len
-                    if "[" in cell:
-                        parsed_markup_text = Text.from_markup(cell)
+                    if type(cell) is StyledCell:
                         for (
                             parsed_text,
                             parsed_style,
                             _,
-                        ) in parsed_markup_text.render(console):
+                        ) in cell_text(cell).render(console):
                             if trim_len > 0:  # need to trim from start of cell
                                 if len(parsed_text) <= trim_len:
                                     trim_len -= len(parsed_text)

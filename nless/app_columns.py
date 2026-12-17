@@ -10,14 +10,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .buffer_columns import HIDDEN_COLUMN_SENTINEL_POSITION
-from .dataprocessing import strip_markup
 from .delimiter import split_line
 from .nlessselect import NlessSelect
 from .suggestions import (
     ColumnDelimiterSuggestionProvider,
     PipeSeparatedSuggestionProvider,
 )
-from .types import Column, MetadataColumn, UpdateReason
+from .types import Column, MetadataColumn, UpdateReason, trailing_columns
 
 if TYPE_CHECKING:
     from .app import NlessApp
@@ -55,7 +54,7 @@ class ColumnOpsMixin:
                 )
                 return
             curr_buffer._column_history.append(deepcopy(curr_buffer.current_columns))
-            curr_column_name = strip_markup(curr_column.name)
+            curr_column_name = curr_column.name
 
             col_ref = col_ref_value
             if not col_ref.startswith("."):
@@ -72,11 +71,7 @@ class ColumnOpsMixin:
                 ),
                 None,
             )
-            new_data_position = (
-                arrival_col.data_position
-                if arrival_col
-                else len(curr_buffer.current_columns)
-            )
+            new_data_position, trailing = trailing_columns(curr_buffer.current_columns)
             new_render_position = len(
                 [c for c in curr_buffer.current_columns if not c.hidden]
             )
@@ -93,9 +88,10 @@ class ColumnOpsMixin:
             )
 
             curr_buffer.current_columns.append(new_col)
+            for col in trailing:
+                col.data_position += 1
             # Push ARRIVAL to the end
             if arrival_col:
-                arrival_col.data_position = new_data_position + 1
                 arrival_col.render_position = (
                     max(c.render_position for c in curr_buffer.current_columns) + 1
                 )
@@ -118,10 +114,6 @@ class ColumnOpsMixin:
         coordinate = data_table.cursor_coordinate
         try:
             cell_value = data_table.get_cell_at(coordinate)
-            # Unescape Rich bracket escapes (\[ → [) to restore valid JSON.
-            # strip_markup can't be used here — its regex treats JSON
-            # arrays/objects as markup tags and destroys them.
-            cell_value = cell_value.replace("\\[", "[")
             json_data = json.loads(cell_value)
             if not isinstance(json_data, (dict, list)):
                 curr_buffer.notify(
@@ -170,7 +162,7 @@ class ColumnOpsMixin:
             curr_buffer = self._get_current_buffer()
             data_table = curr_buffer.query_one(".nless-view")
             coordinate = data_table.cursor_coordinate
-            cell_value = strip_markup(str(data_table.get_cell_at(coordinate)))
+            cell_value = str(data_table.get_cell_at(coordinate))
         except Exception:
             pass
         self._create_prompt(
@@ -182,7 +174,7 @@ class ColumnOpsMixin:
     def action_filter_columns(self: NlessApp) -> None:
         """Filter columns by user input."""
         data_table = self._get_current_buffer().query_one(".nless-view")
-        column_names = [strip_markup(c) for c in data_table.columns]
+        column_names = [c for c in data_table.columns]
         self._create_prompt(
             "Type pipe delimited column names to show (e.g. col1|col2) or 'all' to reset",
             "column_filter_input",
@@ -212,9 +204,7 @@ class ColumnOpsMixin:
             ),
             None,
         )
-        base_pos = (
-            arrival_col.data_position if arrival_col else len(buffer.current_columns)
-        )
+        base_pos, trailing = trailing_columns(buffer.current_columns)
         added = 0
         added_names = []
         for i, name in enumerate(column_names):
@@ -222,9 +212,10 @@ class ColumnOpsMixin:
                 buffer.current_columns.append(make_column_fn(i, name, base_pos + added))
                 added += 1
                 added_names.append(name)
+        for col in trailing:
+            col.data_position += added
         # Push ARRIVAL to the end
         if arrival_col and added > 0:
-            arrival_col.data_position = base_pos + added
             arrival_col.render_position = (
                 max(c.render_position for c in buffer.current_columns) + 1
             )
@@ -276,11 +267,11 @@ class ColumnOpsMixin:
             split_result = None  # (base_pos, added_count, added_names)
             is_literal_split = False
             literal_cell_parts: list[str] = []
-            selected_column_name = strip_markup(selected_column.name)
+            selected_column_name = selected_column.name
 
             if new_col_delimiter == "json":
                 try:
-                    cell_json = json.loads(strip_markup(cell))
+                    cell_json = json.loads(cell)
                     if not isinstance(cell_json, (dict, list)):
                         current_buffer.notify(
                             "Selected cell does not contain a JSON object or array",
@@ -315,7 +306,7 @@ class ColumnOpsMixin:
                     return
             elif new_col_delimiter == "kv":
                 kv_re = re.compile(r"""(\w[\w.-]*)=([^,|;\s]+|"[^"]*"|'[^']*')""")
-                plain_cell = strip_markup(cell)
+                plain_cell = cell
                 kv_matches = kv_re.findall(plain_cell)
                 if len(kv_matches) < 2:
                     current_buffer.notify(
@@ -388,7 +379,7 @@ class ColumnOpsMixin:
                 if not should_update:
                     try:
                         cell_parts = split_line(
-                            strip_markup(cell),
+                            cell,
                             new_col_delimiter,
                             [],
                         )
@@ -695,7 +686,7 @@ class ColumnOpsMixin:
                 ]
                 for col in curr_buffer.current_columns:
                     matched = False
-                    plain_name = strip_markup(col.name)
+                    plain_name = col.name
                     for i, column_name_filter in enumerate(column_name_filter_regexes):
                         if column_name_filter.search(plain_name) and not col.pinned:
                             col.hidden = False

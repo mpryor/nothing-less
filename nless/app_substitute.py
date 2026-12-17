@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from .dataprocessing import strip_markup
 from .types import UpdateReason
 
 if TYPE_CHECKING:
@@ -86,7 +85,7 @@ def apply_substitution(
             app.notify("No column selected", severity="error")
             return
         target_columns = [col]
-        buffer_name = f"s/{strip_markup(col.name)}"
+        buffer_name = f"s/{col.name}"
 
     target_names = {c.name for c in target_columns}
 

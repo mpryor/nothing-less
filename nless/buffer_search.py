@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from textual.coordinate import Coordinate
 
-from .dataprocessing import highlight_search_matches, strip_markup
+from .dataprocessing import highlight_search_matches
 from .types import UpdateReason
 
 if TYPE_CHECKING:
@@ -23,7 +23,6 @@ class SearchMixin:
         coordinate = data_table.cursor_coordinate
         try:
             cell_value = data_table.get_cell_at(coordinate)
-            cell_value = strip_markup(cell_value)
             cell_value = re.escape(cell_value)  # Validate regex
             self._perform_search(cell_value)
         except (IndexError, TypeError):

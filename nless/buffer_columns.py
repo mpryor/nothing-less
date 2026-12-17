@@ -6,12 +6,12 @@ import json
 import re
 from typing import TYPE_CHECKING
 
-from .dataprocessing import strip_markup
 from .delimiter import (
     split_aligned_row,
     split_aligned_row_preserve_single_spaces,
     split_line,
 )
+from .aggregates import plan_aggregates
 from .types import Column, MetadataColumn
 
 # Render position assigned to hidden columns. Must be larger than any real
@@ -125,7 +125,7 @@ class ColumnMixin:
         self.cache.col_data_idx = {}
         self.cache.col_render_idx = {}
         for col in self.current_columns:
-            plain = strip_markup(col.name)
+            plain = col.name
             self.cache.col_data_idx[plain] = col.data_position
             self.cache.col_render_idx[plain] = col.render_position
         self.cache.sorted_visible_columns = sorted(
@@ -138,10 +138,20 @@ class ColumnMixin:
             or c.col_ref
             or c.substitution
             or c.datetime_display_fmt
+            or c.expr
             for c in self.current_columns
         )
         self._has_source_column = any(
             c.name == MetadataColumn.SOURCE.value for c in self.current_columns
+        )
+        self._aggregate_plan, self._aggregate_targets = plan_aggregates(
+            self.current_columns
+        )
+        metadata = {mc.value for mc in MetadataColumn}
+        self._any_filter_skip = frozenset(
+            c.data_position
+            for c in self.current_columns
+            if c.name in metadata and (c.hidden or c.name == MetadataColumn.COUNT.value)
         )
 
     def _get_col_idx_by_name(
@@ -187,7 +197,7 @@ class ColumnMixin:
         for col in self.current_columns:
             if col.name in metadata_names or col.pinned:
                 continue
-            plain_name = strip_markup(col.name)
+            plain_name = col.name
             matched = False
             for i, regex in enumerate(regexes):
                 if regex.search(plain_name):

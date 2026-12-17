@@ -1,6 +1,7 @@
 """Tests for streaming data into the app via add_logs and _add_rows_incremental."""
 
 import os
+import re
 import threading
 import time
 
@@ -8,7 +9,7 @@ import pytest
 
 from nless.app import NlessApp
 from nless.input import LineStream, StdinLineStream
-from nless.types import CliArgs
+from nless.types import CliArgs, Filter
 
 
 async def _wait(pilot, app):
@@ -358,3 +359,127 @@ class TestPipeDelimiterInference:
         assert infer_delimiter(lines[:1]) == ","
         # Header + 1 data line — must infer comma
         assert infer_delimiter(lines[:2]) == ","
+
+
+K8S = [
+    "NAMESPACE      LAST SEEN   TYPE      REASON",
+    "payments       40s         Warning   BackOff",
+    "auth           12s         Normal    Pulled",
+    "payments       39s         Normal    Started",
+    "argocd         45s         Normal    Pulled",
+    "auth           11s         Warning   BackOff",
+    "payments       38s         Normal    Pulled",
+]
+
+
+def _plain(cell: str) -> str:
+    """A cell without the colour that marks it as new."""
+    return re.sub(r"\[/?[^\]]*\]", "", cell)
+
+
+def _cli_app(**flags) -> NlessApp:
+    args = {"delimiter": None, "filters": [], "unique_keys": set(), "sort_by": None}
+    return NlessApp(cli_args=CliArgs(**(args | flags)), starting_stream=None)
+
+
+async def _settled(pilot, buf) -> None:
+    for _ in range(200):
+        await pilot.pause(0.01)
+        if buf.loading_state.reason is None and buf.chain.timer is None:
+            return
+
+
+class TestGroupedFromTheStart:
+    """`producer | nless -u COL`: batches arrive while the view is being built."""
+
+    @pytest.mark.asyncio
+    async def test_a_second_batch_before_the_first_rebuild(self):
+        app = _cli_app(unique_keys={"NAMESPACE"})
+        async with app.run_test(size=(120, 30)) as pilot:
+            buf = app.buffers[0]
+
+            # One after the other without giving the screen a turn in between
+            def feed():
+                buf.add_logs(K8S[:3])
+                buf.add_logs(K8S[3:])
+
+            feed()
+            await _settled(pilot, buf)
+
+            assert buf.delim.value == "  "
+            assert buf.first_log_line == K8S[0]
+            assert buf.delim.total_skipped == 0
+            counts = {_plain(r[1]): _plain(r[0]) for r in buf.displayed_rows}
+            assert counts == {"payments": "3", "auth": "2", "argocd": "1"}
+
+    @pytest.mark.asyncio
+    async def test_a_few_odd_lines_among_few_groups_keep_the_layout(self):
+        """The share of odd lines is of the lines, not of the groups."""
+        app = _cli_app(unique_keys={"NAMESPACE"})
+        async with app.run_test(size=(120, 30)) as pilot:
+            buf = app.buffers[0]
+            buf.add_logs(K8S + K8S[1:] * 5)
+            await _settled(pilot, buf)
+            buf.add_logs(["payments 1s Normal Pulled"] * 3)
+            await _settled(pilot, buf)
+
+            assert buf.delim.value == "  "
+            assert buf.first_log_line == K8S[0]
+
+
+class TestColumnNamesFromTheCommandLine:
+    @staticmethod
+    async def _open(pilot, app, lines=K8S):
+        seen = []
+        app.notify = lambda message, **k: seen.append(message)
+        buf = app.buffers[0]
+        buf.notify = app.notify
+        buf.add_logs(list(lines))
+        await _settled(pilot, buf)
+        return buf, seen
+
+    @pytest.mark.asyncio
+    async def test_upper_and_lower_case_do_not_matter(self):
+        app = _cli_app(
+            unique_keys={"namespace"},
+            filters=[Filter(column="type", pattern=re.compile("Normal"))],
+            sort_by="Namespace=asc",
+        )
+        async with app.run_test(size=(120, 30)) as pilot:
+            buf, seen = await self._open(pilot, app)
+            assert buf.query.unique_column_names == {"NAMESPACE"}
+            assert buf.query.sort_column == "NAMESPACE"
+            rows = [[_plain(c) for c in r[:2]] for r in buf.displayed_rows]
+            assert rows == [["1", "argocd"], ["1", "auth"], ["2", "payments"]]
+            assert not seen
+
+    @pytest.mark.asyncio
+    async def test_an_exact_name_wins_and_a_tie_is_refused(self):
+        lines = ["id,ID,Team,TEAM", "1,x,a,p", "2,x,a,q"]
+        app = _cli_app(unique_keys={"ID", "team"})
+        async with app.run_test(size=(120, 30)) as pilot:
+            buf, seen = await self._open(pilot, app, lines)
+            assert buf.query.unique_column_names == {"ID"}
+            assert len(buf.displayed_rows) == 1
+            assert len(seen) == 1 and "'team'" in seen[0]
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_name_is_reported(self):
+        app = _cli_app(unique_keys={"nope"}, sort_by="nada=asc")
+        async with app.run_test(size=(120, 30)) as pilot:
+            buf, seen = await self._open(pilot, app)
+            # The rows are there, and nothing claims to be grouped or sorted
+            assert len(buf.displayed_rows) == len(K8S) - 1
+            assert not buf.query.unique_column_names
+            assert buf.query.sort_column is None
+            assert buf.delim.total_skipped == 0
+            text = " ".join(seen)
+            assert "'nope'" in text and "'nada'" in text and "NAMESPACE" in text
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_filter_column_shows_no_rows_and_says_why(self):
+        app = _cli_app(filters=[Filter(column="nope", pattern=re.compile("x"))])
+        async with app.run_test(size=(120, 30)) as pilot:
+            buf, seen = await self._open(pilot, app)
+            assert buf.displayed_rows == []
+            assert any("'nope'" in message for message in seen)

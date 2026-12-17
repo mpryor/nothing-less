@@ -5,8 +5,10 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
+from concurrent.futures import Future
 from threading import Thread
 
+from rich.markup import escape
 from textual.binding import Binding
 from textual.css.query import NoMatches
 from textual.dom import DOMError
@@ -39,16 +41,17 @@ from nless.suggestions import (
 )
 
 from .config import NlessConfig, load_config, load_input_history, save_config
+from .control import ControlError, ViewSpec, apply_view_spec, describe_spec
+from .control_server import ControlServer
 from .session import (
     find_session_for_source,
     load_session_by_name,
 )
 from .procutil import get_stdin_source
-from .dataprocessing import strip_markup
 from .help import HelpScreen
 from .input import LineStream, ShellCommandLineStream, StdinLineStream
 from .nlessselect import NlessSelect
-from .datatable import Coordinate as NlessCoordinate, Datatable
+from .datatable import Datatable
 from .rawpager import RawPager
 from .keymap import get_all_keymaps, resolve_keymap
 from .theme import get_all_themes, resolve_theme
@@ -89,7 +92,7 @@ class NlessApp(
 ):
     inherit_bindings = False
     ENABLE_COMMAND_PALETTE = False
-    _TAB_LABEL_RE = re.compile(r"((\[#[0-9a-fA-F]+\])?(\d+?)(\[/#[0-9a-fA-F]+\])?) .*")
+    _control_server: ControlServer | None = None
 
     def _build_demo_key_map(self) -> dict[str, str]:
         """Build a mapping of Textual key name → description from all bindings."""
@@ -139,6 +142,7 @@ class NlessApp(
                     "plus": "+",
                     "minus": "-",
                     "tilde": "~",
+                    "equals_sign": "=",
                 }.get(key, key)
             )
             try:
@@ -187,6 +191,8 @@ class NlessApp(
             ("Toggle arrival timestamps", "toggle_arrival"),
             ("Toggle tail mode", "toggle_tail"),
             ("Column aggregations", "aggregations"),
+            ("Row accounting", "row_accounting"),
+            ("How this view was built", "view_recipe"),
             ("View excluded lines", "view_unparsed_logs"),
             ("Reset highlights", "reset_highlights"),
             ("Select theme", "select_theme"),
@@ -259,6 +265,8 @@ class NlessApp(
         self.curr_group_idx = 0
         self._pending_file_groups: list[tuple[str, StdinLineStream]] = []
         self._exit_event = __import__("threading").Event()
+        # Set by `nless --replay`: nothing is restored from saved sessions
+        self.replay_mode = False
         self.demo_mode = cli_args.demo
         if self.demo_mode:
             self._demo_key_map = self._build_demo_key_map()
@@ -290,6 +298,8 @@ class NlessApp(
         super().exit(*args, **kwargs)
 
     def on_unmount(self) -> None:
+        if self._control_server:
+            self._control_server.stop()
         self._exit_event.set()
 
     CSS_PATH = "nless.tcss"
@@ -589,9 +599,16 @@ class NlessApp(
         add_prev_index=True,
         reason: UpdateReason = UpdateReason.LOADING,
         done_reason="Loaded",
+        source_buffer: NlessBuffer | None = None,
+        activate: bool = True,
+        on_error_fn=None,
     ):
-        """Run copy() + setup on a background thread, then add_buffer on main thread."""
-        curr_buffer = self._get_current_buffer()
+        """Run copy() + setup on a background thread, then add_buffer on main thread.
+
+        Copies the current buffer unless ``source_buffer`` is given (which must
+        belong to the active group).
+        """
+        curr_buffer = source_buffer or self._get_current_buffer()
         source_group_idx = self.curr_group_idx
         new_pane_id = self._get_new_pane_id()
         source_row_count = len(curr_buffer.displayed_rows)
@@ -608,6 +625,8 @@ class NlessApp(
                 def _on_error():
                     curr_buffer.stop_loading()
                     self.notify(f"Error: {msg}", severity="error")
+                    if on_error_fn:
+                        on_error_fn(msg)
 
                 self.call_from_thread(_on_error)
                 return
@@ -640,11 +659,134 @@ class NlessApp(
                     add_prev_index=add_prev_index,
                     on_ready=_on_ready,
                     reason=reason,
+                    activate=activate,
                 )
 
             self.call_from_thread(_finish)
 
         Thread(target=_run, daemon=True).start()
+
+    def _create_view_from_spec(
+        self,
+        source_buffer: NlessBuffer,
+        spec: ViewSpec,
+        name: str,
+        done: Future,
+        activate: bool = True,
+    ) -> None:
+        """Derive a new tab from ``source_buffer`` per a control-API view spec.
+
+        Resolves ``done`` with ``(new_buffer, warnings)`` once the tab has
+        rendered, or with an exception if the copy failed.
+        """
+        warnings: list[str] = []
+        recipe = describe_spec(spec)
+
+        def setup(new_buffer):
+            new_buffer.agent_created = True
+            new_buffer.agent_recipe = recipe
+            warnings.extend(apply_view_spec(new_buffer, spec))
+
+        def after_add(new_buffer):
+            self._show_agent_recipe(new_buffer, name, recipe, warnings)
+            if not done.done():
+                done.set_result((new_buffer, warnings))
+
+        def on_error(msg):
+            if not done.done():
+                done.set_exception(ControlError(f"failed to build view: {msg}"))
+
+        self._copy_buffer_async(
+            setup,
+            name,
+            after_add_fn=after_add,
+            add_prev_index=False,
+            reason=UpdateReason.FILTER,
+            done_reason="Agent view",
+            source_buffer=source_buffer,
+            activate=activate,
+            on_error_fn=on_error,
+        )
+
+    def _show_agent_recipe(
+        self,
+        buffer: NlessBuffer,
+        name: str,
+        recipe: list[str],
+        warnings: list[str],
+    ) -> None:
+        """Tell the user how an agent built a tab, and keep it on the tab's tooltip."""
+        lines = [f"{i}. {step}" for i, step in enumerate(recipe, 1)] or [
+            "copy of source"
+        ]
+        lines += [f"⚠ {w}" for w in warnings]
+        text = "\n".join(lines)
+        self.notify(escape(text), title=f"Agent built {name}", timeout=10)
+        tab = self._tab_for_buffer(buffer)
+        if tab is not None:
+            tab.tooltip = text
+
+    def _tab_for_buffer(self, buffer: NlessBuffer):
+        for group in self.groups:
+            try:
+                tabbed = self.query_one(f"#group_{group.group_id}").query_one(
+                    TabbedContent
+                )
+                return tabbed.get_tab(f"buffer{buffer.pane_id}")
+            except Exception:
+                continue
+        return None
+
+    def _show_accounting(
+        self, buffer: NlessBuffer, result: dict, full: bool = False
+    ) -> None:
+        """Show whether a view's rows add up against its source.
+
+        A view that does not reconcile is always shown in full as an error.
+        Otherwise *full* picks between the whole breakdown (asked for with
+        ``=``) and a one-line summary (after an agent builds a view).  For
+        agent-built tabs the breakdown also goes on the tab tooltip, under the
+        recipe.
+        """
+        from .accounting import format_accounting, summary
+
+        breakdown = "\n".join(format_accounting(result))
+        reconciles = result["reconciles"]
+        if reconciles is False:
+            self.notify(
+                escape(breakdown),
+                title="Row accounting: numbers do not add up",
+                severity="error",
+                timeout=30,
+            )
+        else:
+            self.notify(
+                escape(breakdown if full else summary(result)),
+                title="Row accounting",
+                severity="information" if reconciles else "warning",
+                timeout=20 if full else 8,
+            )
+        if buffer.agent_created:
+            tab = self._tab_for_buffer(buffer)
+            if tab is not None:
+                recipe = [
+                    f"{i}. {step}"
+                    for i, step in enumerate(buffer.agent_recipe or [], 1)
+                ] or ["copy of source"]
+                tab.tooltip = "\n".join(recipe) + "\n\n" + breakdown
+
+    def _start_control_server(self) -> None:
+        self._control_server = ControlServer(self)
+        try:
+            self._control_server.start()
+        except (OSError, RuntimeError) as e:
+            self._control_server = None
+            self.notify(f"Agent control disabled: {e}", severity="error")
+            return
+        self.notify(
+            f"Agent control listening on {self._control_server.path}",
+            title="Agent control",
+        )
 
     def action_mark_unique(self) -> None:
         curr_buffer = self._get_current_buffer()
@@ -659,8 +801,15 @@ class NlessApp(
         if data_table.columns[current_cursor_column] == "count":
             self.notify("Cannot mark 'count' column as unique", severity="error")
             return
+        if selected_column.aggregate is not None:
+            self.notify(
+                f"Cannot group by '{selected_column.name}': it is worked out "
+                "from the groups",
+                severity="error",
+            )
+            return
 
-        unique_column_name = strip_markup(selected_column.name)
+        unique_column_name = selected_column.name
 
         def setup(new_buffer):
             handle_mark_unique(new_buffer, unique_column_name)
@@ -685,7 +834,7 @@ class NlessApp(
             for i, col in enumerate(
                 sorted(new_buffer.current_columns, key=lambda c: c.render_position)
             ):
-                if strip_markup(col.name) == unique_column_name:
+                if col.name == unique_column_name:
                     new_cursor_position = i
                     break
             pos = new_cursor_position
@@ -850,24 +999,23 @@ class NlessApp(
         if not current_buffer.query.unique_column_names:
             return
         data_table = current_buffer.query_one(".nless-view")
-        # Pre-read cell values on main thread (widget access)
+        group = current_buffer._group_at_row(data_table.cursor_row)
+        if group is None:
+            return
         filters = []
+        shown = []
         unique_columns = list(current_buffer.query.unique_column_names)
-        for column in unique_columns:
-            col_idx = current_buffer._get_col_idx_by_name(column, render_position=True)
-            cell_value = data_table.get_cell_at(
-                NlessCoordinate(data_table.cursor_row, col_idx)
-            )
-            cell_value = strip_markup(cell_value) if cell_value else ""
+        for column, cell_value in group.items():
+            # The rows of this group and no others: the whole cell, case and
+            # all, so the rows shown are the rows the count counted.  Written
+            # as a scoped flag so the filter is an ordinary one everywhere
+            # else (recipes, sessions, the filter list).
+            exact = rf"(?-i:^{re.escape(cell_value)}\Z)"
             filters.append(
-                Filter(
-                    column=strip_markup(column),
-                    pattern=re.compile(re.escape(cell_value), re.IGNORECASE),
-                )
+                Filter(column=column, pattern=re.compile(exact, re.IGNORECASE))
             )
-        buffer_name = (
-            f"+f:{','.join([f'{f.column}={f.pattern.pattern}' for f in filters])}"
-        )
+            shown.append(f"{column}={cell_value}")
+        buffer_name = f"+f:{','.join(shown)}"
 
         def setup(new_buffer):
             # Toggle off pivot columns — reveals raw data
@@ -1091,7 +1239,7 @@ class NlessApp(
         counts: dict[str, int] = {}
         for row in data_table.rows:
             if column_index < len(row):
-                val = strip_markup(row[column_index])
+                val = row[column_index]
                 if val:
                     counts[val] = counts.get(val, 0) + 1
         return sorted(counts, key=lambda v: counts[v], reverse=True)
@@ -1173,7 +1321,7 @@ class NlessApp(
         target_names = set()
         source_hint = None
         for c in curr.current_columns:
-            if strip_markup(c.name) == col_name:
+            if c.name == col_name:
                 target_names.add(c.name)
                 source_hint = c.datetime_fmt_hint
                 break
@@ -1296,25 +1444,40 @@ class NlessApp(
     ) -> NlessBuffer | None:
         """Re-derive an ~unparsed buffer from the parent during session restore."""
         shown = parent_buf._make_shown_filter(include_ancestors=False)
-        all_lines = stream.lines if stream else parent_buf.raw_rows
-        excluded = [line for line in all_lines if not shown(line)]
+        if stream:
+            all_lines = stream.history()
+            arrivals = all_lines.arrivals
+        else:
+            all_lines = parent_buf.raw_rows
+            arrivals = parent_buf._arrival_timestamps
+        excluded = [
+            (line, ts) for line, ts in zip(all_lines, arrivals) if not shown(line, ts)
+        ]
         if not excluded:
             return None
         extra_buf = NlessBuffer(pane_id=self._get_new_pane_id(), cli_args=None)
-        extra_buf.init_as_unparsed(excluded, shown, stream)
+        extra_buf.init_as_unparsed(
+            [line for line, _ in excluded],
+            shown,
+            stream,
+            arrivals=[ts for _, ts in excluded],
+        )
         extra_buf._pending_session_state = buf_state
         return extra_buf
 
     def _create_unparsed_buffer(
         self,
         unparsed_rows: list[str],
-        source_parse_filter: Callable[[str], bool],
+        source_parse_filter: Callable[..., bool],
         line_stream=None,
+        arrivals: list[float] | None = None,
     ) -> None:
         """Create a new raw-delimiter buffer from lines that didn't parse."""
         new_pane_id = self._get_new_pane_id()
         new_buffer = NlessBuffer(pane_id=new_pane_id, cli_args=None)
-        new_buffer.init_as_unparsed(unparsed_rows, source_parse_filter, line_stream)
+        new_buffer.init_as_unparsed(
+            unparsed_rows, source_parse_filter, line_stream, arrivals
+        )
         self.add_buffer(new_buffer, "~unparsed", reason=UpdateReason.LOADING)
 
     def add_buffer(
@@ -1333,7 +1496,10 @@ class NlessApp(
         tabbed_content = self._get_active_tabbed_content()
         buffer_number = len(self.buffers)
         tab_pane = TabPane(
-            f"{self.nless_theme.markup('accent', str(buffer_number))} {self.curr_buffer_idx + 1 if add_prev_index else ''}{name}",
+            self._tab_label(
+                buffer_number,
+                f"{self.curr_buffer_idx + 1 if add_prev_index else ''}{name}",
+            ),
             id=f"buffer{new_buffer.pane_id}",
         )
         tabbed_content.add_pane(tab_pane)
@@ -1371,24 +1537,36 @@ class NlessApp(
                 return
             self._close_current_group()
             return
+        self._close_buffer_at(self.curr_buffer_idx)
 
+    def _close_buffer_at(self, idx: int) -> None:
+        """Close the tab at ``idx`` in the active group (never the last one).
+
+        Focus only moves if the closed tab was the one being viewed.
+        """
+        if len(self.buffers) <= 1 or not 0 <= idx < len(self.buffers):
+            return
         tabbed_content = self._get_active_tabbed_content()
-        current_buffer = self._get_current_buffer()
-        if current_buffer.line_stream:
-            current_buffer.line_stream.unsubscribe(current_buffer)
+        buffer = self.buffers[idx]
+        was_active = idx == self.curr_buffer_idx
+        if buffer.line_stream:
+            buffer.line_stream.unsubscribe(buffer)
 
-        tabbed_content.remove_pane(f"buffer{current_buffer.pane_id}")
-        self.buffers.pop(self.curr_buffer_idx)
+        tabbed_content.remove_pane(f"buffer{buffer.pane_id}")
+        self.buffers.pop(idx)
 
-        if self.curr_buffer_idx >= len(self.buffers):
+        if idx < self.curr_buffer_idx:
+            self.curr_buffer_idx -= 1
+        elif self.curr_buffer_idx >= len(self.buffers):
             self.curr_buffer_idx = len(self.buffers) - 1
 
         new_curr_buffer = self.buffers[self.curr_buffer_idx]
 
-        tabbed_content.active = f"buffer{new_curr_buffer.pane_id}"
-        tabbed_content.query_one(f"#buffer{new_curr_buffer.pane_id}").query_one(
-            ".nless-view"
-        ).focus()
+        if was_active:
+            tabbed_content.active = f"buffer{new_curr_buffer.pane_id}"
+            tabbed_content.query_one(f"#buffer{new_curr_buffer.pane_id}").query_one(
+                ".nless-view"
+            ).focus()
 
         self.call_after_refresh(lambda: new_curr_buffer._update_status_bar())
         self.call_after_refresh(lambda: self._update_panes())
@@ -1401,16 +1579,7 @@ class NlessApp(
         except NoMatches:
             return
         for i, pane in enumerate(tabbed_content.query(Tab).results()):
-            curr_title = str(pane.content)
-            pattern_matches = self._TAB_LABEL_RE.match(curr_title)
-            if pattern_matches:
-                old_index = pattern_matches.group(1)
-                curr_title = curr_title.replace(
-                    old_index,
-                    self.nless_theme.markup("accent", str(i + 1)),
-                    count=1,
-                )
-                pane.update(curr_title)
+            pane.update(self._tab_label(i + 1, self._tab_name(pane)))
 
     def on_tabbed_content_tab_activated(
         self, event: TabbedContent.TabActivated
@@ -1498,7 +1667,7 @@ class NlessApp(
                         f"Session '{self.cli_args.session}' not found", severity="error"
                     ),
                 )
-        else:
+        elif not self.replay_mode:
             source = self._get_data_source()
             if source:
                 session = find_session_for_source(source)
@@ -1515,6 +1684,9 @@ class NlessApp(
             self.push_screen(GettingStartedScreen())
         else:
             self.query_one(".nless-view").focus()
+
+        if self.cli_args.listen:
+            self._start_control_server()
 
         # Show release notes on version upgrade
         self._check_release_notes()
@@ -1908,7 +2080,7 @@ class NlessApp(
         for buf in self.all_buffers:
             try:
                 # Clear cached highlight tags so they pick up the new color
-                buf.__dict__.pop("_highlight_tags", None)
+                buf.__dict__.pop("_highlight_style", None)
                 data_table = buf.query_one(".nless-view")
                 data_table.apply_theme(new_theme)
                 buf._deferred_update_table(
@@ -1986,7 +2158,7 @@ class NlessApp(
         with Vertical(id="group_1", classes="buffer-group"):
             with TabbedContent():
                 with TabPane(
-                    f"{self.nless_theme.markup('accent', '1')} {self.groups[0].name}",
+                    self._tab_label(1, self.groups[0].name),
                     id=f"buffer{init_buffer.pane_id}",
                 ):
                     yield init_buffer

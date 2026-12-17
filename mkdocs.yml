@@ -36,6 +36,7 @@ nav:
   - Tutorials: tutorials.md
   - Keybindings: keybindings.md
   - Configuration: configuration.md
+  - Agent Control: agents.md
   - Internals:
       - Overview: internals/index.md
       - State Architecture: internals/state-architecture.md

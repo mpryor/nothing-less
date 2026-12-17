@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import subprocess
 import threading
 from typing import TYPE_CHECKING
@@ -300,14 +299,7 @@ class SessionViewMixin:
         try:
             container = self.query_one(f"#group_{group.group_id}")
             tabbed_content = container.query_one(TabbedContent)
-            names = []
-            for tab in tabbed_content.query(Tab).results():
-                content = str(tab.content)
-                # Strip Rich markup and index number prefix
-                plain = re.sub(r"\[/?[^\]]*\]", "", content)
-                plain = re.sub(r"^\d+\s*", "", plain).strip()
-                names.append(plain)
-            return names
+            return [self._tab_name(t) for t in tabbed_content.query(Tab).results()]
         except NoMatches:
             return []
 

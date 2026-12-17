@@ -11,7 +11,7 @@ from nless.batch import run_batch
 from nless.version import get_version
 
 from .input import MergedLineStream, StdinLineStream
-from .types import CliArgs, Filter
+from .types import ArrivedLines, CliArgs, Filter
 
 
 def parse_args(argv=None) -> CliArgs:
@@ -127,6 +127,22 @@ def parse_args(argv=None) -> CliArgs:
         default=None,
     )
     parser.add_argument(
+        "--listen",
+        action="store_true",
+        help="Open a local control socket so agents can drive this session (see nless-mcp)",
+        default=False,
+    )
+    parser.add_argument(
+        "--replay",
+        metavar="RECIPE",
+        help=(
+            "Rebuild a view from a recipe exported with :recipe, without the TUI, "
+            "and write the table to stdout. Give the input file after it, '-' for "
+            "stdin, or nothing to use the file the recipe was exported from"
+        ),
+        default=None,
+    )
+    parser.add_argument(
         "--demo",
         action="store_true",
         help="Demo mode: show a caption overlay for each keybinding action",
@@ -201,6 +217,8 @@ def parse_args(argv=None) -> CliArgs:
         output_format=args.output_format,
         format_timestamp=args.format_timestamp,
         demo=args.demo,
+        listen=args.listen,
+        replay=args.replay,
     )
 
     filenames = args.filename or []
@@ -225,6 +243,20 @@ def parse_args(argv=None) -> CliArgs:
 
 def main():
     cli_args = parse_args()
+
+    if cli_args.replay:
+        from nless.recipe import run_replay
+
+        code = run_replay(
+            cli_args.replay,
+            cli_args.filename,
+            cli_args.output_format,
+            sys.stdout,
+            sys.stderr,
+        )
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)  # Hard exit: daemon I/O threads may block atexit join
 
     stdout_is_pipe = not sys.stdout.isatty()
     has_transforms = bool(
@@ -307,7 +339,10 @@ def main():
                 if cli_args.delimiter == "raw":
                     # Expand tabs so len() matches visual width in raw mode
                     def _add_logs_expand(lines, _src=source_name):
-                        buf.add_logs([ln.expandtabs() for ln in lines], source=_src)
+                        expanded = [ln.expandtabs() for ln in lines]
+                        buf.add_logs(
+                            ArrivedLines(expanded, lines.arrivals), source=_src
+                        )
 
                     add_fn = _add_logs_expand
                 else:

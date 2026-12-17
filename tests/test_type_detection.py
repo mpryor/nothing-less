@@ -1,5 +1,6 @@
 """Tests for column type detection and datetime sort key coercion."""
 
+import pytest
 from nless.dataprocessing import (
     coerce_datetime_sort_key,
     coerce_sort_key,
@@ -165,6 +166,81 @@ class TestCoerceSortKeyWithType:
     def test_none_type_same_as_default(self):
         assert coerce_sort_key("42", None) == 42
         assert coerce_sort_key("hello", None) == "hello"
+
+
+class TestSortOrderOfMixedColumns:
+    """Every cell of a column has a place in the order, whatever it holds."""
+
+    MIXED = ["10", "", "abc", "9", "-1", "1e3", "Abc", "2.50", "007", ".5", "+5"]
+
+    def _sorted(self, values, column_type, reverse=False):
+        return sorted(
+            values, key=lambda v: coerce_sort_key(v, column_type), reverse=reverse
+        )
+
+    def test_blank_then_numbers_then_text(self):
+        assert self._sorted(self.MIXED, ColumnType.NUMERIC) == [
+            "",
+            "-1",
+            ".5",
+            "2.50",
+            "+5",
+            "007",
+            "9",
+            "10",
+            "1e3",
+            "Abc",
+            "abc",
+        ]
+
+    def test_descending_is_the_reverse(self):
+        ascending = self._sorted(self.MIXED, ColumnType.NUMERIC)
+        descending = self._sorted(self.MIXED, ColumnType.NUMERIC, reverse=True)
+        assert descending == ascending[::-1]
+
+    def test_one_blank_cell_does_not_turn_numbers_into_text(self):
+        assert self._sorted(["10", "9", "", "100"], ColumnType.NUMERIC) == [
+            "",
+            "9",
+            "10",
+            "100",
+        ]
+
+    def test_keys_of_every_kind_compare_both_ways(self):
+        keys = [coerce_sort_key(v, ColumnType.NUMERIC) for v in ["", "5", "x"]]
+        blank, number, text = keys
+        assert blank < number < text
+        assert text > number > blank
+        assert not blank < coerce_sort_key("", ColumnType.NUMERIC)
+        assert not text < coerce_sort_key("x", ColumnType.NUMERIC)
+
+    @pytest.mark.parametrize(
+        "value", ["inf", "-inf", "+inf", "nan", "-nan", "1_000", "1_0.5", "0x10", "5 "]
+    )
+    def test_what_python_alone_reads_as_a_number_is_text(self, value):
+        key = coerce_sort_key(value, ColumnType.NUMERIC)
+        assert isinstance(key, str)
+        assert key > coerce_sort_key("1e308", ColumnType.NUMERIC)
+
+    def test_a_date_column_sorts_blank_then_dates_then_text(self):
+        dates = ["2024-03-01", "", "n/a", "2023-12-31", "soon", "2024-01-15"]
+        assert self._sorted(dates, ColumnType.DATETIME) == [
+            "",
+            "2023-12-31",
+            "2024-01-15",
+            "2024-03-01",
+            "n/a",
+            "soon",
+        ]
+
+    def test_a_text_column_sorts_naturally_with_blank_first(self):
+        assert self._sorted(["b", "", "A", "a10", "a2"], ColumnType.STRING) == [
+            "",
+            "A",
+            "a2",
+            "a10",
+            "b",
+        ]
 
 
 class TestNaturalSortKey:

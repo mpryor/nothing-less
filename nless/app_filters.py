@@ -5,10 +5,9 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from .dataprocessing import strip_markup
 from .operations import handle_mark_unique
 from .suggestions import ColumnValueSuggestionProvider
-from .types import Filter, UpdateReason
+from .types import Filter, MetadataColumn, UpdateReason
 
 if TYPE_CHECKING:
     from .app import NlessApp
@@ -53,7 +52,7 @@ class FilterMixin:
             if not column:
                 self.notify("No column selected for filtering")
                 return
-            column_label = strip_markup(column.name)
+            column_label = column.name
             self._perform_filter(filter_value, column_label, exclude=exclude)
 
     def _perform_filter(
@@ -67,6 +66,24 @@ class FilterMixin:
         When column_name is None, filters across all columns.
         """
         curr_buffer = self._get_current_buffer()
+
+        # Filters choose the rows that get grouped; a group's count and
+        # aggregates do not exist until afterwards, so there is no cell here
+        # for a filter to read.
+        if filter_value and column_name:
+            column = next(
+                (c for c in curr_buffer.current_columns if c.name == column_name),
+                None,
+            )
+            if column_name == MetadataColumn.COUNT.value or (
+                column is not None and column.aggregate is not None
+            ):
+                self.notify(
+                    f"Cannot filter on '{column_name}': it is worked out per "
+                    "group, after the rows are filtered. Sort by it instead.",
+                    severity="error",
+                )
+                return
 
         # Validate regex eagerly on main thread
         compiled_pattern = None
@@ -82,7 +99,7 @@ class FilterMixin:
         if not filter_value:
             new_buf_name = (
                 curr_buffer.query.filters
-                and f"-f:{','.join([f'{"!" if f.exclude else ""}{f.column if f.column else "any"}={f.pattern.pattern}' for f in curr_buffer.query.filters])}"
+                and f"-f:{','.join([f'where {f.text}' if f.expr is not None else f'{"!" if f.exclude else ""}{f.column if f.column else "any"}={f.text}' for f in curr_buffer.query.filters])}"
                 or "-f"
             )
         elif column_name is None:
@@ -132,7 +149,6 @@ class FilterMixin:
         coordinate = data_table.cursor_coordinate
         try:
             cell_value = data_table.get_cell_at(coordinate)
-            cell_value = strip_markup(cell_value)
             cell_value = re.escape(cell_value)  # Validate regex
             selected_column = curr_buffer._get_column_at_position(coordinate.column)
             if not selected_column:
@@ -140,7 +156,7 @@ class FilterMixin:
                 return
             self._perform_filter(
                 f"^{cell_value}$",
-                strip_markup(selected_column.name),
+                selected_column.name,
             )
         except (IndexError, TypeError):
             self.notify("Cannot get cell value.", severity="error")
@@ -164,7 +180,6 @@ class FilterMixin:
         coordinate = data_table.cursor_coordinate
         try:
             cell_value = data_table.get_cell_at(coordinate)
-            cell_value = strip_markup(cell_value)
             cell_value = re.escape(cell_value)
             selected_column = curr_buffer._get_column_at_position(coordinate.column)
             if not selected_column:
@@ -172,7 +187,7 @@ class FilterMixin:
                 return
             self._perform_filter(
                 f"^{cell_value}$",
-                strip_markup(selected_column.name),
+                selected_column.name,
                 exclude=True,
             )
         except (IndexError, TypeError):

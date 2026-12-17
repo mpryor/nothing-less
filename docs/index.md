@@ -26,7 +26,8 @@
 - **Delimiter swapping** — swap between CSV, TSV, space-aligned, JSON, regex with named capture groups, and raw mode on the fly
 - **Column delimiters** — split a column into more columns using JSON, key=value pairs, regex, or string delimiters; undo splits to restore previous columns
 - **Column pinning** — pin columns to the left with `m` so they stay visible during horizontal scrolling
-- **Pivoting** — group records by composite key with a focused summary view, dive into grouped data
+- **Pivoting** — group records by composite key with a focused summary view, dive into grouped data, and add a sum, average, minimum, maximum or distinct count per group
+- **Time buckets** — count rows per minute, hour or day by a column of timestamps with `:bucket time 5m`; the same file gives the same buckets on every machine, and `:bucket _arrival 1m` covers streams without timestamps
 - **Arrival timestamps** — every row records when it was received; toggle the `_arrival` column with `A`
 - **Time window filtering** — show only recent rows with `@` (e.g. `5m`, `1h`); append `+` for rolling windows; prefix with a column name (e.g. `timestamp 5m`) to filter by parsed timestamps
 - **Timestamp parsing & conversion** — auto-detects datetime columns (epoch, ISO 8601, syslog, etc.) for type-aware sorting; convert formats with `@colname -> target` (epoch, iso, relative, strftime, with optional timezone conversion)

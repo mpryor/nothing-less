@@ -62,8 +62,11 @@ Once data is loaded, press `?` to view all keybindings.
 | `--no-tui` | | Skip the TUI — apply transforms and write to stdout |
 | `--tui` | | Force TUI mode even when stdout is piped with transforms |
 | `--output-format` | `-o` | Output format for pipe/batch output: `csv` (default), `tsv`, `json`, `raw` |
+| `--replay` | | Rebuild a view from a [recipe](keybindings.md#recipes) exported with `:recipe`, check it, and write the table to stdout. Takes the input file after it, `-` for stdin, or nothing to use the file the recipe was exported from |
 | `--session` | `-S` | Load a saved session by name |
 | `--merge` | `-m` | Merge multiple files into a single view with a `_source` column |
+
+Column names given with `-f`, `-x`, `-u` and `-s` match whatever their case: `-u namespace` finds `NAMESPACE`. An exact match wins; a name that fits no column, or several that differ only in case, is reported.
 
 ### Examples
 

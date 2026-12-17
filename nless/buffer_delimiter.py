@@ -162,11 +162,7 @@ class DelimiterMixin:
                 )
                 if not already_in_raw:
                     restore.append(old_first)
-                ts = (
-                    self._arrival_timestamps[0]
-                    if self._arrival_timestamps
-                    else time.time()
-                )
+                ts = self._first_line_arrival()
                 for i, line in enumerate(restore):
                     self.stream.insert(i, line, ts)
                 self.delim.preamble_lines = []
@@ -180,11 +176,7 @@ class DelimiterMixin:
                 if prev_delimiter != "raw" and not isinstance(
                     prev_delimiter, re.Pattern
                 ):
-                    ts = (
-                        self._arrival_timestamps[0]
-                        if self._arrival_timestamps
-                        else time.time()
-                    )
+                    ts = self._first_line_arrival()
                     self.stream.insert(0, self.first_log_line, ts)
                 should_update = True
             else:
@@ -196,11 +188,7 @@ class DelimiterMixin:
                     if self._should_reinsert_header_as_data(
                         prev_delimiter, delimiter, parsed_full_json_file
                     ):
-                        ts = (
-                            self._arrival_timestamps[0]
-                            if self._arrival_timestamps
-                            else time.time()
-                        )
+                        ts = self._first_line_arrival()
                         self.stream.insert(0, self.first_log_line, ts)
 
                     self.current_columns = self._make_columns(list(new_header))
@@ -226,6 +214,14 @@ class DelimiterMixin:
             )
         return should_update
 
+    def _first_line_arrival(self: NlessBuffer) -> float:
+        """When the line the column names came from was read."""
+        if self._first_line_ts is not None:
+            return self._first_line_ts
+        if self._arrival_timestamps:
+            return self._arrival_timestamps[0]
+        return time.time()
+
     def _resolve_new_header(self: NlessBuffer, delimiter, prev_delimiter):
         """Determine the new header columns when switching delimiters.
 
@@ -245,7 +241,7 @@ class DelimiterMixin:
                 self.delim.value,
                 self.current_columns,
             )
-            self.stream.pop(0)
+            _, self._first_line_ts, _ = self.stream.pop(0)
             return header, False
 
         return split_line(
@@ -284,6 +280,8 @@ class DelimiterMixin:
                 # Otherwise candidates[0] is first_log_line, so
                 # raw_rows starts at candidates[1] → raw index = i - 1.
                 raw_start = i + 1 if first_in_raw else max(0, i)
+                if raw_start > 0:
+                    self._first_line_ts = self._arrival_timestamps[raw_start - 1]
                 self.stream.replace_raw_rows(
                     self.raw_rows[raw_start:],
                     self._arrival_timestamps[raw_start:],
@@ -307,11 +305,12 @@ class DelimiterMixin:
             ):
                 header = list(buffer_json[0].keys())
                 new_rows = [json.dumps(item) for item in buffer_json]
-                self.stream.replace_raw_rows(new_rows, [time.time()] * len(new_rows))
+                arrived = self._first_line_arrival()
+                self.stream.replace_raw_rows(new_rows, [arrived] * len(new_rows))
             elif isinstance(buffer_json, dict):
                 header = list(buffer_json.keys())
                 new_rows = [json.dumps(buffer_json)]
-                self.stream.replace_raw_rows(new_rows, [time.time()])
+                self.stream.replace_raw_rows(new_rows, [self._first_line_arrival()])
             else:
                 self.notify(
                     "Failed to parse JSON logs: no valid JSON found",
@@ -430,17 +429,16 @@ class DelimiterMixin:
         self.delim.total_skipped = 0
         self.cache.parsed_rows = None
         self.cache.col_widths = None
-        now = time.time()
         if not lines_already_in_raw:
-            self.stream.extend(bad_lines, [now] * len(bad_lines))
+            self.stream.extend(bad_lines, [time.time()] * len(bad_lines))
         # Old header may not parse with new delimiter — add as data
-        self.stream.append(self.first_log_line, now)
+        self.stream.append(self.first_log_line, self._first_line_arrival())
         # New header is drawn from majority lines — remove from raw_rows
         # to avoid it appearing as both header and data row.
         new_header = majority[0]
         try:
             idx = self.raw_rows.index(new_header)
-            self.stream.pop(idx)
+            _, self._first_line_ts, _ = self.stream.pop(idx)
         except (ValueError, IndexError):
             pass
         self.first_log_line = new_header

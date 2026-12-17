@@ -10,6 +10,14 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable
 
+from .aggregates import (
+    AggregateError,
+    add_group_aggregate,
+    aggregate_columns,
+    parse_aggregate,
+)
+from .types import Highlight
+
 if TYPE_CHECKING:
     from .buffer import NlessBuffer
 
@@ -44,6 +52,7 @@ class SessionComputedColumn:
     delimiter_regex_flags: int = 0  # re flags for regex delimiter
     kv_key: str = ""  # key name for kv delimiter mode
     kv_separator: str = ""  # separator between kv pairs
+    expr: str | None = None  # expression source for a :let column
 
 
 @dataclass
@@ -52,12 +61,18 @@ class SessionFilter:
     pattern: str  # regex pattern string
     exclude: bool
     flags: int = 0  # re flags (e.g. re.IGNORECASE)
+    expr: str | None = None  # expression source for a :where filter
 
 
 @dataclass
 class SessionHighlight:
     pattern: str  # regex pattern string
     color: str
+    # Highlights come from searches, which ignore case.  Files written before
+    # this was recorded have no flags.
+    flags: int = re.IGNORECASE.value
+    column: str | None = None
+    whole_row: bool = False
 
 
 @dataclass
@@ -82,6 +97,8 @@ class SessionBufferState:
     cursor_column: int = 0
     source_labels: list[str] = field(default_factory=list)
     marks: dict[str, int] = field(default_factory=dict)
+    # Per-group aggregates of a grouped view, e.g. "sum(amount)"
+    aggregates: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -142,6 +159,13 @@ def capture_buffer_state(buf: NlessBuffer) -> SessionBufferState:
     # Filters
     filters = []
     for f in buf.query.filters:
+        if f.expr is not None:
+            filters.append(
+                SessionFilter(
+                    column=None, pattern="", exclude=False, expr=f.expr.source
+                )
+            )
+            continue
         filters.append(
             SessionFilter(
                 column=f.column,
@@ -171,7 +195,17 @@ def capture_buffer_state(buf: NlessBuffer) -> SessionBufferState:
                 datetime_display_fmt=col.datetime_display_fmt,
             )
         )
-        if col.computed and (col.col_ref or col.json_ref):
+        if col.expr is not None:
+            computed_columns.append(
+                SessionComputedColumn(
+                    name=col.name,
+                    col_ref="",
+                    col_ref_index=-1,
+                    json_ref="",
+                    expr=col.expr.source,
+                )
+            )
+        elif col.computed and (col.col_ref or col.json_ref):
             cc_delim = None
             cc_delim_regex = None
             if isinstance(col.delimiter, re.Pattern):
@@ -197,8 +231,16 @@ def capture_buffer_state(buf: NlessBuffer) -> SessionBufferState:
 
     # Highlights
     highlights = []
-    for pattern, color in buf.regex_highlights:
-        highlights.append(SessionHighlight(pattern=pattern.pattern, color=color))
+    for h in buf.regex_highlights:
+        highlights.append(
+            SessionHighlight(
+                pattern=h.pattern.pattern,
+                color=h.color,
+                flags=h.pattern.flags,
+                column=h.column,
+                whole_row=h.whole_row,
+            )
+        )
 
     # Search term
     search_term = buf.query.search_term.pattern if buf.query.search_term else None
@@ -220,6 +262,7 @@ def capture_buffer_state(buf: NlessBuffer) -> SessionBufferState:
         filters=filters,
         columns=columns,
         unique_column_names=sorted(buf.query.unique_column_names),
+        aggregates=[c.name for c in aggregate_columns(buf.current_columns)],
         computed_columns=computed_columns,
         highlights=highlights,
         time_window=buf.time_window,
@@ -262,6 +305,7 @@ def _apply_session_computed_columns(
     """Replay computed columns (column splits & JSON extractions)."""
     if not state.computed_columns:
         return
+    from .expr import ExprError, compile_expr
     from .types import Column, MetadataColumn
 
     existing_names = {c.name for c in buf.current_columns}
@@ -276,6 +320,15 @@ def _apply_session_computed_columns(
     for sc in state.computed_columns:
         if sc.name in existing_names:
             continue
+        expr = None
+        if sc.expr is not None:
+            try:
+                expr = compile_expr(
+                    sc.expr, lambda n: n if n in existing_names else None
+                )
+            except ExprError as e:
+                skipped.append(f"computed column '{sc.name}' ({e})")
+                continue
         if sc.col_ref and sc.col_ref not in existing_names:
             skipped.append(
                 f"computed column '{sc.name}' (source '{sc.col_ref}' not found)"
@@ -300,6 +353,7 @@ def _apply_session_computed_columns(
                 json_ref=sc.json_ref,
                 kv_key=sc.kv_key,
                 kv_separator=sc.kv_separator,
+                expr=expr,
             )
         )
         existing_names.add(sc.name)
@@ -317,10 +371,23 @@ def _apply_session_filters(
     buf: NlessBuffer, state: SessionBufferState, skipped: list[str]
 ) -> None:
     """Apply saved filter state."""
+    from .expr import ExprError, compile_condition
     from .types import Filter
 
     filters_to_apply = []
     for f in state.filters:
+        if f.expr is not None:
+            col_names = {c.name for c in buf.current_columns}
+            try:
+                expr = compile_condition(
+                    f.expr, lambda n: n if n in col_names else None
+                )
+            except ExprError as e:
+                # Not applied: the view shows more rows than when it was saved
+                skipped.append(f"filter where {f.expr} ({e})")
+                continue
+            filters_to_apply.append(Filter.where(expr))
+            continue
         if f.column:
             col_names = {c.name for c in buf.current_columns}
             if f.column not in col_names:
@@ -348,11 +415,10 @@ def _apply_session_unique_columns(
             skipped.append(f"unique on '{name}'")
     buf.query.unique_column_names = set(state.unique_column_names)
     if buf.query.unique_column_names:
-        from .dataprocessing import strip_markup
         from .types import Column, MetadataColumn
 
         for col in buf.current_columns:
-            if strip_markup(col.name) in buf.query.unique_column_names:
+            if col.name in buf.query.unique_column_names:
                 col.labels.add("U")
         if MetadataColumn.COUNT.value not in [c.name for c in buf.current_columns]:
             buf.current_columns = [
@@ -374,6 +440,17 @@ def _apply_session_unique_columns(
                     pinned=True,
                 ),
             )
+
+
+def _apply_session_aggregates(
+    buf: NlessBuffer, state: SessionBufferState, skipped: list[str]
+) -> None:
+    """Add the saved per-group aggregate columns to a grouped view."""
+    for text in state.aggregates:
+        try:
+            add_group_aggregate(buf, parse_aggregate(text))
+        except AggregateError as e:
+            skipped.append(f"aggregate {text} ({e})")
 
 
 def _apply_session_sort(
@@ -449,11 +526,15 @@ def apply_buffer_state(buf: NlessBuffer, state: SessionBufferState) -> list[str]
     _apply_session_computed_columns(buf, state, skipped)
     _apply_session_filters(buf, state, skipped)
     _apply_session_unique_columns(buf, state, skipped)
+    _apply_session_aggregates(buf, state, skipped)
     _apply_session_sort(buf, state, skipped)
     _apply_session_columns(buf, state, skipped)
 
     # Highlights
-    buf.regex_highlights = [(re.compile(h.pattern), h.color) for h in state.highlights]
+    buf.regex_highlights = [
+        Highlight(re.compile(h.pattern, h.flags), h.color, h.column, h.whole_row)
+        for h in state.highlights
+    ]
 
     # Time window
     buf.time_window = state.time_window
@@ -505,6 +586,7 @@ def _deserialize_buffer_state(b: dict) -> SessionBufferState:
                 pattern=f["pattern"],
                 exclude=f.get("exclude", False),
                 flags=f.get("flags", 0),
+                expr=f.get("expr"),
             )
             for f in b.get("filters", [])
         ],
@@ -523,11 +605,18 @@ def _deserialize_buffer_state(b: dict) -> SessionBufferState:
             for c in b.get("columns", [])
         ],
         unique_column_names=b.get("unique_column_names", []),
+        aggregates=b.get("aggregates", []),
         computed_columns=[
             SessionComputedColumn(**cc) for cc in b.get("computed_columns", [])
         ],
         highlights=[
-            SessionHighlight(pattern=h["pattern"], color=h["color"])
+            SessionHighlight(
+                pattern=h["pattern"],
+                color=h["color"],
+                flags=h.get("flags", re.IGNORECASE.value),
+                column=h.get("column"),
+                whole_row=h.get("whole_row", False),
+            )
             for h in b.get("highlights", [])
         ],
         time_window=b.get("time_window"),

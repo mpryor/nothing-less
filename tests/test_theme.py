@@ -44,22 +44,6 @@ class TestNlessTheme:
         result = theme.markup("accent", "42")
         assert result == "[#abc123]42[/#abc123]"
 
-    def test_highlight_re_matches(self):
-        theme = NlessTheme(highlight="#00ff00")
-        match = theme.highlight_re.search("[#00ff00]text[/#00ff00]")
-        assert match is not None
-        assert match.group(1) == "text"
-
-    def test_highlight_re_strips(self):
-        theme = NlessTheme(highlight="#abcdef")
-        result = theme.highlight_re.sub(r"\1", "[#abcdef]value[/#abcdef]")
-        assert result == "value"
-
-    def test_highlight_re_no_match_on_different_color(self):
-        theme = NlessTheme(highlight="#00ff00")
-        match = theme.highlight_re.search("[#ff0000]text[/#ff0000]")
-        assert match is None
-
 
 class TestCustomThemes:
     def test_load_from_nonexistent_dir(self):

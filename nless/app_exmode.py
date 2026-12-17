@@ -3,11 +3,38 @@
 from __future__ import annotations
 
 import difflib
+import logging
+import re
+import threading
 from typing import TYPE_CHECKING
 
+from .accounting import account_buffer
+from .aggregates import (
+    AggregateError,
+    add_group_aggregate,
+    check_group_aggregate,
+    left_out_messages,
+    parse_aggregate,
+    split_aggregates,
+)
 from .app_substitute import _parse_substitution, apply_substitution
-from .dataprocessing import strip_markup
+from .control import (
+    add_expr_column,
+    add_where_filter,
+    check_expr_column,
+    expr_resolver,
+)
+from .expr import ExprError, compile_condition
+from .operations import handle_mark_unique
+from .timebucket import WindowError, format_window, parse_window
 from .types import UpdateReason
+
+logger = logging.getLogger(__name__)
+
+# ``name = expression``; the name may be quoted to hold spaces.
+_LET_RE = re.compile(
+    r"""\s*(?:`([^`]+)`|"([^"]+)"|([^\s=`"]+))\s*=(?![=~])\s*(\S.*)""", re.DOTALL
+)
 
 if TYPE_CHECKING:
     from .app import NlessApp
@@ -26,6 +53,14 @@ _COMMAND_ALIASES: dict[str, str] = {
     "f": "filter",
     "exclude": "exclude",
     "e": "exclude",
+    "where": "where",
+    "recipe": "recipe",
+    "let": "let",
+    "agg": "agg",
+    "aggregate": "agg",
+    "bucket": "bucket",
+    "add-column": "let",
+    "addcol": "let",
     "w": "write",
     "write": "write",
     "o": "open",
@@ -62,7 +97,7 @@ class ExModeMixin:
         from .suggestions import ExModeSuggestionProvider
 
         self._create_prompt(
-            "Ex command (s/, sort, filter, w, q, help, ...)",
+            "Ex command (s/, sort, filter, where, let, w, q, help, ...)",
             "exmode_input",
             provider=ExModeSuggestionProvider(self),
             prefix=":",
@@ -170,16 +205,14 @@ class ExModeMixin:
         curr_buffer = self._get_current_buffer()
         col_name_lower = col_name.lower()
         for col in curr_buffer.current_columns:
-            if strip_markup(col.name).lower() == col_name_lower:
+            if col.name.lower() == col_name_lower:
                 return col
         return None
 
     def _column_names_list(self: NlessApp) -> list[str]:
         """Return visible column names for fuzzy matching."""
         curr_buffer = self._get_current_buffer()
-        return [
-            strip_markup(c.name) for c in curr_buffer.current_columns if not c.hidden
-        ]
+        return [c.name for c in curr_buffer.current_columns if not c.hidden]
 
     def _notify_column_not_found(self: NlessApp, col_name: str) -> None:
         """Notify column not found with fuzzy suggestions."""
@@ -221,7 +254,7 @@ class ExModeMixin:
             self._notify_column_not_found(col_name)
             return False
 
-        sort_name = strip_markup(target_col.name)
+        sort_name = target_col.name
 
         with curr_buffer._try_lock("sort") as acquired:
             if not acquired:
@@ -275,7 +308,7 @@ class ExModeMixin:
         if col is None:
             self._notify_column_not_found(col_name)
             return False
-        self._perform_filter(pattern, strip_markup(col.name))
+        self._perform_filter(pattern, col.name)
         return None
 
     def _cmd_exclude(self: NlessApp, args: str) -> bool | None:
@@ -288,8 +321,222 @@ class ExModeMixin:
         if col is None:
             self._notify_column_not_found(col_name)
             return False
-        self._perform_filter(pattern, strip_markup(col.name), exclude=True)
+        self._perform_filter(pattern, col.name, exclude=True)
         return None
+
+    def _cmd_where(self: NlessApp, args: str) -> bool | None:
+        """Filter rows by an expression over their columns."""
+        source = args.strip()
+        if not source:
+            self.notify(
+                "Usage: where <condition>, e.g. where latency > 500 && status != 200",
+                severity="error",
+            )
+            return False
+        try:
+            compile_condition(source, expr_resolver(self._get_current_buffer()))
+        except ExprError as e:
+            self.notify(f"where: {e}", severity="error")
+            return False
+
+        self._copy_buffer_async(
+            lambda new_buffer: add_where_filter(new_buffer, source),
+            f"+w:{source}",
+            after_add_fn=self._warn_not_evaluated,
+            reason=UpdateReason.FILTER,
+            done_reason="Filtered",
+        )
+        return None
+
+    def _cmd_let(self: NlessApp, args: str) -> bool | None:
+        """Add a column computed from other columns by an expression."""
+        m = _LET_RE.fullmatch(args)
+        if m is None:
+            self.notify(
+                "Usage: let <name> = <expression>, e.g. let seconds = latency / 1000",
+                severity="error",
+            )
+            return False
+        name = m.group(1) or m.group(2) or m.group(3)
+        source = m.group(4).strip()
+        try:
+            check_expr_column(self._get_current_buffer(), name, source)
+        except ExprError as e:
+            self.notify(f"let: {e}", severity="error")
+            return False
+
+        self._copy_buffer_async(
+            lambda new_buffer: add_expr_column(new_buffer, name, source),
+            f"+c:{name}",
+            after_add_fn=self._warn_not_evaluated,
+            reason=UpdateReason.LOADING,
+            done_reason="Column added",
+        )
+        return None
+
+    def _cmd_agg(self: NlessApp, args: str) -> bool | None:
+        """Add per-group aggregate columns to a grouped view."""
+        usage = (
+            "Usage: agg <function>(<column>), ... with sum, avg, min, max or "
+            "distinct, e.g. agg sum(amount), avg(amount)"
+        )
+        texts = split_aggregates(args)
+        if not texts:
+            self.notify(usage, severity="error")
+            return False
+        try:
+            aggregates = [parse_aggregate(t) for t in texts]
+            if len({a.name for a in aggregates}) != len(aggregates):
+                raise AggregateError("the same aggregate is listed twice")
+            for agg in aggregates:
+                check_group_aggregate(self._get_current_buffer(), agg)
+        except AggregateError as e:
+            self.notify(f"agg: {e}", severity="error")
+            return False
+
+        def setup(new_buffer) -> None:
+            for agg in aggregates:
+                add_group_aggregate(new_buffer, agg)
+
+        self._copy_buffer_async(
+            setup,
+            f"+a:{','.join(a.name for a in aggregates)}",
+            after_add_fn=self._warn_left_out,
+            reason=UpdateReason.LOADING,
+            done_reason="Aggregated",
+        )
+        return None
+
+    def _cmd_bucket(self: NlessApp, args: str) -> bool | None:
+        """Group the rows into time windows by a column of timestamps.
+
+        ``bucket time 5m`` adds the column ``time_5m``, the start of the
+        five-minute window each row's time falls in, and groups by it in
+        time order.  It is ``let`` and a group key in one step, so counts,
+        aggregates, opening a group, row accounting and recipes all work as
+        they do for any other grouped view.  ``bucket _arrival 1m`` goes by
+        when each row was read, for input without a timestamp of its own.
+        """
+        stripped = args.strip()
+        if stripped.startswith('"'):
+            col_name, size = self._split_col_args(stripped)
+        else:
+            col_name, _, size = stripped.rpartition(" ")
+        col_name = col_name.strip()
+        if not col_name or not size:
+            self.notify(
+                "Usage: bucket <column> <size>, e.g. bucket time 5m",
+                severity="error",
+            )
+            return False
+        col = self._find_column(col_name)
+        if col is None:
+            self._notify_column_not_found(col_name)
+            return False
+        try:
+            window = format_window(parse_window(size))
+            if col.aggregate is not None:
+                raise ExprError(f"'{col.name}' is worked out per group")
+            name = f"{col.name}_{window}"
+            ref = col.name
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", ref):
+                ref = f"`{ref}`"
+            source = f"bucket({ref}, '{window}')"
+            check_expr_column(self._get_current_buffer(), name, source)
+        except (WindowError, ExprError) as e:
+            self.notify(f"bucket: {e}", severity="error")
+            return False
+
+        def setup(new_buffer) -> None:
+            add_expr_column(new_buffer, name, source)
+            handle_mark_unique(new_buffer, name)
+            new_buffer.query.sort_column = name
+            new_buffer.query.sort_reverse = False
+            for column in new_buffer.current_columns:
+                column.labels.discard("▲")
+                column.labels.discard("▼")
+                if column.name == name:
+                    column.labels.add("▲")
+
+        self._copy_buffer_async(
+            setup,
+            f"+b:{name}",
+            after_add_fn=self._warn_not_evaluated,
+            reason=UpdateReason.LOADING,
+            done_reason="Grouped into time buckets",
+        )
+        return None
+
+    def _warn_left_out(self: NlessApp, buffer) -> None:
+        """Say so when a sum, average, minimum or maximum left cells out.
+
+        A total that skipped ``$5`` or ``N/A`` is not the total of the
+        column, and the table alone cannot show that.  Empty cells are only
+        listed in the row accounting.  Uses its recount, off the UI thread.
+        """
+
+        def run() -> None:
+            try:
+                result = account_buffer(buffer, self.call_from_thread)
+            except Exception:
+                logger.debug("aggregate check failed", exc_info=True)
+                return
+            messages = [
+                message
+                for entry in result.get("aggregates", [])
+                for message in left_out_messages(entry | {"empty": 0})
+            ]
+            if not messages:
+                return
+            try:
+                self.call_from_thread(
+                    self.notify,
+                    "\n".join(messages) + "\nPress = for the full row accounting.",
+                    title="Aggregates",
+                    severity="warning",
+                    timeout=15,
+                )
+            except RuntimeError:  # the app is shutting down
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _warn_not_evaluated(self: NlessApp, buffer) -> None:
+        """Say so when an expression could not be evaluated for some rows.
+
+        Those rows are left out by ``:where`` and get an empty cell from
+        ``:let``; neither should happen without the user hearing about it.
+        Uses the row accounting recount, off the UI thread.
+        """
+
+        def run() -> None:
+            try:
+                result = account_buffer(buffer, self.call_from_thread)
+            except Exception:
+                logger.debug("expression check failed", exc_info=True)
+                return
+            messages = [
+                f"{step['detail']}: {step['not_evaluated']:,} "
+                f"row{'s' if step['not_evaluated'] != 1 else ''} could not be "
+                "evaluated and were left out"
+                for step in result["steps"]
+                if step.get("not_evaluated")
+            ]
+            messages += [n for n in result["notes"] if "could not be evaluated" in n]
+            if not messages:
+                return
+            try:
+                self.call_from_thread(
+                    self.notify,
+                    "\n".join(messages) + "\nPress = for the full row accounting.",
+                    title="Expression",
+                    severity="warning",
+                    timeout=15,
+                )
+            except RuntimeError:  # the app is shutting down
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _cmd_clear(self: NlessApp, args: str) -> None:
         """Reset sort, search, and column visibility."""
@@ -350,6 +597,46 @@ class ExModeMixin:
                 )
 
         Thread(target=_write_and_notify, daemon=True).start()
+
+    def _cmd_recipe(self: NlessApp, args: str) -> None:
+        """Export the current view as a recipe that `nless --replay` rebuilds."""
+        from threading import Thread
+
+        from .recipe import (
+            RecipeError,
+            default_recipe_path,
+            export_buffer,
+            save_recipe,
+        )
+
+        buf = self._get_current_buffer()
+        names = self._get_tab_names(self._current_group)
+        idx = self.buffers.index(buf)
+        view = names[idx] if idx < len(names) else ""
+        opened = getattr(buf.line_stream, "_opened_file", None)
+        path = args.strip() or default_recipe_path(opened.name if opened else None)
+
+        def _export():
+            try:
+                recipe = export_buffer(buf, self.call_from_thread, view)
+                save_recipe(recipe, path)
+            except (RecipeError, OSError) as e:
+                msg = str(e)
+                self.call_from_thread(
+                    lambda: buf.notify(
+                        msg, title="Recipe", severity="error", timeout=12
+                    )
+                )
+                return
+            out = recipe["output"]
+            msg = (
+                f"Wrote recipe to {path}: {out['rows']:,} rows from "
+                f"{recipe['source']['lines']:,} lines, checked against the input.\n"
+                f"Rebuild it with: nless --replay {path}"
+            )
+            self.call_from_thread(lambda: buf.notify(msg, title="Recipe", timeout=8))
+
+        Thread(target=_export, daemon=True).start()
 
     def _cmd_open(self: NlessApp, args: str) -> None:
         """Open a file in a new group."""
@@ -466,9 +753,9 @@ class ExModeMixin:
 
         curr_buffer = self._get_current_buffer()
         type_name = new_type.value if new_type else "auto"
-        self.notify(f"Column '{strip_markup(col.name)}' type set to {type_name}")
+        self.notify(f"Column '{col.name}' type set to {type_name}")
 
-        if curr_buffer.query.sort_column == strip_markup(col.name):
+        if curr_buffer.query.sort_column == col.name:
             curr_buffer.cache.reset_sort_keys()
             curr_buffer._deferred_update_table(reason=UpdateReason.SORT)
 
@@ -557,7 +844,12 @@ _COMMAND_HANDLERS: dict[str, callable] = {
     "sort": ExModeMixin._cmd_sort,
     "filter": ExModeMixin._cmd_filter,
     "exclude": ExModeMixin._cmd_exclude,
+    "where": ExModeMixin._cmd_where,
+    "let": ExModeMixin._cmd_let,
+    "agg": ExModeMixin._cmd_agg,
+    "bucket": ExModeMixin._cmd_bucket,
     "write": ExModeMixin._cmd_write,
+    "recipe": ExModeMixin._cmd_recipe,
     "open": ExModeMixin._cmd_open,
     "quit": ExModeMixin._cmd_quit,
     "quit!": ExModeMixin._cmd_quit_force,

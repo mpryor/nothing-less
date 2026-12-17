@@ -109,9 +109,8 @@ class ColumnDelimiterSuggestionProvider(SuggestionProvider):
         results: list[tuple[str, list[str]]] = []
 
         # Check for JSON
-        stripped = cell.replace("\\[", "[")
         try:
-            parsed = json.loads(stripped)
+            parsed = json.loads(cell)
             if isinstance(parsed, dict):
                 keys = list(parsed.keys())
                 if keys:
@@ -544,12 +543,17 @@ class ExModeSuggestionProvider(SuggestionProvider):
         "f",
         "exclude",
         "e",
+        "where",
+        "let",
+        "agg",
+        "bucket",
         "s/",
         "type",
         "clear",
         "cols",
         "w",
         "write",
+        "recipe",
         "o",
         "open",
         "q",
@@ -571,6 +575,11 @@ class ExModeSuggestionProvider(SuggestionProvider):
         "f": "filter (short alias)",
         "exclude": "exclude matches from column",
         "e": "exclude (short alias)",
+        "where": "filter by condition (e.g. :where latency > 500 && status != 200)",
+        "let": "add a computed column (e.g. :let secs = latency / 1000)",
+        "agg": "add per-group aggregates (e.g. :agg sum(amount), avg(amount))",
+        "bucket": "group into time buckets (e.g. :bucket time 5m)",
+        "recipe": "export this view as a recipe for nless --replay",
         "s/": "substitute in column(s)",
         "type": "set column type (numeric/date/string/auto)",
         "clear": "reset sort, search, and columns",
@@ -606,23 +615,20 @@ class ExModeSuggestionProvider(SuggestionProvider):
         return f'"{name}"' if " " in name else name
 
     def _column_names(self) -> list[str]:
-        from .dataprocessing import strip_markup
-
         try:
             buf = self._app._get_current_buffer()
-            return [strip_markup(c.name) for c in buf.current_columns if not c.hidden]
+            return [c.name for c in buf.current_columns if not c.hidden]
         except Exception:
             return []
 
     def _column_values(self, col_name: str) -> list[str]:
         """Return sorted distinct values for a column from the current buffer."""
-        from .dataprocessing import strip_markup
 
         try:
             buf = self._app._get_current_buffer()
             col_idx = None
             for i, c in enumerate(buf.current_columns):
-                if strip_markup(c.name).lower() == col_name.lower():
+                if c.name.lower() == col_name.lower():
                     col_idx = i
                     break
             if col_idx is None:
@@ -630,7 +636,7 @@ class ExModeSuggestionProvider(SuggestionProvider):
             seen: set[str] = set()
             for row in buf.displayed_rows:
                 if col_idx < len(row):
-                    val = strip_markup(str(row[col_idx])).strip()
+                    val = str(row[col_idx]).strip()
                     if val:
                         seen.add(val)
             return sorted(seen)
@@ -708,6 +714,29 @@ class ExModeSuggestionProvider(SuggestionProvider):
                 if c.lower().startswith(lower)
             ][: self.MAX_RESULTS]
 
+        if cmd == "bucket":
+            # The column of timestamps first, then the size of the window
+            arg_parts = args.split(None, 1)
+            col_part = arg_parts[0] if arg_parts else ""
+            cols = [c for c in self._column_names() if "(" not in c and c != "count"]
+            # Usually hidden, and the way to do it when no column has a time
+            if "_arrival" not in cols:
+                cols.append("_arrival")
+            col_matched = col_part and any(c.lower() == col_part.lower() for c in cols)
+            if col_matched and (len(arg_parts) > 1 or args.endswith(" ")):
+                size_part = arg_parts[1].lower() if len(arg_parts) > 1 else ""
+                return [
+                    f"bucket {self._quote_col(col_part)} {size}"
+                    for size in ("1s", "10s", "1m", "5m", "15m", "1h", "1d")
+                    if size.startswith(size_part)
+                ]
+            lower = args.lower()
+            return [
+                f"bucket {self._quote_col(c)}"
+                for c in cols
+                if c.lower().startswith(lower)
+            ][: self.MAX_RESULTS]
+
         if cmd in ("filter", "f", "exclude", "e"):
             arg_parts = args.split(None, 1)
             if len(arg_parts) <= 1 and not args.endswith(" "):
@@ -733,6 +762,41 @@ class ExModeSuggestionProvider(SuggestionProvider):
             return [f"{cmd} {self._quote_col(col_name)} {v}" for v in values][
                 : self.MAX_RESULTS
             ]
+
+        if cmd in ("agg", "aggregate"):
+            # A function name first, then the column inside its parentheses
+            last = args.rsplit(",", 1)[-1].lstrip()
+            head = value[: len(value) - len(last)]
+            if last.endswith(")"):
+                return []
+            if "(" not in last:
+                functions = ("sum", "avg", "min", "max", "distinct")
+                return [
+                    f"{head}{fn}(" for fn in functions if fn.startswith(last.lower())
+                ]
+            function, partial = last.split("(", 1)
+            lower = partial.lower()
+            return [
+                f"{head}{function}({c})"
+                for c in self._column_names()
+                if c.lower().startswith(lower) and "(" not in c and c != "count"
+            ][: self.MAX_RESULTS]
+
+        if cmd in ("where", "let", "add-column", "addcol"):
+            # Complete the column name being typed at the end of the expression
+            m = re.search(r"[A-Za-z_][A-Za-z0-9_.]*$", args)
+            partial = m.group(0) if m else ""
+            if cmd != "where" and "=" not in args:
+                return []  # still typing the new column's name
+            if not partial and args and not args.endswith((" ", "(")):
+                return []
+            head = value[: len(value) - len(partial)]
+            lower = partial.lower()
+            return [
+                head + (c if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", c) else f"`{c}`")
+                for c in self._column_names()
+                if c.lower().startswith(lower)
+            ][: self.MAX_RESULTS]
 
         if cmd in ("cols", "columns"):
             cols = self._column_names()

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Simulate `kubectl get events -A -w` output for a busy cluster."""
 
+import os
 import random
 import sys
 import time
@@ -259,5 +260,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (KeyboardInterrupt, BrokenPipeError):
+    except KeyboardInterrupt:
+        sys.exit(0)
+    except BrokenPipeError:
+        # The reader has quit. Python flushes stdout once more on exit, which
+        # would print the same error, so give it somewhere to go.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         sys.exit(0)

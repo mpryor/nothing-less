@@ -3,7 +3,12 @@ import time
 from threading import Thread
 from unittest.mock import patch
 
-from nless.input import LineStream, ShellCommandLineStream, StdinLineStream
+from nless.input import (
+    LineStream,
+    MergedLineStream,
+    ShellCommandLineStream,
+    StdinLineStream,
+)
 from nless.types import CliArgs
 
 
@@ -36,6 +41,52 @@ class TestLineStream:
         stream.notify(["a", "b"])
         stream.notify(["c"])
         assert stream.lines == ["a", "b", "c"]
+
+    def test_the_time_each_line_was_read_is_recorded(self):
+        stream = LineStream()
+        with patch("nless.input.time.time", side_effect=[100.0, 160.5]):
+            stream.notify(["a", "b"])
+            stream.notify(["c"])
+        assert stream.arrivals == [100.0, 100.0, 160.5]
+
+    def test_subscribers_get_the_times_with_the_lines(self):
+        stream = LineStream()
+        batches = []
+        with patch("nless.input.time.time", side_effect=[100.0, 160.5]):
+            stream.notify(["a", "b"])
+            stream.subscribe_future_only(self, batches.append, lambda: True)
+            stream.notify(["c"])
+        assert [(list(b), b.arrivals) for b in batches] == [(["c"], [160.5])]
+
+        # A late subscriber is told when the earlier lines were really read
+        late = []
+        stream.subscribe(object(), late.append, lambda: True)
+        deadline = time.time() + 5
+        while not late and time.time() < deadline:
+            time.sleep(0.01)
+        assert [(list(b), b.arrivals) for b in late] == [
+            (["a", "b", "c"], [100.0, 100.0, 160.5])
+        ]
+
+    def test_merged_history_keeps_each_line_with_its_time(self):
+        first, second = LineStream(), LineStream()
+        with patch("nless.input.time.time", side_effect=[1.0, 2.0, 3.0]):
+            first.notify(["a"])
+            second.notify(["x"])
+            first.notify(["b"])
+        history = MergedLineStream([first, second]).history()
+        assert list(zip(history, history.arrivals)) == [
+            ("a", 1.0),
+            ("b", 3.0),
+            ("x", 2.0),
+        ]
+
+    def test_lines_without_a_recorded_time_are_not_lost(self):
+        stream = LineStream()
+        stream.lines = ["a", "b"]
+        history = stream.history()
+        assert list(history) == ["a", "b"]
+        assert len(history.arrivals) == 2
 
 
 class TestStdinLineStreamParsing:

@@ -3,7 +3,6 @@ import json
 import re
 from io import StringIO
 
-from rich.markup import escape as rich_escape
 
 from .types import Column, MetadataColumn
 
@@ -40,6 +39,7 @@ def split_line(
     columns: list[Column],
     column_positions: list[int] | None = None,
     has_computed: bool | None = None,
+    arrival: str | None = None,
 ) -> list[str]:
     """Split a line using the appropriate delimiter method.
 
@@ -50,9 +50,12 @@ def split_line(
         has_computed: Pre-computed flag for whether any column has
             computed fields (delimiter/json_ref/col_ref/substitution).
             Pass ``False`` to skip the per-row check in hot loops.
+        arrival: The row's ``_arrival`` cell, for computed columns that use
+            it.  Not part of the line, so the caller has to supply it;
+            without it such a column is empty.
 
     Returns:
-        List of fields from the line
+        List of fields from the line (the arrival cell is not among them)
     """
     if delimiter in (" ", "  ") and column_positions:
         cells = split_by_positions(line, column_positions)
@@ -66,12 +69,10 @@ def split_line(
         cells = split_csv_row(line)
     elif delimiter == "raw":
         stripped = line.rstrip("\n\r").expandtabs()
-        cells = [rich_escape(stripped) if "[" in stripped else stripped]
+        cells = [stripped]
     elif delimiter == "json":
         cells = [
-            (json.dumps(v) if isinstance(v, (dict, list)) else str(v)).replace(
-                "[", "\\["
-            )
+            json.dumps(v) if isinstance(v, (dict, list)) else str(v)
             for v in json.loads(line).values()
         ]
     elif isinstance(delimiter, re.Pattern):
@@ -99,6 +100,7 @@ def split_line(
                 or c.col_ref
                 or c.substitution
                 or c.datetime_display_fmt
+                or c.expr
                 for c in columns
             )
         )
@@ -122,8 +124,29 @@ def split_line(
     # that nested splits (split-on-split) can look up their parent.
     computed = []  # list of (insert_position, value)
     computed_values: dict[str, str] = {}
+    if arrival is not None:
+        computed_values[MetadataColumn.ARRIVAL.value] = arrival
     for i, col in enumerate(sorted_columns):
         pos = col.data_position - count_metadata_columns
+        if col.expr is not None:
+
+            def get(name: str) -> str | None:
+                if name in computed_values:
+                    return computed_values[name]
+                for c in sorted_columns:
+                    if c.name == name or c.name == name:
+                        idx = c.data_position - count_metadata_columns
+                        if c.computed or not 0 <= idx < len(cells):
+                            return None
+                        return cells[idx]
+                return None
+
+            # An expression that cannot be evaluated for this row (text
+            # where a number is needed, say) leaves the cell empty.
+            value = col.expr.text(get).replace("\t", "  ")
+            computed_values[col.name] = value
+            computed.append((pos, value))
+            continue
         if col.delimiter and col.delimiter == "json":
             json_path = col.json_ref.split(".")
             ref_cell = _find_ref_column_cell(
@@ -136,7 +159,7 @@ def split_line(
             if ref_cell is None:
                 continue
             try:
-                json_data = json.loads(ref_cell.replace("\\[", "["))
+                json_data = json.loads(ref_cell)
                 for key in json_path[1:]:
                     if isinstance(json_data, dict):
                         json_data = json_data.get(key, "")
@@ -153,7 +176,7 @@ def split_line(
                 json.dumps(json_data)
                 if isinstance(json_data, (dict, list))
                 else str(json_data)
-            ).replace("[", "\\[")
+            )
             computed_values[col.name] = value
             computed.append((pos, value))
         elif col.delimiter == "kv" and col.kv_key:
@@ -186,15 +209,17 @@ def split_line(
             if ref_cell is None:
                 continue
             match = col.delimiter.match(ref_cell)
+            # A non-match yields an empty cell, like the other computed
+            # kinds.  Omitting the cell would shorten the row, and a short
+            # row is dropped from the view as a column-count mismatch.
+            value = ""
             if match:
-                subcells = [txt.replace("\t", "  ") for txt in match.groups()]
-                value = (
-                    subcells[col.col_ref_index]
-                    if col.col_ref_index < len(subcells)
-                    else ""
-                )
-                computed_values[col.name] = value
-                computed.append((pos, value))
+                groups = match.groups()
+                # An optional group that took no part in the match is None
+                if col.col_ref_index < len(groups) and groups[col.col_ref_index]:
+                    value = groups[col.col_ref_index].replace("\t", "  ")
+            computed_values[col.name] = value
+            computed.append((pos, value))
         else:
             ref_cell = _find_ref_column_cell(
                 col.col_ref,

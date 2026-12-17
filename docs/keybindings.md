@@ -68,9 +68,68 @@ nless uses vi-like keybindings. Press `?` inside the app to view this reference.
 | Key | Action |
 |-----|--------|
 | `U` | Mark the selected column as part of a composite key to group records by, adding a `count` column pinned to the left |
-| `enter` | While over a composite key column, dive into the data behind the pivot |
+| `enter` | While over a composite key column, dive into the data behind the pivot: exactly the rows that group counted (the whole key, case and all) |
+
+| `:bucket time 5m` | Group rows into five-minute stretches by a column of timestamps, in time order (see [Time buckets](#time-buckets)) |
+| `:agg sum(col), avg(col)` | In a pivot, add a column per group: `sum`, `avg`, `min`, `max` or `distinct` of a column (see [Aggregates per group](#aggregates-per-group)) |
 
 When a pivot is active, the view focuses on just the key columns and `count`. If new data streams in, all columns are automatically revealed so you can see the full row detail alongside the updated counts.
+
+### Aggregates per group
+
+A pivot counts the rows of each group. `:agg` adds other figures about the same rows, each as a column after the key columns:
+
+```
+:agg sum(amount)
+:agg sum(amount), avg(amount), min(amount), max(amount), distinct(region)
+```
+
+It opens a new buffer, like a filter does. The columns sort like any other (`s`, or `:sort sum(amount) desc`), update as rows arrive, and `enter` on a group still opens the rows behind it.
+
+- `sum`, `avg`, `min` and `max` use the cells that are numbers, and add them as decimals: the sum is exactly the sum of the cells as written. `avg` is rounded to four more decimal places than the cells have, and at least six.
+- **A cell that is not a number is left out, and nless says so.** When the view opens you get a warning such as `sum(amount): 32 cells are not numbers and are left out (in 10 groups, e.g. '$5')`. [Row accounting](#row-accounting) (`=`) repeats it and also counts the empty cells that were left out. Whether a cell is a number is decided cell by cell, not from the column's type, so a few stray values can't change how the rest are read.
+- A group with no number at all shows an empty cell, not `0`.
+- `distinct` counts the different values in the group. An empty cell is one of them.
+- A filter can't be applied to `count` or an aggregate column, because they're worked out after the rows have been filtered. Filter the rows first, or sort by the column.
+- Removing the last key column (`U` on it) removes the aggregates with the grouping.
+
+### Time buckets
+
+`:bucket <column> <size>` counts rows per stretch of time, using a column of timestamps:
+
+```
+:bucket time 5m
+```
+
+```
+ count │ time_5m
+ ──────┼─────────────────────
+    41 │ 2026-03-09 13:55:00
+   112 │ 2026-03-09 14:00:00
+    97 │ 2026-03-09 14:05:00
+```
+
+It adds a column named after the column and the size (`time_5m`) that holds the start of the bucket each row falls in, groups by it and sorts in time order. The result is an ordinary pivot: `enter` on a bucket opens the rows it counted, `:agg sum(latency), max(latency)` adds figures per bucket, counts keep up as rows arrive, and [row accounting](#row-accounting) (`=`), the [recipe panel](#how-a-view-was-built) (`V`) and [`:recipe`](#recipes) work as they do for any other pivot. Run it on a view that is already grouped to add the bucket to the key, for example errors per status per hour.
+
+The size is a number and a unit, `s`, `m`, `h` or `d`, and units can be combined (`1h30m`). **It must divide a day evenly**, so that buckets start at midnight: `10s`, `1m`, `5m`, `15m`, `1h`, `6h` and `1d` are fine, `7m` and `2d` are refused.
+
+The same file gives the same buckets on every machine and on every day:
+
+- **The clock time written in the cell is what is rounded down.** nless never converts it to the machine's time zone. A UTC offset written in the cell is kept: `2026-03-09T14:07:31+02:00` is in the bucket `2026-03-09 14:05:00+02:00`, and `Z` or `+00:00` is shown as `Z`. Two rows written with different offsets are therefore in different buckets, even when they are the same moment.
+- **A Unix time is read as UTC**, in seconds (10 digits, with or without a fraction) or milliseconds (13 digits): `1773065251` is in `2026-03-09 14:05:00Z`.
+- **A syslog time has no year, and neither has its bucket**: `Mar  9 14:07:31` is in `Mar 09 14:05:00`. nless does not guess the year. These buckets sort as text, so a log that spans several months is not in time order.
+- The other formats read are `2026-03-09 14:07:31` (with `T`, a fraction or an offset, or the date alone), `2026/03/09 14:07:31` and the web server log form `09/Mar/2026:14:07:31 +0200`.
+- **A cell that is not a timestamp is not dropped.** Its bucket is empty, those rows are a group of their own at the top, and nless warns with the number of rows when the view opens. Row accounting repeats the count.
+
+Buckets follow each other without overlapping, and a stretch of time in which nothing happened has no row.
+
+**When the data has no timestamp of its own, bucket by arrival.** `:bucket _arrival 1m` groups rows by when nless read them, and `_arrival` does not have to be on screen (`A`). This suits a live stream, such as `kubectl get events -w`, whose rows only say how old they are. Three things are different from a column of the data:
+
+- **Arrival times are UTC**, like the `_arrival` column itself, and neither shows an offset.
+- **A file is read when it is opened**, so all its rows land in one or two buckets. The same goes for the lines a stream had already written before nless started reading.
+- **The buckets belong to this run.** Row accounting recounts them, because nless keeps the time each line was read, but reading the same data again gives other times. `:recipe` therefore refuses such a view, and a saved session that is opened again has new arrival times.
+
+`:bucket` is short for a computed column and a group key. `bucket(time, '5m')` is a function in [expressions](#expressions), so `:let slot = bucket(time, '5m')` followed by `U` on `slot` builds the same view under a name of your choosing, and `:where bucket(time, '1h') == '2026-03-09 14:00:00'` keeps one hour.
 
 ## Filtering
 
@@ -82,6 +141,7 @@ When a pivot is active, the view focuses on just the key columns and `count`. If
 | `E` | Exclude the current column by the highlighted cell |
 | `\|` | Filter ALL columns and prompt for a filter |
 | `&` | Apply the current search as a filter across all columns |
+| `:where <condition>` | Filter by an expression over several columns, e.g. `:where latency > 500 && status != 200` (see [Expressions](#expressions)) |
 | `@` | Set a time window to show only recent rows (e.g. `5m`, `1h`, `30s`). Append `+` for rolling mode (e.g. `5m+`). Prefix with a column name to filter by parsed timestamps (e.g. `timestamp 5m`). Use `->` to convert a column's format (e.g. `timestamp -> relative`, `ts -> UTC>US/Eastern %H:%M`) |
 
 ## Searching & Highlighting
@@ -101,6 +161,90 @@ When a pivot is active, the view focuses on just the key columns and `count`. If
 |-----|--------|
 | `s` | Toggle ascending/descending sort on the current column |
 | `a` | Show aggregations for the current column (count, distinct, sum, avg, min, max) |
+| `=` | Row accounting: recount the view from its source lines and show where every line went |
+| `V` | Recipe panel: how this view was built, step by step |
+
+### How a column is ordered
+
+A column is read as numbers, dates or text from its first 100 rows.
+
+- **Numbers and dates**: empty cells first, then the values in order, then any cells that are not a number (or a date) in text order. A cell counts as a number when it is written as one: `007`, `-3`, `.5`, `5.`, `1e3`, or with thousands separators, `1,200`. `$5`, `12,34`, `5%`, `0x10`, `NaN` and `inf` are text.
+- **Text**: empty cells first, then natural order without regard to case, so `Ops-2` comes before `Ops-10`.
+- Descending is ascending reversed. Rows that tie stay in the order they arrived.
+
+`--no-tui -s` gives the same order.
+
+### Aggregations are exact
+
+`a` adds up decimal numbers as decimals: `0.1` + `0.2` is `0.3`, and a sum of large integers keeps every digit. A figure that had to be rounded to fit is marked with `≈`. Cells that are not numbers are left out of the sum and counted (`6 non-numeric skipped`).
+
+### Row accounting
+
+`=` answers the question *"do these numbers add up?"* nless takes the source lines and the view's definition (delimiter, columns, filters, grouping), counts again from scratch, and compares the result with what the view shows:
+
+```
+1,004 lines read from the input
+  −1 header  → 1,003 left
+  −2 not parsed into columns, 1 of them blank  → 1,001 left
+      e.g. broken line
+  −200 filter status =~ /200/  → 801 left
+  801 rows → 3 groups by domain
+  note: extract 'domain': 1 of 801 rows did not match the pattern and have an empty value
+✓ reconciles: view shows 3 groups, counts sum to 801
+```
+
+Every source line lands in exactly one place: a header, a line that didn't parse, a row removed by a named filter, or a row in the view. For grouped views the counts must also sum to the rows that reached the grouping step, group by group. [Aggregates](#aggregates-per-group) are recounted too: each group's cells are gathered again from the source lines and the figures compared with the ones on screen.
+
+- **✓ reconciles** means the recount agrees with the view.
+- **✗ DOES NOT RECONCILE** is shown as an error and lists what differs. Treat the view's numbers as wrong and please report it.
+- **? not verified** means part of the view can't be recounted, and says which part. This applies to time windows and to pattern filters (`f`, `:filter`) on the arrival-time or source columns. Expressions that use `_arrival`, including [time buckets](#time-buckets), are recounted.
+
+### How a view was built
+
+`V` opens a panel that says how the view in front of you was built. nless reads it off the view itself, so it is the same for a view you built by hand, one an agent built, and one that was changed after it was opened:
+
+```
+How this view was built  slow requests
+
+Source
+  /data/requests.csv, 241 lines, comma-separated
+
+Steps
+  1. extract domain from email via /.*@(?P<domain>.+)/
+  2. compute slow = latency > 600
+  3. exclude host ~ /h0/
+  4. where domain != 'mail.net'
+  5. group by domain, slow
+  6. aggregate sum(latency), distinct(host)
+  7. sort by sum(latency) ▼
+
+Derived columns
+  domain          from email, by /.*@(?P<domain>.+)/
+  slow            = latency > 600
+  sum(latency)    sum of latency, per group
+  distinct(host)  distinct values of host, per group
+
+Rows
+  241 lines read from the input
+    −1 header  → 240 left
+    −60 filter host !~ /h0/  → 180 left
+    −60 filter where domain != 'mail.net'  → 120 left
+    120 rows → 4 groups by domain, slow
+  ✓ reconciles: view shows 4 groups, counts sum to 120
+
+Export
+  :recipe [path] writes this as a replayable file
+```
+
+- **Source** is where the rows come from and how the lines are split.
+- **Steps** are listed in the order nless applies them: columns that are worked out first, then filters in the order they were added, then grouping, aggregates and sorting. Columns you hid and the current search come last.
+- **Derived columns** lists every column that isn't in the source, with the column it comes from and how.
+- **Rows** is the [row accounting](#row-accounting) for the view. It is counted after the panel opens, so on a large input it shows `counting…` for a moment.
+- The last block says whether the view can be saved as a [recipe](#recipes), and if not, why.
+
+`y` copies the panel as text. `j`/`k` scroll, and `q` or `Esc` closes it.
+
+The recount shares nless's line parser, so it checks the pipeline (streaming, caching, grouping), not how a line is split into columns. It runs in the background and costs one pass over the input.
 
 ## Output
 
@@ -108,6 +252,52 @@ When a pivot is active, the view focuses on just the key columns and `count`. If
 |-----|--------|
 | `W` | Prompt for a file to write the current buffer to — format is inferred from extension (`.csv`, `.tsv`, `.json`, `.jsonl`, `.txt`, `.log`); `-` writes CSV to stdout |
 | `y` | Copy the contents of the currently highlighted cell to the clipboard |
+| `:recipe [path]` | Export the view as a recipe: a file that rebuilds it from the input without the TUI |
+
+### Recipes
+
+A recipe is how you hand someone a result they can reproduce. `:recipe` writes a small JSON file describing how the current view is made from its input: the delimiter, the extracted and computed columns, the filters, the grouping, the sort and the visible columns. It holds no rows from your data.
+
+```
+:recipe slow-requests.recipe.json
+```
+
+Rebuild the view from the file alone:
+
+```bash
+nless --replay slow-requests.recipe.json                 # the input it was exported from
+nless --replay slow-requests.recipe.json other.csv       # another file
+cat other.csv | nless --replay slow-requests.recipe.json -   # standard input
+nless --replay slow-requests.recipe.json -o json > out.jsonl
+```
+
+Replay runs the same code the TUI runs, writes the table to stdout, and reports three checks on stderr:
+
+```
+nless: replayed 'slow by domain' against /data/requests.csv
+  ✓ input matches the recording: 200,001 lines, sha256 1fe691f8c782…
+  ✓ reconciles: view shows 3 groups, counts sum to 147,328
+  ✓ result matches the recording: 3 rows, sha256 b5c3725f6cee…
+```
+
+- **Input.** The recipe records the input's line count and sha256 (for a plain UTF-8 file with Unix line endings this is what `sha256sum` prints), along with its path and size. If the input has changed, replay says so and carries on: the table then describes the new input.
+- **Rows.** Replay runs [row accounting](#row-accounting) on what it built. If the rows don't add up, it writes no table.
+- **Result.** The recipe records the row count and sha256 of the table you exported. If the input is the same and the result is not, replay writes no table and exits with an error. It also says what it can about why: steps that aren't the ones you exported, the first step that left a different number of rows, cells that were left out of a total in one run and not the other, and the two nless versions:
+
+    ```
+      ✗ result differs from the recording although the input is the same: 3 rows, sha256 b381fbe3ecd0… (recorded 3 rows, sha256 c9cf3b4d6048…)
+          in the recording but not now: sum(amount): 1 cell is not a number and is left out (in 1 group, e.g. '1,200')
+          exported by nless 1.17.0; this is nless 1.18.0
+      ✗ no table written
+    ```
+
+| Exit status | Meaning |
+|---|---|
+| `0` | Table written. The input may differ from the recording; stderr says if it does. |
+| `1` | The recipe couldn't be read or doesn't fit the input (a missing column, for example). |
+| `2` | The view was built but couldn't be verified. No table is written. |
+
+A recipe describes one view built from one input. `:recipe` refuses, and lists why, when the view uses something a recipe can't describe yet: columns taken from JSON fields or split by a column delimiter, substitutions (`s/…/…/`), a column type set by hand, converted timestamps, time windows, merged files, an excluded-lines tab, expressions that use the arrival time, or the arrival-time or source column on screen. It exports the view as it stands, so for input that is still arriving the recipe records the lines read so far.
 
 ## Shell Commands
 
@@ -174,7 +364,12 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `sort <col> [asc\|desc]` | | Sort by column name (cycles if no direction given) |
 | `filter <col> <pat>` | `f` | Filter column by pattern |
 | `exclude <col> <pat>` | `e` | Exclude matches from column |
+| `where <condition>` | | Keep rows that meet a condition, e.g. `where latency > 500 && status != 200` (see [Expressions](#expressions)) |
+| `let <name> = <expr>` | `add-column` | Add a column computed from other columns, e.g. `let secs = latency / 1000` |
+| `agg <fn>(<col>), ...` | `aggregate` | In a pivot, add [aggregates per group](#aggregates-per-group), e.g. `agg sum(amount), avg(amount)` |
+| `bucket <col> <size>` | | Group rows into [time buckets](#time-buckets) by a column of timestamps, e.g. `bucket time 5m`, or by when each row was read: `bucket _arrival 5m` |
 | `w [path]` | `write` | Write buffer to file (prompts if no path) |
+| `recipe [path]` | | Export the view as a [recipe](#recipes) that `nless --replay` rebuilds (default path: `<input name>.recipe.json`) |
 | `o <path>` | `open` | Open file in a new group |
 | `q` | `quit` | Close buffer or quit |
 | `q!` | `quit!` | Pipe to stdout and exit |
@@ -188,6 +383,44 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `delmark <a-z>` | `delmarks` | Delete mark(s) (e.g. `:delmark a` or `:delmark abc`) |
 | `delmarks!` | | Delete all marks |
 | `help` | | Show the help screen |
+
+### Expressions
+
+`:where` and `:let` take an expression over the columns of a row. Each opens a new buffer, like the other filters.
+
+```
+:where latency > 500 && status != 200
+:where contains(lower(msg), "timeout") or code =~ "^5"
+:let seconds = latency / 1000
+:let slow = latency > 500
+```
+
+| Syntax | Meaning |
+|--------|---------|
+| `latency`, `` `response time` `` | A column. Use backticks when the name has spaces or punctuation. Names ignore case. |
+| `500`, `1.5`, `"text"`, `'text'` | A number, or quoted text (no escapes; use the other quote to include one) |
+| `+` `-` `*` `/` | Arithmetic. It is exact decimal arithmetic: `0.1 + 0.2` is `0.3`. |
+| `==` `!=` `<` `<=` `>` `>=` | Comparison (`=` also means `==`) |
+| `=~` `!~` | Matches / does not match a quoted regex, ignoring case, like the `f` filter |
+| `&&` `\|\|` `!` | And, or, not. The words `and`, `or`, `not` work too. |
+| `contains(a, b)` `startswith(a, b)` `endswith(a, b)` | Text tests, case-sensitive |
+| `len(a)` `upper(a)` `lower(a)` | Text length and case |
+| `abs(x)` `round(x, digits)` | `round` rounds halves away from zero, as a spreadsheet does |
+| `bucket(time, '5m')` | The start of the [time bucket](#time-buckets) a timestamp falls in, as text. Unknown when the cell is not a timestamp. |
+
+How values are compared:
+
+- A column compared with a number is compared as a number: `status != 200`.
+- A column compared with quoted text is compared as text, exactly: `zip == "01234"`, `date >= "2026-01-01"`.
+- Two columns are compared as numbers when both cells are numbers, otherwise as text.
+- A cell may have thousands separators: `1,234` is 1234. In the expression itself, write the number without them. `$5`, `12%`, `5ms` and `12,34` are text.
+
+Expressions are strict, so a wrong number is never produced quietly:
+
+- Mistakes are rejected when you press Enter. For example `status > "500"` is refused, because quoted text would be compared alphabetically (where `1000` sorts before `500`).
+- When a row can't be evaluated (text or an empty cell where a number is needed, or division by zero), the result is unknown. `:where` leaves that row out and `:let` leaves the cell empty. nless warns you when this happens, and [row accounting](#row-accounting) (`=`) reports how many rows it affected, with examples.
+- A cell that isn't a number is never equal to a number, so `status != 200` keeps a row whose status is `n/a`. Whether it is greater or less is unknown, so `status > 200` leaves that row out and reports it.
+- Of the columns nless adds itself, `_arrival` (when the row was read, in UTC) can be used in expressions, e.g. `bucket(_arrival, '1m')`. `count`, `_source` and [aggregate](#aggregates-per-group) columns can't.
 
 ---
 
@@ -289,6 +522,8 @@ The menu bar provides mouse-driven access to all major actions. Click a menu lab
 | Toggle arrival timestamps |
 | Toggle tail mode |
 | Column aggregations |
+| Row accounting |
+| How this view was built |
 | View excluded lines |
 | Reset highlights |
 | Select theme |
