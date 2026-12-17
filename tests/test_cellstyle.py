@@ -14,6 +14,7 @@ import threading
 from collections import Counter
 
 import pytest
+from rich.style import Style
 
 from nless.batch import _run_batch_inner
 from nless.cellstyle import StyledCell, cell_text, with_base, with_spans, without_base
@@ -79,10 +80,24 @@ class TestStyledCell:
         styled = with_base(with_spans(text, [(0, 1, "reverse")]), "green")
         assert cell_text(styled).plain == text
 
+    @staticmethod
+    def _rendered(cell) -> list[tuple[str, str]]:
+        # What the table and raw pager draw: they call Text.render directly.
+        from rich.console import Console
+
+        return [(s.text, str(s.style)) for s in cell_text(cell).render(Console())]
+
     def test_styles_are_drawn(self):
-        drawn = cell_text(with_base(with_spans("abc", [(1, 2, "bold")]), "green"))
-        assert str(drawn.style) == "green"
-        assert [(s.start, s.end, str(s.style)) for s in drawn.spans] == [(1, 2, "bold")]
+        cell = with_base(with_spans("abc", [(1, 2, "bold")]), "green")
+        assert self._rendered(cell) == [
+            ("a", "green"),
+            ("b", "bold green"),
+            ("c", "green"),
+        ]
+
+    def test_a_base_without_spans_is_drawn(self):
+        # A new row with no search or highlight match: only the base style.
+        assert self._rendered(with_base("abc", "green")) == [("abc", "green")]
 
     def test_writers_see_only_the_text(self):
         cell = with_base("a [b], c", "green")
@@ -308,6 +323,15 @@ class TestHighlightsLeaveTheTextAlone:
             assert last[1] == "[new] row"
             assert last[1].base == buf._get_theme().highlight
             assert "[new] row" in _drawn(buf)
+            view = buf.query_one(".nless-view")
+            green = Style.parse(buf._get_theme().highlight).color
+            drawn_new = [
+                seg
+                for y in range(len(view.rows) + 2)
+                for seg in view.render_line(y)
+                if "[new] row" in seg.text
+            ]
+            assert drawn_new and all(seg.style.color == green for seg in drawn_new)
 
             buf.action_reset_highlights()
             await s.pilot.pause()

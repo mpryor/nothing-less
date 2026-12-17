@@ -72,7 +72,12 @@ def cell_text(cell: object) -> Text:
     """
     if type(cell) is not StyledCell:
         return Text(str(cell))
-    text = Text(str(cell), style=cell.base or "")
+    text = Text(str(cell))
+    # The base goes in as a span, not as ``Text(style=...)``: the table and
+    # the raw pager draw with ``Text.render()``, which leaves the text's own
+    # style for its caller to apply, so a base without spans was never drawn.
+    if cell.base:
+        text.stylize(cell.base)
     for start, end, style in cell.spans:
         text.stylize(style, start, end)
     return text
