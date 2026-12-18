@@ -1478,7 +1478,8 @@ mod tests {
         assert_eq!(kv_value(r#"a=1 b='xy'"#, "b"), "xy");
         assert_eq!(parse_duration("90"), Some(5400.0));
         assert_eq!(parse_duration("1h30m garbage"), Some(5400.0));
-        assert_eq!(parse_duration("inf"), None);
+        // Python: float("inf") * 60
+        assert_eq!(parse_duration("inf"), Some(f64::INFINITY));
         let re = FRegex::new(r"(?P<w>\w+)-(\d)").unwrap();
         let c = re.captures("ab-1").unwrap().unwrap();
         assert_eq!(expand_py_repl(&c, r"\2:\g<w>\\"), r"1:ab\");
