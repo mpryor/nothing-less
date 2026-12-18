@@ -81,7 +81,7 @@ impl Parse {
     /// How the status bar names the delimiter.
     pub fn label(&self) -> Option<String> {
         let d = self.delimiter()?;
-        Some(self.name.clone().unwrap_or_else(|| d.label()))
+        Some(self.name.clone().unwrap_or_else(|| d.display()))
     }
 
     pub fn raw_mode(&self) -> bool {
@@ -426,7 +426,7 @@ pub fn try_auto_switch(data: &mut Data, p: &mut Parse, buf: &Buffer, notes: &mut
     };
     // the line index of the new header: the first bad line with its text
     let new_header_ix = t.rejected.iter().map(|(i, _)| *i).find(|&i| data.lines.get(i as usize) == new_header)?;
-    let old_label = p.label().unwrap_or_default();
+    let old_label = cur.delim.display();
     let mut plan: Vec<u32> = t.plan.clone();
     let follow_from = t.follow_from;
     let repeat = t.repeat_header.clone();
@@ -458,7 +458,7 @@ pub fn try_auto_switch(data: &mut Data, p: &mut Parse, buf: &Buffer, notes: &mut
     nb.add_metadata_columns(p.merged);
     notes.flash = Some(format!(
         "Switched delimiter to {} ({n_bad} rows failed with {old_label})",
-        sp.delim.label()
+        sp.delim.display()
     ));
     Some(nb)
 }

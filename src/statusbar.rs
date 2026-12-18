@@ -13,7 +13,6 @@ const SEP: &str = r"(?:\[[\w#/]+\])?\|(?:\[[\w#/]+\])?";
 static SEP_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(\s*({SEP})\s*){{2,}}")).unwrap());
 static SEP_LEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^\s*{SEP}")).unwrap());
 static SEP_TRAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"{SEP}\s*$")).unwrap());
-static VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{(\w+)\}").unwrap());
 
 /// Every `{var}` the format may use, with its text for this frame.
 fn vars(app: &App) -> Vec<(String, String)> {
@@ -36,11 +35,11 @@ fn vars(app: &App) -> Vec<(String, String)> {
     let stream = &app.streams[t.stream];
     let (rows, cols) = (t.rows(), t.buf.as_ref().map_or(0, |b| b.visible().len()));
     let (row, col) = (if rows > 0 { t.row + 1 } else { 0 }, if cols > 0 { t.col + 1 } else { 0 });
-    put("row", commas(row));
-    put("rows", commas(rows));
+    put("row", row.to_string());
+    put("rows", rows.to_string());
     put("col", col.to_string());
     put("cols", cols.to_string());
-    put("position", format!("[bold]Row[/bold]: {}/{} [bold]Col[/bold]: {col}/{cols}", commas(row), commas(rows)));
+    put("position", format!("[bold]Row[/bold]: {row}/{rows} [bold]Col[/bold]: {col}/{cols}"));
     let b = t.buf.as_ref();
     put(
         "sort",
@@ -52,7 +51,7 @@ fn vars(app: &App) -> Vec<(String, String)> {
         "filter",
         b.filter(|b| !b.filters.is_empty())
             .map(|b| {
-                let parts: Vec<String> = b.filters.iter().map(|f| esc(&crate::actions::filter_label(f))).collect();
+                let parts: Vec<String> = b.filters.iter().map(|f| esc(&filter_text(f))).collect();
                 format!("[bold]Filter[/bold]: {}", parts.join(", "))
             })
             .unwrap_or_default(),
@@ -62,6 +61,9 @@ fn vars(app: &App) -> Vec<(String, String)> {
         t.search
             .as_ref()
             .map(|s| {
+                if t.loading.as_ref().is_some_and(|(r, _)| r == "Searching") {
+                    return format!("[bold]Search[/bold]: '{}'", esc(&s.pattern));
+                }
                 let i = s.idx.map_or(0, |i| i + 1);
                 format!("[bold]Search[/bold]: '{}' ({i} / {} matches)", esc(&s.pattern), commas(s.matches.len()))
             })
@@ -79,8 +81,11 @@ fn vars(app: &App) -> Vec<(String, String)> {
         "time_window",
         b.and_then(|b| b.window.as_ref())
             .map(|w| {
-                let col = w.column.clone().unwrap_or_else(|| "arrival".into());
-                format!("[bold]Window[/bold]: {} ({}) ", crate::actions::format_window(Some(w)), esc(&col))
+                let text = crate::actions::format_window(Some(w));
+                match &w.column {
+                    Some(c) => format!("[bold]Window[/bold]: {text} ({}) ", esc(c)),
+                    None => format!("[bold]Window[/bold]: {text} "),
+                }
             })
             .unwrap_or_default(),
     );
@@ -90,7 +95,12 @@ fn vars(app: &App) -> Vec<(String, String)> {
     put("behind", if behind { "[yellow]⚠[/yellow] ".into() } else { String::new() });
     put(
         "pipe",
-        if app.pipe_out { format!("[bold]⇥ Pipe ({} rows)[/bold] · Q to send ", commas(rows)) } else { String::new() },
+        if app.pipe_out {
+            let info = if rows > 0 { format!(" ({} rows)", commas(rows)) } else { String::new() };
+            format!("[bold]⇥ Pipe{info}[/bold] · Q to send ")
+        } else {
+            String::new()
+        },
     );
     put(
         "tailing",
@@ -98,8 +108,12 @@ fn vars(app: &App) -> Vec<(String, String)> {
     );
     let loading = if let Some((reason, _)) = &t.loading {
         let frame = SPINNER[(app.frame as usize / 2) % SPINNER.len()];
-        let buffered = stream.data.lines.len().saturating_sub(b.map_or(0, |b| b.seen));
-        format!("| [bold][status_loading]{frame} {} ({} buffered)[/][/bold] ", esc(reason), commas(buffered))
+        let pending = stream.data.lines.len().saturating_sub(rows);
+        if pending > 0 {
+            format!("| [bold][status_loading]{frame} {} ({} buffered)[/][/bold] ", esc(reason), commas(pending))
+        } else {
+            format!("| [bold][status_loading]{frame} {}[/][/bold] ", esc(reason))
+        }
     } else if let Some((msg, _)) = &t.flash {
         format!("| [green]✔[/green] [status_loading]{}[/] ", esc(msg))
     } else {
@@ -113,16 +127,116 @@ fn esc(s: &str) -> String {
     crate::markup::escape(s)
 }
 
+/// `str.format(**vars)`: `{name}`, `{name:spec}`, `{{` and `}}`.  None
+/// where Python raises (an unknown name, a stray brace, a bad spec).
 fn fill(fmt: &str, vars: &[(String, String)]) -> Option<String> {
-    let mut missing = false;
-    let out = VAR.replace_all(fmt, |c: &regex::Captures| match vars.iter().find(|(k, _)| k == &c[1]) {
-        Some((_, v)) => v.clone(),
-        None => {
-            missing = true;
-            String::new()
+    let mut out = String::with_capacity(fmt.len() + 64);
+    let mut it = fmt.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '{' if it.peek() == Some(&'{') => {
+                it.next();
+                out.push('{');
+            }
+            '}' if it.peek() == Some(&'}') => {
+                it.next();
+                out.push('}');
+            }
+            '}' => return None,
+            '{' => {
+                let mut field = String::new();
+                loop {
+                    match it.next()? {
+                        '}' => break,
+                        '{' => return None,
+                        ch => field.push(ch),
+                    }
+                }
+                let (name, spec) = match field.split_once(':') {
+                    Some((n, sp)) => (n, Some(sp)),
+                    None => (field.as_str(), None),
+                };
+                let (name, conv) = match name.split_once('!') {
+                    Some((n, cv)) => (n, Some(cv)),
+                    None => (name, None),
+                };
+                let value = &vars.iter().find(|(k, _)| k == name)?.1;
+                let value = match conv {
+                    None | Some("s") => value.clone(),
+                    Some("r") | Some("a") => crate::batch::py_repr(value),
+                    _ => return None,
+                };
+                out.push_str(&format_spec(&value, spec.unwrap_or(""))?);
+            }
+            ch => out.push(ch),
         }
-    });
-    (!missing).then(|| out.into_owned())
+    }
+    Some(out)
+}
+
+/// A string's format spec: `[[fill]align][width][.precision][s]`.
+fn format_spec(v: &str, spec: &str) -> Option<String> {
+    if spec.is_empty() {
+        return Some(v.to_string());
+    }
+    let chars: Vec<char> = spec.chars().collect();
+    let mut i = 0;
+    let (mut fill, mut align) = (' ', '<');
+    let is_align = |c: char| matches!(c, '<' | '>' | '^');
+    if chars.len() >= 2 && is_align(chars[1]) {
+        fill = chars[0];
+        align = chars[1];
+        i = 2;
+    } else if !chars.is_empty() && is_align(chars[0]) {
+        align = chars[0];
+        i = 1;
+    }
+    let mut width = String::new();
+    while i < chars.len() && chars[i].is_ascii_digit() {
+        width.push(chars[i]);
+        i += 1;
+    }
+    let mut precision = None;
+    if i < chars.len() && chars[i] == '.' {
+        i += 1;
+        let mut p = String::new();
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            p.push(chars[i]);
+            i += 1;
+        }
+        precision = Some(p.parse::<usize>().ok()?);
+    }
+    if i < chars.len() && chars[i] == 's' {
+        i += 1;
+    }
+    if i != chars.len() {
+        return None;
+    }
+    let v: String = match precision {
+        Some(p) => v.chars().take(p).collect(),
+        None => v.to_string(),
+    };
+    let width: usize = if width.is_empty() { 0 } else { width.parse().ok()? };
+    let n = v.chars().count();
+    if n >= width {
+        return Some(v);
+    }
+    let pad = width - n;
+    let f = |k: usize| fill.to_string().repeat(k);
+    Some(match align {
+        '>' => format!("{}{v}", f(pad)),
+        '^' => format!("{}{v}{}", f(pad / 2), f(pad - pad / 2)),
+        _ => format!("{v}{}", f(pad)),
+    })
+}
+
+/// The status bar's filter text: `col='text'`, `any='text'`, `where …`.
+fn filter_text(f: &crate::buffer::Filter) -> String {
+    if let Some(e) = &f.expr {
+        return format!("where {}", e.source);
+    }
+    let p = f.pattern.as_ref().map(|p| p.as_str().trim_start_matches("(?i)").to_string()).unwrap_or_default();
+    format!("{}{}='{p}'", if f.exclude { "!" } else { "" }, f.column.as_deref().unwrap_or("any"))
 }
 
 pub fn post_process(s: &str) -> String {
@@ -154,6 +268,15 @@ pub fn build(app: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_like_python() {
+        let v = vec![("rows".to_string(), "42".to_string())];
+        assert_eq!(fill("{{x}} {rows:>5}|{rows:*^6}|{rows:.1}", &v).unwrap(), "{x}    42|**42**|4");
+        assert!(fill("{nope}", &v).is_none());
+        assert!(fill("{rows", &v).is_none());
+        assert!(fill("rows}", &v).is_none());
+    }
 
     #[test]
     fn collapses_separators() {

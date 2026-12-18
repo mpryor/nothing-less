@@ -62,6 +62,20 @@ impl Delimiter {
         }
     }
 
+    /// `_format_delimiter_label`: the status bar's and messages' name.
+    pub fn display(&self) -> String {
+        match self {
+            Delimiter::Str(s) if s == "," => "csv".into(),
+            Delimiter::Str(s) if s == "\t" => "tab".into(),
+            Delimiter::Str(s) => s.clone(),
+            Delimiter::Space => "space".into(),
+            Delimiter::DoubleSpace => "space+".into(),
+            Delimiter::Raw => "raw".into(),
+            Delimiter::Json => "json".into(),
+            Delimiter::Regex { pattern, .. } => format!("regex({pattern})"),
+        }
+    }
+
     pub fn regex(pattern: &str) -> anyhow::Result<Delimiter> {
         let re = Regex::new(&format!("^(?:{})", to_rust_regex(pattern)))?;
         Ok(Delimiter::Regex { pattern: pattern.to_string(), re: Box::new(re) })
