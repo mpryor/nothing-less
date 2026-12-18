@@ -242,7 +242,7 @@ fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
     let accent = color(app, "accent");
     let g = app.group();
     let mut spans = vec![];
-    let mut under = vec![];
+    let mut hl = None;
     let mut x = r.x;
     for (i, t) in g.tabs.iter().enumerate() {
         let name = if i == 0 && app.groups.len() == 1 { group_label(app, g) } else { t.name.clone() };
@@ -254,15 +254,35 @@ fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
         let st = if cur { Style::default().add_modifier(Modifier::BOLD) } else { Style::default().fg(color(app, "muted")) };
         spans.push(Span::styled(num, Style::default().fg(accent)));
         spans.push(Span::styled(label, st));
-        under.push(Span::styled(
-            if cur { "━".repeat(w as usize) } else { "─".repeat(w as usize) },
-            Style::default().fg(if cur { accent } else { color(app, "muted") }),
-        ));
+        if cur {
+            // the underline marks the label, not its padding
+            hl = Some(((x - r.x + 1) as usize, (x - r.x + w - 1) as usize));
+        }
         x += w;
     }
     hits.tab_row = r.y;
     f.render_widget(Paragraph::new(Line::from(spans)), Rect::new(r.x, r.y, r.width, 1));
+    let bg = Style::default().fg(color(app, "muted")).add_modifier(Modifier::DIM);
+    let under = underline_bar(r.width as usize, hl, Style::default().fg(accent), bg);
     f.render_widget(Paragraph::new(Line::from(under)), Rect::new(r.x, r.y + 1, r.width, 1));
+}
+
+/// Textual's `Bar` with a whole-cell highlight `[start, end)`: the plain
+/// bar runs to a `╸` before the highlight and resumes after a `╺`.
+fn underline_bar(width: usize, hl: Option<(usize, usize)>, on: Style, off: Style) -> Vec<Span<'static>> {
+    let Some((start, end)) = hl.map(|(a, b)| (a, b.min(width))).filter(|(a, b)| a < b) else {
+        return vec![Span::styled("━".repeat(width), off)];
+    };
+    let mut v = vec![Span::styled("━".repeat(start.saturating_sub(1)), off)];
+    if start > 0 {
+        v.push(Span::styled("╸", off));
+    }
+    v.push(Span::styled("━".repeat(end - start), on));
+    if end < width {
+        v.push(Span::styled("╺", off));
+        v.push(Span::styled("━".repeat(width - end - 1), off));
+    }
+    v
 }
 
 // ------------------------------------------------------------------ table
@@ -631,40 +651,56 @@ fn draw_status(f: &mut Frame, app: &App, r: Rect) {
     f.render_widget(Paragraph::new(to_line(&text, Style::default())), r);
 }
 
+/// Textual's `Toast`: 60 wide (at most half the screen), an outer `▌`
+/// on the left in the severity's color, padding 1, the panel background,
+/// stacked bottom-right with a row between toasts.
 fn draw_toasts(f: &mut Frame, app: &App, r: Rect) {
     let mut y = r.bottom();
-    let w = (r.width / 2).clamp(20, 60);
+    let w = 60.min(r.width / 2).max(10);
+    let bg = color(app, "row_even_bg");
+    let base = Style::default().bg(bg);
     for t in app.toasts.iter().rev() {
-        let inner_w = w.saturating_sub(2).max(1) as usize;
-        let mut lines: Vec<Line> = vec![];
+        let text_w = w.saturating_sub(3).max(1) as usize;
+        let c = match t.severity {
+            Severity::Info => Color::Rgb(0x4e, 0xbf, 0x71),
+            Severity::Warning => Color::Rgb(0xff, 0xa6, 0x2b),
+            Severity::Error => Color::Rgb(0xba, 0x3c, 0x5b),
+        };
+        let mut body: Vec<Line> = vec![];
         if !t.title.is_empty() {
-            lines.push(Line::from(Span::styled(t.title.clone(), Style::default().add_modifier(Modifier::BOLD))));
+            for l in wrap_plain(&t.title, text_w) {
+                body.push(Line::from(Span::styled(l, base.fg(c).add_modifier(Modifier::BOLD))));
+            }
         }
         for l in t.text.split('\n') {
-            lines.push(to_line(l, Style::default()));
+            let line = to_line(l, base);
+            if line.width() <= text_w {
+                body.push(line);
+            } else {
+                for part in wrap_plain(&crate::markup::plain(l), text_w) {
+                    body.push(Line::from(Span::styled(part, base)));
+                }
+            }
         }
-        let rows = lines.iter().map(|l| l.width().div_ceil(inner_w).max(1)).sum::<usize>() as u16;
-        let h = rows + 2;
+        let h = body.len() as u16 + 2;
         if y < r.y + h {
             break;
         }
         y -= h;
-        let (title, c) = match t.severity {
-            Severity::Info => ("", color(app, "accent")),
-            Severity::Warning => (" warning ", Color::Yellow),
-            Severity::Error => (" error ", Color::Red),
-        };
-        let area = Rect::new(r.right().saturating_sub(w + 1), y, w, h);
+        let area = Rect::new(r.right().saturating_sub(w + 2), y, w, h);
         f.render_widget(Clear, area);
-        let block = Block::default()
-            .borders(Borders::LEFT | Borders::TOP | Borders::BOTTOM | Borders::RIGHT)
-            .border_type(BorderType::Thick)
-            .border_style(Style::default().fg(c))
-            .title(title);
-        f.render_widget(
-            Paragraph::new(lines).block(block).wrap(ratatui::widgets::Wrap { trim: false }),
-            area,
-        );
+        let mut lines = vec![Line::from(vec![Span::styled("▌", Style::default().fg(c).bg(bg)), Span::styled(" ".repeat(w as usize - 1), base)])];
+        for l in body {
+            let pad = (w as usize).saturating_sub(2 + l.width());
+            let mut spans = vec![Span::styled("▌", Style::default().fg(c).bg(bg)), Span::styled(" ", base)];
+            spans.extend(l.spans);
+            spans.push(Span::styled(" ".repeat(pad), base));
+            lines.push(Line::from(spans));
+        }
+        lines.push(lines[0].clone());
+        f.render_widget(Paragraph::new(lines).style(base), area);
+        // the next toast up sits a row above
+        y = y.saturating_sub(1);
     }
 }
 
