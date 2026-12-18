@@ -759,6 +759,58 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
     }
 }
 
+/// Copy text to the clipboard as pyperclip does: the platform's clipboard
+/// command (clip.exe on WSL, pbcopy, wl-copy, xclip, xsel), else the
+/// terminal's OSC 52, which also reaches a local clipboard over ssh.
+pub fn copy_to_clipboard(text: &str) {
+    let wsl = std::fs::read_to_string("/proc/version").is_ok_and(|v| v.to_lowercase().contains("microsoft"));
+    let mut cands: Vec<(&str, &[&str])> = vec![];
+    if cfg!(target_os = "macos") {
+        cands.push(("pbcopy", &[]));
+    }
+    if wsl {
+        cands.push(("clip.exe", &[]));
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        cands.push(("wl-copy", &[]));
+    }
+    if std::env::var_os("DISPLAY").is_some() {
+        cands.push(("xclip", &["-selection", "clipboard"]));
+        cands.push(("xsel", &["-b", "-i"]));
+    }
+    for (cmd, args) in cands {
+        if pipe_to(cmd, args, text) {
+            return;
+        }
+    }
+    osc52(text);
+}
+
+fn pipe_to(cmd: &str, args: &[&str], text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) =
+        Command::new(cmd).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    else {
+        return false;
+    };
+    // clip.exe reads UTF-16 only with a BOM; it takes UTF-8 as the ANSI
+    // code page, so non-ASCII text goes through as UTF-16LE
+    let bytes: Vec<u8> = if cmd == "clip.exe" && !text.is_ascii() {
+        let mut b = vec![0xFF, 0xFE];
+        for u in text.encode_utf16() {
+            b.extend_from_slice(&u.to_le_bytes());
+        }
+        b
+    } else {
+        text.as_bytes().to_vec()
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&bytes);
+    }
+    child.wait().is_ok_and(|s| s.success())
+}
+
 /// Copy text to the clipboard through the terminal (OSC 52).
 pub fn osc52(text: &str) {
     use std::io::Write;

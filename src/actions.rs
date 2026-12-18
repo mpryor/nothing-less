@@ -1197,7 +1197,7 @@ fn copy(app: &mut App) {
     match app.cell_at_cursor() {
         None => app.notify("Cannot get cell value.", Severity::Error),
         Some(v) => {
-            crate::ui::osc52(&v);
+            crate::ui::copy_to_clipboard(&v);
             app.notify("Cell contents copied to clipboard.", Severity::Info);
         }
     }
