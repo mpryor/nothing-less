@@ -1384,6 +1384,7 @@ impl App {
         match p.input.handle_key(k) {
             O::Cancel => {
                 let p = self.prompt.take().unwrap();
+                self.clear_preview_note(&p.id);
                 crate::actions::prompt_cancelled(self, p);
             }
             O::Submitted(v) => self.prompt_submitted(v),
@@ -1413,9 +1414,19 @@ impl App {
         }
     }
 
+    /// What a preview said about the text in the prompt goes with the prompt.
+    fn clear_preview_note(&mut self, prompt: &str) {
+        if matches!(prompt, "delimiter_input" | "column_delimiter_input") {
+            if let Some(t) = self.cur_tab_mut() {
+                t.flash = None;
+            }
+        }
+    }
+
     /// The open prompt was submitted with `v`: record history, run it.
     pub fn prompt_submitted(&mut self, v: String) {
         let p = self.prompt.take().unwrap();
+        self.clear_preview_note(&p.id);
         if p.save_history && !v.trim().is_empty() {
             self.history.add(&p.id, &v);
             let _ = self.history.save();

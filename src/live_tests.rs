@@ -786,6 +786,31 @@ mod streaming {
         assert!(at(&l).0 > 0 && at(&l).1 == 1);
     }
 
+    /// Two spaces: split, or a message saying why the table looks as it does.
+    #[test]
+    fn a_two_space_preview_explains_itself() {
+        let typed = |lines: &[&str], prompt: &str| {
+            let mut l = live(&["--raw"]);
+            l.feed(lines);
+            press(&mut l, &format!("{prompt} space"));
+            crate::layout::refresh(&mut l.app);
+            press(&mut l, "space");
+            crate::layout::refresh(&mut l.app);
+            l
+        };
+        let flash = |l: &Live| match l.app.preview.as_ref().and_then(|p| p.shown.as_ref()) {
+            Some((t, _)) => (t.visible().len(), t.flash_text().unwrap_or_default().to_string()),
+            None => (0, l.tab(0).flash_text().unwrap_or_default().to_string()),
+        };
+        let table = ["NAME   LAST SEEN   AGE", "a b    1 day       3d", "c      2 days      4d"];
+        assert_eq!(flash(&typed(&table, "D")), (3, "Preview".into()));
+        let single = ["a b c", "d e f"];
+        assert_eq!(flash(&typed(&single, "D")), (0, "space+ does not split these lines".into()));
+        assert_eq!(flash(&typed(&single, "d")), (0, "Delimiter did not split cell into multiple parts".into()));
+        let few = ["a   b", "c   d", "e f", "g h", "i j", "k l"];
+        assert_eq!(flash(&typed(&few, "D")), (2, "Preview: only 2 of the 6 lines fit".into()));
+    }
+
     /// A stack trace early on must not replace a detected log format.
     #[test]
     fn a_log_format_survives_an_early_stack_trace() {

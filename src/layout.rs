@@ -219,7 +219,8 @@ pub fn chosen(app: &mut App, v: &str) {
 /// What the `D` or `d` prompt would split by on Enter.
 struct Typed {
     value: String,
-    /// A suggestion, not text being typed.
+    /// A suggestion or a whole delimiter, not a part of a regex or name:
+    /// worth a message when it splits nothing.
     highlighted: bool,
     /// `d`: split the cursor column, not the lines.
     column: bool,
@@ -246,7 +247,11 @@ fn typed(app: &App) -> Option<Typed> {
     // do not split on the `h` of `haproxy`.
     let word = v.chars().any(char::is_alphanumeric) && v.chars().all(|c| c.is_alphanumeric() || c == ' ');
     let known = || lf::is_delimiter_word(v) || column && lf::by_name(v.trim()).is_some();
-    (!v.is_empty() && (!word || known())).then(|| Typed { value: v.to_string(), highlighted: false, column })
+    (!v.is_empty() && (!word || known())).then(|| Typed {
+        value: v.to_string(),
+        highlighted: lf::is_delimiter_word(v) || v.trim().is_empty(),
+        column,
+    })
 }
 
 /// Show the column split that the `d` prompt would make.
@@ -346,7 +351,10 @@ pub fn refresh(app: &mut App) {
             shown = build(t, app.data_of(t), name, value).filter(|s| !prompt || splits(s));
         }
         if shown.is_none() && !quiet {
-            let msg = format!("These lines cannot be read as {value}");
+            // spaces would not show in the message
+            let spaces = ingest::parse_delimiter_input(value).ok().filter(Delimiter::is_space);
+            let name = spaces.map_or(value.to_string(), |d| d.display());
+            let msg = format!("{name} does not split these lines");
             app.cur_tab_mut().unwrap().flash(msg);
         }
     }
@@ -400,7 +408,16 @@ fn build(t: &Tab, d: &Data, name: &str, value: &str) -> Option<(Tab, Data)> {
     tab.buf = Some(b);
     tab.highlights = t.highlights.clone();
     tab.agent_created = t.agent_created;
-    tab.flash(if total > PREVIEW { format!("Preview of the first {PREVIEW} lines") } else { "Preview".to_string() });
+    let lines = d.lines.len();
+    let fit = tab.rows() + usize::from(tab.parse.header.is_some());
+    tab.flash(if fit * 2 < lines {
+        // few rows: say where the others went
+        format!("Preview: only {fit} of the {}{lines} lines fit", if total > PREVIEW { "first " } else { "" })
+    } else if total > PREVIEW {
+        format!("Preview of the first {PREVIEW} lines")
+    } else {
+        "Preview".to_string()
+    });
     Some((tab, d))
 }
 

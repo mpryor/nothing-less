@@ -14,7 +14,7 @@ sessions, views and recipes are the same as before.
 - choose any saved format, built-in format or delimiter from one list with `P`, sorted by confidence, with a live preview of the highlighted one
 - offer the prefixes of stern, kubectl, docker compose and CRI logs with `P`, alone and combined with each log format that matches the rest of the line
 - split a single column by a saved or built-in log format with `d`
-- preview the lines under a delimiter while choosing or typing it with `D`
+- preview the lines under a delimiter while choosing or typing it with `D`, and say so when it splits nothing or few of the lines fit it
 - preview the new columns while choosing or typing what to split a column by with `d`, and scroll to them
 - scroll a preview with page up, page down, shift and the arrow keys, or the mouse
 - scroll sideways with the left and right arrow keys, also along a raw line or a cell wider than the screen, and with a sideways wheel
