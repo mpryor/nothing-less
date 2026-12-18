@@ -198,7 +198,14 @@ impl Batcher<'_> {
 
 /// Read `reader` to the end, sending batches.  `json` is the -d json flag
 /// (Some(true)), another delimiter (Some(false)) or inference (None).
-pub fn pump(mut reader: impl Read, source: usize, json: Option<bool>, tx: &Sender<Event>) -> Option<String> {
+pub fn pump(reader: impl Read, source: usize, json: Option<bool>, tx: &Sender<Event>) -> Option<String> {
+    pump_inner(reader, source, json, tx, false)
+}
+
+/// `pump`, but a file is followed like `tail -f`: at the end it sends
+/// Done once (everything there has been read) and keeps polling.
+fn pump_inner(mut reader: impl Read, source: usize, json: Option<bool>, tx: &Sender<Event>, follow: bool) -> Option<String> {
+    let mut caught_up = false;
     let mut split = LineSplitter::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut batch: Vec<String> = Vec::new();
@@ -207,6 +214,17 @@ pub fn pump(mut reader: impl Read, source: usize, json: Option<bool>, tx: &Sende
     let mut out = Batcher { source, json, json_like: None, tx };
     loop {
         let n = match reader.read(&mut buf) {
+            Ok(0) if follow => {
+                split.finish(&mut batch);
+                out.send(&mut batch, true);
+                held_since = None;
+                if !caught_up {
+                    caught_up = true;
+                    let _ = tx.send(Event::Done { source, error: None });
+                }
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -252,6 +270,8 @@ pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>) 
         Source::File(path) => {
             thread::spawn(move || {
                 let err = match std::fs::File::open(&path) {
+                    // a regular file is followed for appended lines
+                    Ok(f) if f.metadata().is_ok_and(|m| m.is_file()) => pump_inner(f, source, json, &tx, true),
                     Ok(f) => pump(f, source, json, &tx),
                     Err(e) => Some(format!("{path}: {e}")),
                 };
