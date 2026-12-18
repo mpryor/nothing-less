@@ -10,7 +10,6 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -130,32 +129,52 @@ pub fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
     };
     let r = menu_rect(m, area);
     MENU_RECT.with(|c| c.set(Some(r)));
-    f.render_widget(Clear, r);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
-        .border_style(Style::default().fg(color(app, "accent")));
-    let inner = block.inner(r);
-    f.render_widget(block, r);
+    // Textual's `border: tall $accent` around a $surface box with `padding: 0 1`
+    use crate::textual::{BG, FG, SURFACE};
+    let accent = color(app, "accent");
+    let buf = f.buffer_mut();
+    let r = r.intersection(buf.area);
+    if r.width < 2 || r.height < 2 {
+        return;
+    }
+    let put = |buf: &mut ratatui::buffer::Buffer, x: u16, y: u16, ch: &str, st: Style| {
+        if let Some(c) = buf.cell_mut((x, y)) {
+            c.reset();
+            c.set_symbol(ch).set_style(st);
+        }
+    };
+    let last = r.bottom() - 1;
+    for y in r.y..r.bottom() {
+        put(buf, r.x, y, "▊", Style::default().fg(BG).bg(accent));
+        put(buf, r.right() - 1, y, "▎", Style::default().fg(accent).bg(BG));
+        for x in r.x + 1..r.right() - 1 {
+            let ch = if y == r.y { "▔" } else if y == last { "▁" } else { " " };
+            put(buf, x, y, ch, Style::default().fg(accent).bg(SURFACE));
+        }
+    }
     let ml = m.items.iter().map(|(l, _)| l.width()).max().unwrap_or(0);
     let mh = m.items.iter().map(|(_, a)| hint(a).width()).max().unwrap_or(0);
-    let muted = Style::default().fg(color(app, "muted"));
-    let lines: Vec<Line> = m
-        .items
-        .iter()
-        .enumerate()
-        .map(|(i, (label, action))| {
-            let h = hint(action);
-            let mut spans = vec![Span::raw(format!("  {label}{}", " ".repeat(ml - label.width())))];
-            if mh > 0 {
-                spans.push(Span::styled(format!("   {h:>mh$}"), muted));
-            }
-            spans.push(Span::raw("  "));
-            let line = Line::from(spans);
-            if i == m.sel { line.style(Style::default().add_modifier(Modifier::REVERSED)) } else { line }
-        })
-        .collect();
-    f.render_widget(Paragraph::new(lines), inner);
+    let cw = ml + if mh > 0 { 3 + mh } else { 0 };
+    let text_x = r.x + 2;
+    let room = r.right().saturating_sub(1 + text_x) as usize;
+    for (i, (label, action)) in m.items.iter().enumerate() {
+        let y = r.y + 1 + i as u16;
+        if y >= last {
+            break;
+        }
+        let h = hint(action);
+        let sel = i == m.sel;
+        let (fg, bg) = if sel { (SURFACE, FG) } else { (FG, SURFACE) };
+        let base = Style::default().fg(fg).bg(bg);
+        let pad = cw.saturating_sub(label.width() + h.width());
+        let mut spans = vec![Span::styled(format!(" {label}{}", " ".repeat(pad)), base)];
+        if !h.is_empty() {
+            let hs = if sel { Style::default().fg(SURFACE).bg(accent) } else { Style::default().fg(accent).bg(SURFACE) };
+            spans.push(Span::styled(h, hs));
+        }
+        spans.push(Span::styled(" ", base));
+        buf.set_line(text_x, y, &Line::from(spans), room as u16);
+    }
 }
 
 /// Run a menu item's action.
@@ -197,7 +216,7 @@ pub fn menu_mouse(app: &mut App, m: &MouseEvent, hits: &Hits) -> bool {
             } else if y == 0 && menu.bar.is_some() {
                 if let Some(&(x0, _, name)) = hits.menus.iter().find(|(a, b, _)| x >= *a && x < *b) {
                     if menu.bar != Some(name) {
-                        open_menu(app, bar_items(name), x0, 1, Some(name));
+                        open_menu(app, bar_items(name), x0, 2, Some(name));
                     }
                 }
             }
@@ -212,7 +231,7 @@ pub fn menu_mouse(app: &mut App, m: &MouseEvent, hits: &Hits) -> bool {
                 // a click on another menu-bar label opens that one
                 if y == 0 {
                     if let Some(&(x0, _, name)) = hits.menus.iter().find(|(a, b, _)| x >= *a && x < *b) {
-                        open_menu(app, bar_items(name), x0, 1, Some(name));
+                        open_menu(app, bar_items(name), x0, 2, Some(name));
                     }
                 }
             }
@@ -232,7 +251,7 @@ pub fn menu_mouse(app: &mut App, m: &MouseEvent, hits: &Hits) -> bool {
 /// A click on a menu-bar label.
 pub fn bar_click(app: &mut App, hits: &Hits, x: u16) -> bool {
     if let Some(&(x0, _, name)) = hits.menus.iter().find(|(a, b, _)| x >= *a && x < *b) {
-        open_menu(app, bar_items(name), x0, 1, Some(name));
+        open_menu(app, bar_items(name), x0, 2, Some(name));
         return true;
     }
     false
@@ -260,7 +279,8 @@ pub fn right_click(app: &mut App, hits: &Hits, x: u16, y: u16) {
     }
     let raw = app.cur_tab().is_some_and(|t| t.raw());
     let line = (y - v.y) as usize;
-    let col = hits.cols.iter().find(|(a, b, _)| x >= *a && x < *b).map(|c| c.2);
+    // past the last column counts as the last column, as in Python
+    let col = hits.cols.iter().find(|(a, b, _)| x >= *a && x < *b).or_else(|| hits.cols.iter().filter(|(a, _, _)| x >= *a).max_by_key(|c| c.0)).map(|c| c.2);
     let cell_items = vec![
         ("Copy cell", "copy"),
         ("Search cursor word", "search_cursor_word"),

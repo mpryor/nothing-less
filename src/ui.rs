@@ -368,7 +368,7 @@ fn cell_segments(
     if let Some(re) = search {
         for m in re.find_iter(text).flatten() {
             if m.end() > m.start() {
-                marks.push((m.start(), m.end(), search_style));
+                marks.push((m.start(), m.end(), base.patch(search_style)));
             }
         }
     }
