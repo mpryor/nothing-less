@@ -160,16 +160,13 @@ pub fn py_csv_row_cow(line: &str) -> Vec<std::borrow::Cow<'_, str>> {
         // a run of ordinary bytes at once (",", '"' are ASCII, so UTF-8
         // sequences never split)
         if c != b',' && c != b'"' && st != St::QuoteInQuoted && st != St::StartField {
-            let mut j = i + 1;
-            while j < b.len() && b[j] != b',' && b[j] != b'"' {
-                j += 1;
-            }
-            if st == St::InQuoted {
+            // SIMD scans (memchr) to the next byte that matters
+            let j = if st == St::InQuoted {
                 // commas are text inside quotes
-                while j < b.len() && b[j] != b'"' {
-                    j += 1;
-                }
-            }
+                memchr::memchr(b'"', &b[i..]).map_or(b.len(), |k| i + k)
+            } else {
+                memchr::memchr2(b',', b'"', &b[i..]).map_or(b.len(), |k| i + k)
+            };
             f.add(i, j);
             i = j;
             continue;
