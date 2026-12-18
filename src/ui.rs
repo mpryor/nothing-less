@@ -331,6 +331,47 @@ fn wrap_plain(text: &str, w: usize) -> Vec<String> {
     out
 }
 
+/// `wrap_plain` for a styled line: the same breaks, each character keeping
+/// its style.
+fn wrap_styled(line: Line<'static>, w: usize) -> Vec<Line<'static>> {
+    let cells: Vec<(char, Style)> =
+        line.spans.iter().flat_map(|sp| sp.content.chars().map(move |c| (c, sp.style))).collect();
+    let mut out = vec![];
+    let mut cur: Vec<(char, Style)> = vec![];
+    let mut cur_w = 0;
+    let width = |v: &[(char, Style)]| v.iter().map(|(c, _)| c.width().unwrap_or(0)).sum::<usize>();
+    let mut at: usize = 0;
+    for word in cells.split(|(c, _)| *c == ' ') {
+        // the space before this word, with its own style
+        let sep = at.checked_sub(1).and_then(|i| cells.get(i).copied());
+        let ww = width(word);
+        if !cur.is_empty() && cur_w + 1 + ww > w {
+            out.push(std::mem::take(&mut cur));
+            cur_w = 0;
+        }
+        if !cur.is_empty() {
+            cur.push(sep.unwrap_or((' ', Style::default())));
+            cur_w += 1;
+        }
+        cur.extend_from_slice(word);
+        cur_w += ww;
+        at += word.len() + 1;
+    }
+    out.push(cur);
+    out.into_iter()
+        .map(|v| {
+            let mut spans: Vec<Span<'static>> = vec![];
+            for (c, st) in v {
+                match spans.last_mut() {
+                    Some(sp) if sp.style == st => sp.content.to_mut().push(c),
+                    _ => spans.push(Span::styled(c.to_string(), st)),
+                }
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
 fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
     let accent = color(app, "accent");
     let g = app.group();
@@ -794,9 +835,7 @@ fn draw_toasts(f: &mut Frame, app: &App, r: Rect) {
             if line.width() <= text_w {
                 body.push(line);
             } else {
-                for part in wrap_plain(&crate::markup::plain(l), text_w) {
-                    body.push(Line::from(Span::styled(part, base)));
-                }
+                body.extend(wrap_styled(line, text_w));
             }
         }
         let h = body.len() as u16 + 2;

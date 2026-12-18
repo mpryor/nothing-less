@@ -901,6 +901,9 @@ pub fn account_tab(app: &App, t: &crate::app::Tab) -> Option<J> {
 
 /// `=`: the breakdown for the current view.
 pub fn row_accounting(app: &mut App) {
+    if let Some(t) = app.cur_tab_mut() {
+        t.flash("Counting rows…");
+    }
     let Some(r) = app.cur_tab().and_then(|t| account_tab(app, t)) else { return };
     show_accounting(app, &r, true);
 }
