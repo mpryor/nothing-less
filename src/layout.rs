@@ -3,8 +3,8 @@
 //!
 //! The preview is a tab of its own over a copy of the first lines, drawn in
 //! place of the current tab. The tab itself is not touched until Enter.
-//! The `d` prompt has the same for splitting a column, over the rows around
-//! the cursor.
+//! The `D` prompt shows its delimiters the same way, and the `d` prompt the
+//! columns it would split one into, over the rows around the cursor.
 
 use std::collections::HashMap;
 
@@ -216,27 +216,37 @@ pub fn chosen(app: &mut App, v: &str) {
     }
 }
 
-/// What the `d` prompt would split the column by on Enter, and whether it
-/// is a highlighted suggestion.  While the groups of a regex are being
-/// named, the regex with the names so far.
-fn column_value(app: &App) -> Option<(String, bool)> {
+/// What the `D` or `d` prompt would split by on Enter.
+struct Typed {
+    value: String,
+    /// A suggestion, not text being typed.
+    highlighted: bool,
+    /// `d`: split the cursor column, not the lines.
+    column: bool,
+}
+
+/// While the groups of a regex are being named, it is the regex with the
+/// names so far.
+fn typed(app: &App) -> Option<Typed> {
     let p = app.prompt.as_ref()?;
     if p.id == "regex_wizard_name_input" {
-        let w = app.wizard.as_ref().filter(|w| w.context == "column_delimiter")?;
-        return Some((crate::screens::inject_group_names(&w.original, &w.names), false));
+        let w = app.wizard.as_ref()?;
+        let value = crate::screens::inject_group_names(&w.original, &w.names);
+        return Some(Typed { value, highlighted: false, column: w.context == "column_delimiter" });
     }
-    if p.id != "column_delimiter_input" {
+    let column = p.id == "column_delimiter_input";
+    if !column && p.id != "delimiter_input" {
         return None;
     }
     if let Some(item) = p.input.highlight().and_then(|i| p.input.items().get(i)) {
-        return Some((item.clone(), true));
+        return Some(Typed { value: item.clone(), highlighted: true, column });
     }
     let v = p.input.text();
     // Letters are the start of a format's name more often than a delimiter:
     // do not split on the `h` of `haproxy`.
     let word = v.chars().any(char::is_alphanumeric) && v.chars().all(|c| c.is_alphanumeric() || c == ' ');
-    let known = || lf::is_delimiter_word(v) || lf::by_name(v.trim()).is_some();
-    (!v.is_empty() && (!word || known())).then(|| (v.to_string(), false))
+    let known = || lf::is_delimiter_word(v) || column && lf::by_name(v.trim()).is_some();
+    (!v.is_empty() && (!word || known())).then(|| Typed { value: v.to_string(), highlighted: false, column })
 }
 
 /// Show the column split that the `d` prompt would make.
@@ -291,13 +301,18 @@ fn build_column(app: &App, value: &str) -> Result<(Tab, Data), Option<String>> {
 
 /// Bring the preview in line with the highlighted option.
 pub fn refresh(app: &mut App) {
-    if let Some((value, highlighted)) = column_value(app) {
+    let typed = typed(app);
+    if let Some(Typed { value, highlighted, column: true }) = typed {
         return refresh_column(app, value, highlighted);
     }
-    let value = app.select.as_ref().filter(|s| s.id == SELECT).and_then(|s| {
+    // the text of a prompt may not be a delimiter, or not one of these lines
+    let quiet = typed.as_ref().is_some_and(|t| !t.highlighted);
+    let prompt = typed.is_some();
+    let value = typed.map(|t| format!("\u{0}{}", t.value));
+    let value = value.or_else(|| app.select.as_ref().filter(|s| s.id == SELECT).and_then(|s| {
         let i = *s.shown().get(s.sel)?;
         (!s.is_sep(i)).then(|| s.options[i].1.clone())
-    });
+    }));
     let key = value.and_then(|v| {
         let t = app.cur_tab()?;
         // more lines coming in matter until the preview is full
@@ -315,13 +330,27 @@ pub fn refresh(app: &mut App) {
     let t = app.cur_tab().unwrap();
     let mut shown = None;
     if !in_use(t, value) {
-        shown = build(t, app.data_of(t), name, value);
-        if shown.is_none() {
+        if !prompt || delimiter_compiles(value) {
+            shown = build(t, app.data_of(t), name, value).filter(|s| !prompt || splits(s));
+        }
+        if shown.is_none() && !quiet {
             let msg = format!("These lines cannot be read as {value}");
             app.cur_tab_mut().unwrap().flash(msg);
         }
     }
     app.preview = Some(Preview { key, shown });
+}
+
+/// `D` refuses what is not a regex, even for a plain delimiter.
+fn delimiter_compiles(v: &str) -> bool {
+    lf::is_delimiter_word(v) || fancy_regex::Regex::new(&crate::delimiter::to_rust_regex(v)).is_ok()
+}
+
+/// Whether the delimiter made anything of the lines.
+fn splits((t, _): &(Tab, Data)) -> bool {
+    let Some(b) = &t.buf else { return false };
+    let whole = matches!(t.parse.delimiter(), Some(Delimiter::Raw | Delimiter::Json | Delimiter::Regex { .. }));
+    b.len() > 0 && (whole || b.visible().len() > 1)
 }
 
 /// What choosing `value` would show: the same switch, on a copy of the first lines.

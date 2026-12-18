@@ -570,6 +570,68 @@ mod streaming {
         assert_eq!(l.columns(0).iter().filter(|c| *c == "a" || *c == "b").count(), 2);
     }
 
+    /// The `D` prompt shows the lines under what is typed or highlighted.
+    #[test]
+    fn the_delimiter_prompt_previews() {
+        let mut l = live(&["-d", ","]);
+        l.feed(&["id,team", "1 x,red", "2 y,blue"]);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        let typed = |l: &mut Live, s: &str| {
+            l.app.on_event(crossterm::event::Event::Paste(s.to_string()));
+            crate::layout::refresh(&mut l.app);
+        };
+        let shown = |l: &Live| {
+            let (t, d) = l.app.preview.as_ref()?.shown.as_ref()?;
+            let b = t.buf.as_ref().unwrap();
+            let names: Vec<String> = b.visible().iter().map(|&c| b.columns[c].name.clone()).collect();
+            Some((names.join("|"), b.len(), b.cell(d, b.len() - 1, 0).into_owned()))
+        };
+        let is = |names: &str, n: usize, cell: &str| Some((names.to_string(), n, cell.to_string()));
+        let close = |l: &mut Live| {
+            key(l, "escape");
+            key(l, "escape");
+            assert!(l.app.preview.is_none() && l.app.prompt.is_none());
+        };
+        key(&mut l, "D");
+        assert_eq!(shown(&l), None);
+        for (v, want) in [
+            ("raw", is("log", 3, "2 y,blue")),
+            (r"(?P<n>\d) (?P<rest>.*)", is("n|rest", 2, "2")),
+            // in use, no such delimiter, the start of a word, no match, no regex
+            (",", None),
+            ("|", None),
+            ("ra", None),
+            (r"(\d{9})", None),
+            (r"(\d", None),
+        ] {
+            typed(&mut l, v);
+            assert_eq!(shown(&l), want, "{v}");
+            close(&mut l);
+            key(&mut l, "D");
+        }
+        // naming the groups keeps it, under the names so far
+        typed(&mut l, r"(\d) (.*)");
+        assert_eq!(shown(&l).unwrap().1, 2);
+        key(&mut l, "enter");
+        typed(&mut l, "num");
+        key(&mut l, "enter");
+        assert!(shown(&l).unwrap().0.starts_with("num|"));
+        close(&mut l);
+        assert_eq!(l.columns(0), ["id", "team"]);
+        // a highlighted suggestion, then Enter
+        key(&mut l, "D");
+        let at = l.app.prompt.as_ref().unwrap().input.items().iter().position(|i| i == "raw").unwrap();
+        for _ in 0..=at {
+            key(&mut l, "down");
+        }
+        assert_eq!(shown(&l), is("log", 3, "2 y,blue"));
+        key(&mut l, "enter");
+        assert!(l.app.preview.is_none() && l.tab(0).raw());
+    }
+
     /// The columns split from raw lines are drawn, in the preview and after.
     #[test]
     fn a_raw_line_is_split() {

@@ -408,7 +408,7 @@ Raw mode activates automatically when:
 - The input has no consistent delimiter (e.g. source code, config files, free-form logs)
 - You explicitly pass `--raw` on the command line
 
-You can also switch any buffer to raw mode (and back) with `D`.
+You can also switch any buffer to raw mode (and back) with `D`. While you choose or type a delimiter there, the table shows the first lines split by it. Nothing changes until you press ++enter++.
 
 ### Browsing unstructured text
 
