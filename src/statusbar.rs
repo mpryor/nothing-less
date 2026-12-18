@@ -90,7 +90,11 @@ fn vars(app: &App) -> Vec<(String, String)> {
             })
             .unwrap_or_default(),
     );
-    let skipped = b.map_or(0, |b| stream.data.tables.get(b.table).map_or(0, |tb| tb.rejected.len()));
+    let skipped = match t.skip {
+        Some((table, _, count)) if b.is_some_and(|b| b.table == table) => count,
+        Some(_) => 0,
+        None => b.map_or(0, |b| stream.data.tables.get(b.table).map_or(0, |tb| tb.rejected.len())),
+    };
     put("skipped", if skipped > 0 { format!("[bold]Skipped[/bold]: {} ", commas(skipped)) } else { String::new() });
     let behind = b.is_some_and(|b| b.seen < stream.data.tables.get(b.table).map_or(0, |tb| tb.rows()));
     put("behind", if behind { "[yellow]⚠[/yellow] ".into() } else { String::new() });

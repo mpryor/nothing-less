@@ -745,8 +745,10 @@ impl App {
         nb.rebuild(data);
         let rows = nb.len();
         let fresh = data.tables[nb.table].rows() as u32;
+        let skip = (nb.table, data.tables[nb.table].rejected.len(), 0);
         let mut nt = t.derive(pane, name.to_string(), nb);
         nt.fresh_since = Some(fresh);
+        nt.skip = Some(skip);
         nt.agent_created = true;
         nt.agent_recipe = Some(recipe.clone());
         nt.row = nt.row.min(rows.saturating_sub(1));

@@ -193,6 +193,10 @@ pub struct Tab {
     /// An `~unparsed` tab: the panes whose shown lines it leaves out, and
     /// the line it has looked at up to (`unparsed_stream_filter`).
     pub unparsed_of: Option<(Vec<usize>, usize)>,
+    /// A derived tab's own skipped count (`delim.total_skipped` starts at 0
+    /// in a copy, and a filtered view drops unparsable lines uncounted):
+    /// (table, rejected lines looked at, count).  None: the table's count.
+    pub skip: Option<(usize, usize, usize)>,
 }
 
 impl Tab {
@@ -229,6 +233,7 @@ impl Tab {
             pending: None,
             pre_view: None,
             unparsed_of: None,
+            skip: None,
         }
     }
 
@@ -891,6 +896,18 @@ impl App {
         let st = &self.streams[t.stream];
         let before = b.len();
         b.update(&st.data);
+        if let Some((table, seen, count)) = t.skip.as_mut() {
+            let r = st.data.tables[b.table].rejected.len();
+            if *table != b.table {
+                (*table, *seen, *count) = (b.table, 0, 0);
+            }
+            if r > *seen {
+                if b.filters.is_empty() {
+                    *count += r - *seen;
+                }
+                *seen = r;
+            }
+        }
         // `_track_column_widths`: columns widen to fit the first rows of a view
         if b.len() != before && before < COLUMN_WIDTH_SAMPLE_SIZE {
             t.widths_valid = false;
@@ -1331,8 +1348,10 @@ impl App {
         nb.rebuild(data);
         let rows = nb.len();
         let fresh = data.tables[nb.table].rows() as u32;
+        let skip = (nb.table, data.tables[nb.table].rejected.len(), 0);
         let mut nt = t.derive(pane, format!("{}{}", idx + 1, name), nb);
         nt.fresh_since = Some(fresh);
+        nt.skip = Some(skip);
         nt.row = nt.row.min(rows.saturating_sub(1));
         nt.flash(format!("{done} {} → {} rows", commas(src_rows), commas(rows)));
         let g = &mut self.groups[self.cur_group];
