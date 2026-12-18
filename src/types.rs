@@ -362,6 +362,24 @@ pub enum DateHint {
     Format(&'static str),
 }
 
+impl DateHint {
+    /// The hint as Python stores it: `"epoch"` or the strptime format.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DateHint::Epoch => "epoch",
+            DateHint::Format(f) => f,
+        }
+    }
+
+    /// A stored hint read back; None for a format nless does not try.
+    pub fn parse(s: &str) -> Option<DateHint> {
+        if s == "epoch" {
+            return Some(DateHint::Epoch);
+        }
+        FORMATS.iter().find(|f| **f == s).map(|f| DateHint::Format(f))
+    }
+}
+
 /// `_detect_datetime_format`
 pub fn detect_datetime_format(values: &[&str], threshold: f64) -> Option<DateHint> {
     let ne: Vec<&str> = values
