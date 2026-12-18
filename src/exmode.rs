@@ -596,16 +596,16 @@ fn cmd_bucket(app: &mut App, args: &str) -> bool {
         app.notify(usage, Severity::Error);
         return false;
     }
+    let Some(name) = find_column(app, &col) else {
+        not_found(app, &col);
+        return false;
+    };
     let window = match crate::timebucket::parse_window(&size) {
         Ok(w) => crate::timebucket::format_window(w),
         Err(e) => {
             app.notify(format!("bucket: {e}"), Severity::Error);
             return false;
         }
-    };
-    let Some(name) = find_column(app, &col) else {
-        not_found(app, &col);
-        return false;
     };
     if let Some(b) = app.cur_tab().and_then(|t| t.buf.as_ref()) {
         if let Some(i) = b.col_index(&name) {
@@ -647,7 +647,7 @@ fn cmd_bucket(app: &mut App, args: &str) -> bool {
 fn cmd_type(app: &mut App, args: &str) -> bool {
     let usage = "Usage: type <column> <numeric|date|string|auto>";
     let (col, ty) = split_col_args(args);
-    if col.is_empty() || ty.is_empty() {
+    if col.is_empty() {
         app.notify(usage, Severity::Error);
         return false;
     }

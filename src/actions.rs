@@ -292,13 +292,24 @@ fn cursor_values(app: &App) -> Vec<String> {
     let Some(t) = app.cur_tab() else { return vec![] };
     let (Some(b), Some(c)) = (t.buf.as_ref(), t.cursor_column()) else { return vec![] };
     let d = app.data_of(t);
-    let mut counts: ahash::AHashMap<String, usize> = ahash::AHashMap::new();
-    for i in 0..b.len().min(200_000) {
-        *counts.entry(b.cell(d, i, c).into_owned()).or_default() += 1;
+    // `_get_column_values`: every non-empty value of the view, most common
+    // first, ties in the order they appear
+    let mut counts: indexmap::IndexMap<String, usize, ahash::RandomState> = Default::default();
+    for i in 0..b.len() {
+        let v = b.cell(d, i, c);
+        if v.is_empty() {
+            continue;
+        }
+        match counts.get_mut(v.as_ref()) {
+            Some(n) => *n += 1,
+            None => {
+                counts.insert(v.into_owned(), 1);
+            }
+        }
     }
     let mut v: Vec<(String, usize)> = counts.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    v.into_iter().map(|(s, _)| s).filter(|s| !s.is_empty()).take(suggest::MAX_RESULTS).collect()
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.into_iter().map(|(s, _)| s).collect()
 }
 
 /// A layout change: no rows change, only what is shown.
