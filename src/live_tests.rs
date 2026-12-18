@@ -570,6 +570,30 @@ mod streaming {
         assert_eq!(l.columns(0).iter().filter(|c| *c == "a" || *c == "b").count(), 2);
     }
 
+    /// The columns split from raw lines are drawn, in the preview and after.
+    #[test]
+    fn a_raw_line_is_split() {
+        let mut l = live(&["--raw"]);
+        l.feed(&["this, is, a, test", "I, say, this, ingest"]);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let mut screen = |l: &mut Live| {
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+            term.backend().to_string()
+        };
+        assert!(l.tab(0).pager());
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("d")));
+        assert!(!screen(&mut l).contains("log-1"));
+        l.app.on_event(crossterm::event::Event::Paste(",".into()));
+        let preview = screen(&mut l);
+        // the columns line up: each is as wide as its widest cell
+        assert!(preview.contains("log                    log-1   log-2"), "{preview}");
+        assert!(preview.contains("log-4"));
+        assert!(l.tab(0).pager(), "the tab itself is as it was");
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
+        assert!(screen(&mut l).contains("log-4"));
+        assert!(!l.tab(0).pager());
+    }
+
     /// A stack trace early on must not replace a detected log format.
     #[test]
     fn a_log_format_survives_an_early_stack_trace() {

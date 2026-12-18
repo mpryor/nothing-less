@@ -285,7 +285,7 @@ pub fn right_click(app: &mut App, hits: &Hits, x: u16, y: u16) {
     if !(y >= v.y && y < v.bottom()) || app.cur_tab().is_none_or(|t| t.buf.is_none()) {
         return;
     }
-    let raw = app.cur_tab().is_some_and(|t| t.raw());
+    let raw = app.cur_tab().is_some_and(|t| t.pager());
     let line = (y - v.y) as usize;
     // past the last column counts as the last column, as in Python
     let col = hits.cols.iter().find(|(a, b, _)| x >= *a && x < *b).or_else(|| hits.cols.iter().filter(|(a, _, _)| x >= *a).max_by_key(|c| c.0)).map(|c| c.2);

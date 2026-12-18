@@ -20,6 +20,7 @@ sessions, views and recipes are the same as before.
 
 ### Fix
 
+- show the columns that `d` splits raw lines into
 - highlight new rows while tailing when the cells have no other styling
 - keep a detected log format when a stack trace arrives early
 - detect Apache and nginx access logs whose lines all have the same number of words

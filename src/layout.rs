@@ -368,6 +368,9 @@ pub fn with_preview(app: &mut App, draw: impl FnOnce(&mut App)) {
     refresh(app);
     let mut pv = app.preview.take();
     swap(app, &mut pv);
+    if pv.as_ref().is_some_and(|p| p.shown.is_some()) {
+        app.ensure_widths();
+    }
     draw(app);
     swap(app, &mut pv);
     app.preview = pv;

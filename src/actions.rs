@@ -409,7 +409,7 @@ fn toggle_arrival(app: &mut App) {
 fn pin_column(app: &mut App) {
     let width = app.size.0 as usize;
     let Some(t) = app.cur_tab() else { return };
-    if t.raw() {
+    if t.pager() {
         return;
     }
     let Some(ci) = t.cursor_column() else { return };
@@ -449,7 +449,7 @@ fn pin_column(app: &mut App) {
 
 fn hide_column(app: &mut App) {
     let Some(t) = app.cur_tab() else { return };
-    if t.raw() {
+    if t.pager() {
         return;
     }
     let Some(ci) = t.cursor_column() else { return };

@@ -316,9 +316,11 @@ impl Tab {
     }
 
     /// Drawn as the raw pager: raw mode without a `_source` column
-    /// (Python mounts a table when there is one).
+    /// (Python mounts a table when there is one) or others beside the line,
+    /// such as those `d` splits it into.
     pub fn pager(&self) -> bool {
-        self.raw() && !self.buf.as_ref().is_some_and(|b| b.col_index(crate::buffer::SOURCE).is_some())
+        self.raw()
+            && !self.buf.as_ref().is_some_and(|b| b.col_index(crate::buffer::SOURCE).is_some() || b.visible().len() > 1)
     }
 }
 
@@ -1129,7 +1131,7 @@ impl App {
     /// Data rows that fit under the header.
     pub fn page(&self) -> usize {
         let h = self.table_height();
-        if self.cur_tab().is_some_and(|t| t.raw()) { h.max(1) } else { h.saturating_sub(1).max(1) }
+        if self.cur_tab().is_some_and(|t| t.pager()) { h.max(1) } else { h.saturating_sub(1).max(1) }
     }
 
     // ----------------------------------------------------------- keys
