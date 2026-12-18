@@ -317,6 +317,11 @@ fn layout(app: &mut App, f: impl FnOnce(&mut Buffer)) {
     t.widths_valid = false;
     let n = t.visible().len();
     t.col = t.col.min(n.saturating_sub(1));
+    // Python rebuilds the table for a layout change and flashes its rows
+    let rows = t.rows();
+    if rows > 0 {
+        t.flash(format!("Loaded {} rows", crate::app::commas(rows)));
+    }
 }
 
 /// Set the sort and its header label.
@@ -510,7 +515,7 @@ fn sort(app: &mut App) {
         app.notify("No column selected for sorting", Severity::Info);
         return;
     };
-    app.in_place(|t, _| {
+    app.in_place_as("Sorted", |t, _| {
         let b = t.buf.as_mut().unwrap();
         let next = match &b.sort {
             Some((s, false)) if *s == name => Some((name, true)),
@@ -764,8 +769,18 @@ pub fn apply_time_window(app: &mut App, value: &str) {
 // ----------------------------------------------------------------- search
 
 pub fn perform_search(app: &mut App, value: &str) {
+    // Python rebuilds the table for a search and flashes "Searched N rows"
+    let searched = |t: &mut crate::app::Tab| {
+        let rows = t.rows();
+        if rows > 0 {
+            t.flash(format!("Searched {} rows", crate::app::commas(rows)));
+        }
+    };
     if value.is_empty() {
-        with_tab(app, |t| t.search = None);
+        with_tab(app, |t| {
+            t.search = None;
+            searched(t);
+        });
         return;
     }
     let re = match fancy_regex::Regex::new(&format!("(?i){}", py_regex(value))) {
@@ -779,7 +794,10 @@ pub fn perform_search(app: &mut App, value: &str) {
     let Some(b) = t.buf.as_ref() else { return };
     let d = app.data_of(t);
     let s = Search::new(value, re, b, d);
-    with_tab(app, |t| t.search = Some(s));
+    with_tab(app, |t| {
+        t.search = Some(s);
+        searched(t);
+    });
     navigate_search(app, 1);
 }
 

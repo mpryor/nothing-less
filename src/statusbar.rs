@@ -114,7 +114,7 @@ fn vars(app: &App) -> Vec<(String, String)> {
         } else {
             format!("| [bold][status_loading]{frame} {}[/][/bold] ", esc(reason))
         }
-    } else if let Some((msg, _)) = &t.flash {
+    } else if let Some(msg) = t.flash_text() {
         format!("| [green]✔[/green] [status_loading]{}[/] ", esc(msg))
     } else {
         String::new()

@@ -1293,7 +1293,25 @@ impl App {
     }
 
     /// Change the current tab in place and rebuild it.
+    /// `_clear_flash`: drop the current tab's status flash once it is
+    /// `FLASH_SECS` old; true when it went.
+    fn expire_flash(&mut self) -> bool {
+        let Some(t) = self.cur_tab_mut() else { return false };
+        if t.flash.is_some() && t.flash_text().is_none() {
+            t.flash = None;
+            return true;
+        }
+        false
+    }
+
+    /// Change the current view and rebuild it, flashing "Loaded N rows".
     pub fn in_place(&mut self, f: impl FnOnce(&mut Tab, &Data)) {
+        self.in_place_as("Loaded", f)
+    }
+
+    /// As `in_place`, flashing `{done} N rows` when the view has rows, as
+    /// Python's `_deferred_update_table` does when its rebuild lands.
+    pub fn in_place_as(&mut self, done: &str, f: impl FnOnce(&mut Tab, &Data)) {
         let App { groups, streams, cur_group, .. } = self;
         let g = &mut groups[*cur_group];
         let t = &mut g.tabs[g.cur];
@@ -1307,6 +1325,9 @@ impl App {
         t.row = t.row.min(rows.saturating_sub(1));
         let nv = t.visible().len();
         t.col = t.col.min(nv.saturating_sub(1));
+        if rows > 0 {
+            t.flash(format!("{done} {} rows", commas(rows)));
+        }
     }
 
     pub fn close_tab(&mut self) {
@@ -1455,7 +1476,8 @@ impl App {
                     && self.streams.get(self.groups[self.cur_group].stream).is_some_and(|s| !s.done);
                 if blink
                     || before != self.toasts.len()
-                    || self.cur_tab().is_some_and(|t| t.flash.is_some() || t.buf.is_none())
+                    || self.expire_flash()
+                    || self.cur_tab().is_some_and(|t| t.buf.is_none())
                 {
                     self.dirty = true;
                 }
