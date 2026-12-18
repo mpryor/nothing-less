@@ -1,0 +1,348 @@
+//! Python-compatible text helpers.
+//!
+//! nless (Python) defines what a cell is by Python's own string functions:
+//! `str.strip()`, `str.split()`, `csv.reader`, `str(value)` and
+//! `json.dumps`.  A port must produce byte-identical cells, or a value
+//! becomes two groups, a row moves in a sort, or a count changes.  Each
+//! helper here mirrors one of those functions, edge cases included.
+
+use serde_json::Value;
+
+/// `str.isspace()` for one character.  Python counts the ASCII
+/// information separators U+001C..U+001F as whitespace; Rust does not.
+#[inline]
+pub fn is_py_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// `str.strip()` with no arguments.
+#[inline]
+pub fn py_strip(s: &str) -> &str {
+    // ASCII fast path: most cells have nothing to strip.
+    let b = s.as_bytes();
+    if let (Some(&f), Some(&l)) = (b.first(), b.last())
+        && f > b' '
+        && f < 0x80
+        && l > b' '
+        && l < 0x80
+    {
+        return s;
+    }
+    s.trim_matches(is_py_space)
+}
+
+/// `str.rstrip(chars)` for a set of characters.
+pub fn py_rstrip_chars<'a>(s: &'a str, chars: &[char]) -> &'a str {
+    s.trim_end_matches(|c| chars.contains(&c))
+}
+
+/// `str.split()` with no separator: runs of whitespace, no empty fields.
+/// With `maxsplit`, at most that many splits; the remainder keeps its
+/// internal whitespace but loses leading whitespace (as Python does).
+pub fn py_split_ws(s: &str, maxsplit: Option<usize>) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = s.trim_start_matches(is_py_space);
+    loop {
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(m) = maxsplit
+            && out.len() == m
+        {
+            // Python strips trailing whitespace from the remainder too
+            out.push(rest.trim_end_matches(is_py_space));
+            break;
+        }
+        match rest.find(is_py_space) {
+            Some(i) => {
+                out.push(&rest[..i]);
+                rest = rest[i..].trim_start_matches(is_py_space);
+            }
+            None => {
+                out.push(rest);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// `str.expandtabs()` with the default tab size of 8.
+pub fn py_expandtabs(s: &str) -> String {
+    if !s.contains('\t') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut col = 0usize;
+    for c in s.chars() {
+        match c {
+            '\t' => {
+                let n = 8 - (col % 8);
+                out.extend(std::iter::repeat_n(' ', n));
+                col += n;
+            }
+            '\n' | '\r' => {
+                out.push(c);
+                col = 0;
+            }
+            _ => {
+                out.push(c);
+                col += 1;
+            }
+        }
+    }
+    out
+}
+
+/// One row as `next(csv.reader([line]))` reads it with the default
+/// (excel) dialect: `,` separated, `"` quoted, `""` an escaped quote,
+/// not strict.  A quote only opens a quoted field at the start of a
+/// field; characters after a closing quote join the field; a quote left
+/// open runs to the end of the line.  An empty line is no row at all.
+pub fn py_csv_row(line: &str) -> Vec<String> {
+    #[derive(PartialEq)]
+    enum St {
+        StartField,
+        InField,
+        InQuoted,
+        QuoteInQuoted,
+    }
+    let mut out = Vec::new();
+    if line.is_empty() {
+        return out;
+    }
+    let mut field = String::new();
+    let mut st = St::StartField;
+    for c in line.chars() {
+        match st {
+            St::StartField => match c {
+                '"' => st = St::InQuoted,
+                ',' => out.push(std::mem::take(&mut field)),
+                _ => {
+                    field.push(c);
+                    st = St::InField;
+                }
+            },
+            St::InField => match c {
+                ',' => {
+                    out.push(std::mem::take(&mut field));
+                    st = St::StartField;
+                }
+                _ => field.push(c),
+            },
+            St::InQuoted => match c {
+                '"' => st = St::QuoteInQuoted,
+                _ => field.push(c),
+            },
+            St::QuoteInQuoted => match c {
+                '"' => {
+                    field.push('"');
+                    st = St::InQuoted;
+                }
+                ',' => {
+                    out.push(std::mem::take(&mut field));
+                    st = St::StartField;
+                }
+                _ => {
+                    field.push(c);
+                    st = St::InField;
+                }
+            },
+        }
+    }
+    out.push(field);
+    out
+}
+
+/// `repr(float)` / `str(float)`: the shortest digits that round-trip,
+/// positional for exponents in [-4, 16), else `d.ddde+XX`.
+pub fn py_float(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    if x == 0.0 {
+        return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
+    }
+    // `{:e}` gives the shortest round-trip digits: "1.2345e17", "-5e-5"
+    let sci = format!("{x:e}");
+    let (mant, exp) = sci.split_once('e').unwrap();
+    let exp: i32 = exp.parse().unwrap();
+    let neg = mant.starts_with('-');
+    let digits: String = mant.chars().filter(|c| c.is_ascii_digit()).collect();
+    let sign = if neg { "-" } else { "" };
+    if (-4..16).contains(&exp) {
+        let point = exp + 1; // digits before the decimal point
+        let s = if point <= 0 {
+            format!("0.{}{}", "0".repeat((-point) as usize), digits)
+        } else if point as usize >= digits.len() {
+            format!(
+                "{}{}.0",
+                digits,
+                "0".repeat(point as usize - digits.len())
+            )
+        } else {
+            format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
+        };
+        format!("{sign}{s}")
+    } else {
+        let m = if digits.len() > 1 {
+            format!("{}.{}", &digits[..1], &digits[1..])
+        } else {
+            digits.clone()
+        };
+        let es = if exp < 0 { '-' } else { '+' };
+        format!("{sign}{m}e{es}{:02}", exp.abs())
+    }
+}
+
+/// A JSON number as Python's `json.loads` gives it back through `str()`:
+/// an int when the text has no fraction or exponent, else a float.
+pub fn py_json_number(text: &str) -> String {
+    if text.contains(['.', 'e', 'E']) {
+        match text.parse::<f64>() {
+            Ok(x) => py_float(x),
+            Err(_) => text.to_string(),
+        }
+    } else {
+        // int(): drop a sign on zero; JSON forbids leading zeros already
+        let t = text.trim_start_matches('-');
+        if t.bytes().all(|b| b == b'0') {
+            "0".into()
+        } else {
+            text.to_string()
+        }
+    }
+}
+
+/// `str(v)` for a value `json.loads` produced, as split_line renders a
+/// JSON cell: nested objects and arrays go through `json.dumps`.
+pub fn py_json_cell(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) => py_json_number(&n.to_string()),
+        Value::String(s) => s.clone(),
+        Value::Array(_) | Value::Object(_) => py_json_dumps(v),
+    }
+}
+
+/// `json.dumps(v)` with Python's defaults: `", "` and `": "` separators,
+/// ASCII only (`\uXXXX`, surrogate pairs above the BMP).
+pub fn py_json_dumps(v: &Value) -> String {
+    let mut out = String::new();
+    dump(v, &mut out);
+    out
+}
+
+fn dump(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => {
+            let s = py_json_number(&n.to_string());
+            // json.dumps writes inf as Infinity
+            match s.as_str() {
+                "inf" => out.push_str("Infinity"),
+                "-inf" => out.push_str("-Infinity"),
+                "nan" => out.push_str("NaN"),
+                _ => out.push_str(&s),
+            }
+        }
+        Value::String(s) => dump_str(s, out),
+        Value::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                dump(x, out);
+            }
+            out.push(']');
+        }
+        Value::Object(o) => {
+            out.push('{');
+            for (i, (k, x)) in o.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                dump_str(k, out);
+                out.push_str(": ");
+                dump(x, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn dump_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
+                let mut buf = [0u16; 2];
+                for unit in c.encode_utf16(&mut buf) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floats_print_as_python() {
+        assert_eq!(py_float(1e16), "1e+16");
+        assert_eq!(py_float(1e15), "1000000000000000.0");
+        assert_eq!(py_float(1.5e-5), "1.5e-05");
+        assert_eq!(py_float(0.0001), "0.0001");
+        assert_eq!(py_float(-0.0), "-0.0");
+        assert_eq!(py_float(123456789012345678.0), "1.2345678901234568e+17");
+        assert_eq!(py_float(2.5), "2.5");
+        assert_eq!(py_float(1000.0), "1000.0");
+    }
+
+    #[test]
+    fn csv_rows_read_as_python() {
+        assert_eq!(py_csv_row("\"abc"), ["abc"]);
+        assert_eq!(py_csv_row("a,\"b\"c,d"), ["a", "bc", "d"]);
+        assert_eq!(py_csv_row("a\"b,c"), ["a\"b", "c"]);
+        assert_eq!(py_csv_row("\"a\"\"b\",x"), ["a\"b", "x"]);
+        assert_eq!(py_csv_row(","), ["", ""]);
+        assert!(py_csv_row("").is_empty());
+        assert_eq!(py_csv_row(" \"a\" ,b"), [" \"a\" ", "b"]);
+        assert_eq!(py_csv_row("\"a,b"), ["a,b"]);
+    }
+
+    #[test]
+    fn json_dumps_as_python() {
+        let v: Value = serde_json::from_str(r#"{"a":[1,2.50,"é",null,true]}"#).unwrap();
+        assert_eq!(py_json_dumps(&v), r#"{"a": [1, 2.5, "\u00e9", null, true]}"#);
+        let n: Value = serde_json::from_str("1E3").unwrap();
+        assert_eq!(py_json_cell(&n), "1000.0");
+        let z: Value = serde_json::from_str("-0").unwrap();
+        assert_eq!(py_json_cell(&z), "0");
+    }
+
+    #[test]
+    fn split_ws_as_python() {
+        assert_eq!(py_split_ws("  a  b c ", None), ["a", "b", "c"]);
+        assert_eq!(py_split_ws("a  b   c d ", Some(2)), ["a", "b", "c d"]);
+        assert_eq!(py_split_ws("a\u{1c}b", None), ["a", "b"]);
+    }
+}
