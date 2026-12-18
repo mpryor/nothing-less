@@ -500,6 +500,10 @@ impl App {
         );
         match res {
             Ok(mut b) => {
+                if b.sort.is_some() {
+                    let sort = b.sort.clone();
+                    crate::actions::set_sort(&mut b, sort);
+                }
                 let st = &mut self.streams[si];
                 st.data.catch_up();
                 b.rebuild(&st.data);
