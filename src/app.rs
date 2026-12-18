@@ -508,7 +508,12 @@ impl App {
         if files.is_empty() || files[0] == "-" {
             let s = self.new_stream(false);
             self.start_input(s, Source::Stdin, "stdin");
-            self.add_group("stdin".into(), s, true);
+            let name = match crate::procutil::stdin_source() {
+                None => "stdin".to_string(),
+                Some(src) if src.starts_with('/') => format!("📄 {src}"),
+                Some(src) => format!("⏵ {src}"),
+            };
+            self.add_group(name, s, true);
             files.retain(|f| f != "-");
         }
         for f in files {

@@ -16,6 +16,7 @@ mod logformats;
 mod markup;
 mod output;
 mod prompt;
+mod procutil;
 mod pyfmt;
 mod screens;
 mod sessions;
