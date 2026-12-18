@@ -106,7 +106,9 @@ fn looks_like_json(lines: &[String]) -> bool {
     else {
         return false;
     };
-    if first.starts_with('[') {
+    // "{" alone opens a pretty-printed object: flatten_json_lines (spec
+    // §2) turns it into one line, as the pipe's regrouping does here
+    if first.starts_with('[') || first == "{" {
         return true;
     }
     first.starts_with('{')

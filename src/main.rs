@@ -5,6 +5,7 @@ mod cli;
 mod config;
 mod delimiter;
 mod expr;
+mod ingest;
 mod input;
 mod markup;
 mod output;

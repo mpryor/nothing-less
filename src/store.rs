@@ -41,11 +41,6 @@ impl Lines {
         &self.text[self.starts[i]..end]
     }
 
-    #[inline]
-    fn start(&self, i: usize) -> usize {
-        self.starts[i]
-    }
-
     pub fn source_index(&mut self, name: &str) -> u16 {
         match self.sources.iter().position(|s| s == name) {
             Some(i) => i as u16,
@@ -101,10 +96,16 @@ pub struct Table {
     /// (None: did not parse at all).  Kept for accounting and the
     /// unparsed view.
     pub rejected: Vec<(u32, Option<usize>)>,
-    /// Lines `0..parsed_to` have been split.
+    /// The lines this table reads, in order: Python's `raw_rows`.  Lines
+    /// from `follow_from` on are added as they arrive (when `follow`).
+    pub plan: Vec<u32>,
+    pub follow: bool,
+    pub follow_from: usize,
+    /// Merged sources: the first line of each later source is dropped when
+    /// it repeats this header (`add_logs`, spec §7.4).
+    pub repeat_header: Option<String>,
+    /// `plan[..parsed_to]` has been split.
     pub parsed_to: usize,
-    /// Lines before this one are skipped (header and preamble).
-    pub first_line: usize,
 }
 
 /// One parsed chunk, built off the main thread and appended in order.
@@ -116,7 +117,13 @@ struct Chunk {
 }
 
 impl Table {
+    /// A table of every line from `first_line` on, following new ones.
     pub fn new(splitter: Splitter, width: usize, first_line: usize) -> Self {
+        Self::with_plan(splitter, width, vec![], first_line)
+    }
+
+    /// A table of the lines in `plan`, then every line from `follow_from`.
+    pub fn with_plan(splitter: Splitter, width: usize, plan: Vec<u32>, follow_from: usize) -> Self {
         Table {
             splitter,
             width,
@@ -124,9 +131,34 @@ impl Table {
             row_line: Vec::new(),
             pool: Vec::new(),
             rejected: Vec::new(),
-            parsed_to: first_line,
-            first_line,
+            plan,
+            follow: true,
+            follow_from,
+            repeat_header: None,
+            parsed_to: 0,
         }
+    }
+
+    /// Add lines that arrived since the last call to the plan.
+    pub fn follow_lines(&mut self, lines: &Lines) {
+        if !self.follow || self.follow_from >= lines.len() {
+            return;
+        }
+        let from = self.follow_from;
+        match &self.repeat_header {
+            None => self.plan.extend(from as u32..lines.len() as u32),
+            Some(h) => {
+                let h = crate::pyfmt::py_strip(h);
+                for i in from..lines.len() {
+                    let new_source = i > 0 && lines.source[i] != lines.source[i - 1];
+                    if new_source && crate::pyfmt::py_strip(lines.get(i)) == h {
+                        continue;
+                    }
+                    self.plan.push(i as u32);
+                }
+            }
+        }
+        self.follow_from = lines.len();
     }
 
     pub fn rows(&self) -> usize {
@@ -150,19 +182,18 @@ impl Table {
 
     /// Split every line that arrived since the last call, in parallel.
     pub fn catch_up(&mut self, lines: &Lines) {
-        let from = self.parsed_to.max(self.first_line);
-        let to = lines.len();
+        self.follow_lines(lines);
+        let from = self.parsed_to;
+        let to = self.plan.len();
         if from >= to {
             return;
         }
         const CHUNK: usize = 16_384;
-        let ranges: Vec<(usize, usize)> =
-            (from..to).step_by(CHUNK).map(|s| (s, (s + CHUNK).min(to))).collect();
         let splitter = &self.splitter;
         let width = self.width;
-        let chunks: Vec<Chunk> = ranges
-            .par_iter()
-            .map(|&(a, b)| parse_chunk(splitter, width, lines, a, b))
+        let chunks: Vec<Chunk> = self.plan[from..to]
+            .par_chunks(CHUNK)
+            .map(|ids| parse_chunk(splitter, width, lines, ids))
             .collect();
         for mut c in chunks {
             let base = self.pool.len() as u32;
@@ -181,23 +212,30 @@ impl Table {
         self.parsed_to = to;
     }
 
+    /// Forget what was parsed (the plan stays): for a new splitter.
     pub fn reset(&mut self) {
         self.cells.clear();
         self.row_line.clear();
         self.pool.clear();
         self.rejected.clear();
-        self.parsed_to = self.first_line;
+        self.parsed_to = 0;
+    }
+
+    /// Lines in the plan, parsed or not.
+    pub fn planned(&self) -> usize {
+        self.plan.len()
     }
 }
 
-fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, a: usize, b: usize) -> Chunk {
+fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, ids: &[u32]) -> Chunk {
     let mut c = Chunk {
-        cells: Vec::with_capacity((b - a) * width),
-        row_line: Vec::with_capacity(b - a),
+        cells: Vec::with_capacity(ids.len() * width),
+        row_line: Vec::with_capacity(ids.len()),
         pool: Vec::new(),
         rejected: Vec::new(),
     };
-    for i in a..b {
+    for &i in ids {
+        let i = i as usize;
         let line = lines.get(i);
         let Some(cells) = splitter.split(line) else {
             c.rejected.push((i as u32, None));
@@ -222,7 +260,6 @@ fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, a: usize, b: us
         }
         c.row_line.push(i as u32);
     }
-    let _ = lines.start(a);
     c
 }
 
