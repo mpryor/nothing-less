@@ -8,7 +8,7 @@ sessions, views and recipes are the same as before.
 ### Feat
 
 - ship as a self-contained program; Python is no longer needed to run it
-- load and update views much faster: a CSV file with a million rows opens in under a second, and sorting, filtering and grouping it take about half a second or less on an 8-core laptop
+- load and update views much faster: a CSV file with a million rows opens in under a second, and sorting, filtering and grouping it each take well under a second on an 8-core laptop
 - search keybindings and ex-mode commands in the help screen
 - edit settings from the help screen's Config tab
 

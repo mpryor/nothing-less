@@ -9,10 +9,10 @@ import tomllib
 version = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
 changelog = open("CHANGELOG.md", encoding="utf-8").read()
 section = re.search(
-    rf"^## {re.escape(version)}(?: .*)?\n(.*?)(?=^## |\Z)", changelog, re.M | re.S
+    rf"^## {re.escape(version)}(?: [^\n]*)?\n(.*?)(?=^## |\Z)", changelog, re.M | re.S
 )
-if not section:
-    sys.exit(f"CHANGELOG.md has no section for {version}")
+if not section or not section[1].strip():
+    sys.exit(f"CHANGELOG.md has no notes for {version}")
 open(sys.argv[1], "w", encoding="utf-8").write(section[1].strip() + "\n")
 
 release, _, pre = version.partition("-")
