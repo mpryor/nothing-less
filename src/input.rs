@@ -16,6 +16,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub enum Event {
     Lines { source: usize, lines: Vec<String>, at: f64 },
     Done { source: usize, error: Option<String> },
+    /// A request line from the control socket; the reply goes back on
+    /// `reply` (control_server.rs).
+    Control { line: Vec<u8>, reply: std::sync::mpsc::Sender<String> },
 }
 
 pub fn now() -> f64 {

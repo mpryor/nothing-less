@@ -109,7 +109,7 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         "aggregations" => aggregations(app),
         "mark_unique" => mark_unique(app),
         "row_accounting" => crate::stats::row_accounting(app),
-        "view_recipe" => crate::stats::view_recipe(app),
+        "view_recipe" => crate::recipe::open_panel(app),
 
         // ---- filters
         "filter" | "exclude_filter" => {
@@ -837,15 +837,16 @@ fn navigate_highlight(app: &mut App) {
     let d = app.data_of(t);
     let b = t.buf.as_ref();
     let mut opts = vec![];
-    for (i, (p, color)) in t.highlights.iter().enumerate() {
+    for (i, h) in t.highlights.iter().enumerate() {
         if i > 0 {
             opts.push(("────".into(), String::new()));
         }
-        let count = match (b, fancy_regex::Regex::new(&format!("(?i){}", py_regex(p)))) {
-            (Some(b), Ok(re)) => find_matches(b, d, &re).len(),
+        let color = &h.color;
+        let count = match (b, h.regex()) {
+            (Some(b), Some(re)) => find_matches(b, d, &re).len(),
             _ => 0,
         };
-        let text = format!("[{color}]{}[/{color}]", crate::markup::escape(p));
+        let text = format!("[{color}]{}[/{color}]", crate::markup::escape(&h.label()));
         opts.push((format!("🔍 Navigate {text} ({count})"), format!("nav:{i}")));
         opts.push((format!("🎨 Recolor {text}"), format!("recolor:{i}")));
         opts.push((format!("🗑  Delete {text}"), format!("delete:{i}")));
@@ -994,7 +995,7 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
             .into_iter()
             .enumerate()
             .map(|(i, n)| {
-                (n.unwrap_or_else(|| format!("{col}-{}", i + 1)), Derive::Regex { column: col.clone(), re: re.clone(), group: i + 1 })
+                (n.unwrap_or_else(|| format!("{col}-{}", i + 1)), Derive::Regex { column: col.clone(), re: re.clone(), group: i + 1, pattern: v.to_string() })
             })
             .collect()
     } else {
@@ -1361,11 +1362,11 @@ pub fn select_chosen(app: &mut App, s: Select, v: String) {
             let Some(t) = app.cur_tab_mut() else { return };
             let Some(s) = t.search.as_ref() else { return };
             let pat = s.pattern.clone();
-            if t.highlights.iter().any(|(p, _)| *p == pat) {
+            if t.highlights.iter().any(|h| h.pattern == pat && h.column.is_none()) {
                 app.notify(format!("{pat} is already highlighted — use - to recolor"), Severity::Info);
                 return;
             }
-            t.highlights.push((pat.clone(), v));
+            t.highlights.push(crate::app::Highlight::new(pat.clone(), v));
             t.search = None;
             let n = t.highlights.len();
             app.notify(format!("Pinned {pat} as highlight {n}"), Severity::Info);
@@ -1374,8 +1375,9 @@ pub fn select_chosen(app: &mut App, s: Select, v: String) {
             let Some((what, i)) = v.split_once(':') else { return };
             let Ok(i) = i.parse::<usize>() else { return };
             let Some(t) = app.cur_tab() else { return };
-            let Some((pat, color)) = t.highlights.get(i).cloned() else { return };
-            let label = format!("[{color}]{}[/{color}]", crate::markup::escape(&pat));
+            let Some(h) = t.highlights.get(i).cloned() else { return };
+            let (pat, color) = (h.pattern.clone(), h.color.clone());
+            let label = format!("[{color}]{}[/{color}]", crate::markup::escape(&h.label()));
             match what {
                 "nav" => {
                     perform_search(app, &pat);
@@ -1401,8 +1403,8 @@ pub fn select_chosen(app: &mut App, s: Select, v: String) {
             let mut label = None;
             with_tab(app, |t| {
                 if let Some(h) = t.highlights.get_mut(i) {
-                    h.1 = v.clone();
-                    label = Some(format!("[{}]{}[/{}]", h.1, crate::markup::escape(&h.0), h.1));
+                    h.color = v.clone();
+                    label = Some(format!("[{}]{}[/{}]", h.color, crate::markup::escape(&h.label()), h.color));
                 }
             });
             if let Some(l) = label {
@@ -1418,7 +1420,7 @@ pub fn select_chosen(app: &mut App, s: Select, v: String) {
             with_tab(app, |t| {
                 if i < t.highlights.len() {
                     let h = t.highlights.remove(i);
-                    label = Some(format!("[{}]{}[/{}]", h.1, crate::markup::escape(&h.0), h.1));
+                    label = Some(format!("[{}]{}[/{}]", h.color, crate::markup::escape(&h.label()), h.color));
                 }
             });
             if let Some(l) = label {

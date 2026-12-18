@@ -186,7 +186,7 @@ fn dispatch(app: &mut App, text: &str) -> bool {
             true
         }
         "recipe" => {
-            crate::sessions::write_recipe(app, args);
+            crate::recipe::export_command(app, args);
             true
         }
         "open" => {

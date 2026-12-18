@@ -77,7 +77,7 @@ pub enum Derive {
     /// `key=value` pairs in `column`.
     Kv { column: String, key: String },
     /// Group `group` (1-based) of `re.match` on `column`.
-    Regex { column: String, re: Arc<FRegex>, group: usize },
+    Regex { column: String, re: Arc<FRegex>, group: usize, pattern: String },
     /// Part `index` of `column` split by a delimiter.
     Split { column: String, splitter: Arc<Splitter>, index: usize },
 }
@@ -204,6 +204,8 @@ pub struct Filter {
     pub pattern: Option<Arc<FRegex>>,
     pub exclude: bool,
     pub expr: Option<Arc<Expr>>,
+    /// The pattern as typed, or the expression's source.
+    pub text: String,
 }
 
 impl Filter {
@@ -211,14 +213,15 @@ impl Filter {
     pub fn regex(column: Option<String>, pattern: &str, exclude: bool) -> Result<Filter, String> {
         let re = FRegex::new(&format!("(?i){}", crate::delimiter::py_regex(pattern)))
             .map_err(|e| e.to_string())?;
-        Ok(Filter { column, pattern: Some(Arc::new(re)), exclude, expr: None })
+        Ok(Filter { column, pattern: Some(Arc::new(re)), exclude, expr: None, text: pattern.to_string() })
     }
 
     pub fn expr(e: Expr) -> Filter {
-        Filter { column: None, pattern: None, exclude: false, expr: Some(Arc::new(e)) }
+        let text = e.source.clone();
+        Filter { column: None, pattern: None, exclude: false, expr: Some(Arc::new(e)), text }
     }
 
-    fn columns(&self) -> Vec<&str> {
+    pub fn columns(&self) -> Vec<&str> {
         match (&self.expr, &self.column) {
             (Some(e), _) => e.columns.iter().map(|s| s.as_str()).collect(),
             (None, Some(c)) => vec![c.as_str()],
@@ -497,10 +500,74 @@ impl Buffer {
     }
 
     fn derive(&self, d: &Data, der: &Derive, refs: &[Option<usize>], r: usize) -> String {
-        let cell = |k: usize| refs[k].map(|c| self.raw_cell(d, r, c));
+        derive_with(der, refs.len(), &|k: usize| refs[k].map(|c| self.raw_cell(d, r, c)))
+    }
+
+    /// For each column, the columns a derived one reads (`ref_column`).
+    pub fn derive_refs(&self) -> Vec<Vec<Option<usize>>> {
+        (0..self.columns.len())
+            .map(|j| match &self.columns[j].src {
+                Src::Derived(der) => der.source_columns().iter().map(|n| self.ref_column(j, n)).collect(),
+                _ => vec![],
+            })
+            .collect()
+    }
+
+    /// Every cell of a row worked out again from a split line (`split_line`
+    /// for the recount): data cells, derived cells, metadata, then `:sub`
+    /// and formatting.  Count and aggregate cells are empty.
+    pub fn recount_cells(&self, d: &Data, refs: &[Vec<Option<usize>>], parts: &[Cow<str>], line: usize) -> Vec<String> {
+        let mut raw: Vec<String> = Vec::with_capacity(self.columns.len());
+        for (j, c) in self.columns.iter().enumerate() {
+            let v = match &c.src {
+                Src::Data(i) => parts.get(*i).map(|s| s.to_string()).unwrap_or_default(),
+                Src::Derived(der) => {
+                    let r = &refs[j];
+                    derive_with(der, r.len(), &|k: usize| r[k].map(|c| Cow::Borrowed(raw[c].as_str())))
+                }
+                Src::Arrival => format_arrival(d.lines.arrival[line]),
+                Src::Source => d.lines.sources.get(d.lines.source[line] as usize).cloned().unwrap_or_default(),
+                Src::Count | Src::Aggregate(_) => String::new(),
+            };
+            raw.push(v);
+        }
+        for (j, c) in self.columns.iter().enumerate() {
+            if c.has_post() {
+                raw[j] = post_process(c, &raw[j]);
+            }
+        }
+        raw
+    }
+
+    /// The group plan's source columns, and the accumulator each aggregate
+    /// column reads.
+    pub fn group_plan(&self) -> (Vec<(usize, bool)>, Vec<(usize, Option<usize>)>) {
+        let g = self.new_groups();
+        let mut t: Vec<(usize, Option<usize>)> = g.targets.into_iter().collect();
+        t.sort();
+        (g.plan, t)
+    }
+
+    /// Each group's key cells, by group index.
+    pub fn group_keys(&self) -> Vec<Vec<String>> {
+        let Some(g) = &self.view.groups else { return vec![] };
+        let mut keys = vec![vec![]; g.list.len()];
+        for (k, &i) in &g.map {
+            keys[i as usize] = k.iter().map(|s| s.to_string()).collect();
+        }
+        keys
+    }
+
+    /// The accumulator aggregate column `c` reads in the live groups.
+    pub fn group_target(&self, c: usize) -> Option<usize> {
+        self.view.groups.as_ref().and_then(|g| g.targets.get(&c).copied().flatten())
+    }
+}
+
+fn derive_with<'a>(der: &Derive, n: usize, cell: &dyn Fn(usize) -> Option<Cow<'a, str>>) -> String {
         match der {
             Derive::Expr(e) => {
-                let cells: Vec<Option<Cow<str>>> = (0..refs.len()).map(cell).collect();
+                let cells: Vec<Option<Cow<str>>> = (0..n).map(cell).collect();
                 let get = |i: usize| cells.get(i).and_then(|c| c.as_deref());
                 crate::expr::format_value(&e.eval(&get))
             }
@@ -529,7 +596,9 @@ impl Buffer {
                     .unwrap_or_default()
             }
         }
-    }
+}
+
+impl Buffer {
 
     /// Where a new derived column goes: before `_arrival`, `_source` and
     /// the aggregates (`trailing_columns`).
@@ -558,7 +627,7 @@ impl Buffer {
     // ------------------------------------------------------------ filters
 
     /// True when filter `f` applies to groups rather than lines.
-    fn on_groups(&self, f: &Filter) -> bool {
+    pub fn on_groups(&self, f: &Filter) -> bool {
         f.columns().iter().any(|n| {
             self.col_index(n)
                 .is_some_and(|i| matches!(self.columns[i].src, Src::Count | Src::Aggregate(_)))
@@ -591,7 +660,7 @@ impl Buffer {
     }
 
     /// The columns each filter reads, looked up once.
-    fn resolve_filters(&self, on_groups: bool) -> Vec<(&Filter, Vec<Option<usize>>)> {
+    pub fn resolve_filters(&self, on_groups: bool) -> Vec<(&Filter, Vec<Option<usize>>)> {
         self.filters
             .iter()
             .filter(|f| self.on_groups(f) == on_groups)
@@ -784,6 +853,11 @@ impl Buffer {
         }
         let keys = self.unique.clone();
         self.pivot_hidden.retain(|n| !keys.contains(n));
+    }
+
+    /// The columns grouping hid (`_pivot_hidden_columns`).
+    pub fn pivot_hidden(&self) -> &[String] {
+        &self.pivot_hidden
     }
 
     /// New data shows the columns grouping hid (`_pivot_hidden_columns`).
