@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 log_with_just_json.txt
+╸━━━━━━━━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+message                level   extra                                                                                    users
+something went wrong   error   {"user_id": 123, "operation": "data_processing", "context": {"function": "add_money"}}   ["matt", "erin"]
+something went wrong   error   {"user_id": 123, "operation": "data_processing", "context": {"function": "add_money"}}   ["matt", "erin"]
+something went wrong   error   {"user_id": 234, "operation": "get_money", "context": {"function": "add_money"}}         ["matt", "erin"]
+something went wrong   error   {"user_id": 234, "operation": "get_money"}                                               ["matt", "erin"]
+something went wrong   error   {"user_id": 234, "operation": "get_money", "context": {"function": "get_that_money"}}    ["jerr"]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Row: 1/5 Col: 1/4 | Delim: json
+--- toasts

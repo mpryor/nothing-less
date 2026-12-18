@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Index #   User Id           First Name    Last Name     Sex      Email                            Phone                    Date of birth @
+483       F258Cc9fc813BFA   Elaine        Nichols       Male     kelsey75@example.com             (768)340-5471x37859      1920-01-31
+484       28eD3aB6E0f464B   Ross          Carrillo      Male     bknapp@example.net               +1-317-135-1701          1907-01-19
+485       aD92Df9Efe5950C   Blake         Long          Male     navila@example.net               440.831.7052             1922-02-12
+486       Dc4B211215cDAdC   Johnny        Phillips      Male     francis02@example.org            1037883254               1948-03-30
+487       AFC47cfB7e7cc6d   Tanner        Ford          Male     alyssa63@example.com             +1-020-501-5624x8532     1980-01-17
+488       a3c4c0fEE9fdee9   Louis         Hayden        Female   wvasquez@example.org             (523)377-8571x2287       1945-11-15
+489       d82f65d6b732F2D   Lonnie        Meza          Male     cwilkins@example.net             +1-709-051-7668x51394    1965-09-24
+490       086EcD6FBFe5C85   Kellie        Frye          Male     wesleymcknight@example.com       317.051.6578x759         1955-07-06
+491       6d6C1d45B3B9507   Claudia       Leon          Male     brittney08@example.org           (679)692-7198x9109       1931-11-19
+492       DBB6059dF096fa8   Evan          Logan         Female   shermanlacey@example.net         303.083.3066             1920-01-20
+493       0BDeC9Ae4A14b87   Monica        Fry           Female   clarkeshaun@example.net          001-390-730-5653x49003   1911-03-21
+494       fdd16C2cB2631F0   Caleb         Nguyen        Female   janice77@example.com             (370)809-0651x2330       1949-04-23
+495       feaBDee80bd3bDf   Tasha         Lamb          Female   darryl45@example.net             161.061.1526x49903       1972-01-18
+496       4AfB8b6AB186855   Alyssa        Cisneros      Female   shelia93@example.net             641.972.7875x334         1972-02-25
+497       eC15B0388fc6A1E   Seth          Bullock       Female   joann83@example.org              027-061-5404             1920-08-15
+498       6EfA04eA2aA4F8f   Logan         Henry         Male     markbenitez@example.com          001-089-880-7839         1962-09-23
+499       a2a76D85aa14E12   Mark          Bishop        Male     gabrielgarcia@example.net        572.730.5436x9018        1976-08-08
+500       e1aCEb9B8e6FADd   Sheena        Baird         Male     vraymond@example.net             026.362.4294             1970-05-25
+                                                                                              ▍
+Row: 500/1249 Col: 1/9 | Delim: csv
+--- toasts

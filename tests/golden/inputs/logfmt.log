@@ -1,0 +1,3 @@
+time=2024-01-15T10:00:01Z level=info msg="started server" port=8080
+time=2024-01-15T10:00:02Z level=error msg="db down" err="timeout"
+time=2024-01-15T10:00:03Z level=info msg="ok" port=8081

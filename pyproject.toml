@@ -1,61 +1,32 @@
+# PyPI packaging only: maturin puts the two programs into wheels, so
+# `pipx install nothing-less` keeps working. The version is Cargo.toml's.
 [project]
 name = "nothing-less"
-version = "1.18.0"
-description = "A TUI paging application with enhanced support for tabular data and real-time streaming"
+dynamic = ["version"]
+description = "A TUI pager for exploring and analyzing tabular data with vi-like keybindings"
 authors = [
-    {name = "Matt Pryor",email = "mapryor1991@yahoo.com"}
+    {name = "Matt Pryor", email = "mapryor1991@yahoo.com"}
 ]
 readme = "README.md"
-requires-python = ">=3.13,<4.0"
-dependencies = [
-    "textual (>=8.0.2,<9.0.0)",
-    "pyperclip (>=1.11.0,<2.0.0)",
-    "packaging (>=26.0,<27.0)",
-    "tzdata (>=2025.2)",
-]
 license = "MIT"
 license-files = ["LICENSE"]
+requires-python = ">=3.8"
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Rust",
+]
 
 [project.urls]
 Homepage = "https://github.com/mpryor/nothing-less"
 Issues = "https://github.com/mpryor/nothing-less/issues"
 
 [build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
-[tool.poetry.scripts]
-nless = "nless.cli:main"
-nless-mcp = "nless.mcp_bridge:main"
-
-[tool.poetry.group.dev.dependencies]
-textual-dev = "^1.7.0"
-pre-commit = "^4.3.0"
-
-[tool.poetry.group.test.dependencies]
-pytest = "^8.0.0"
-pytest-asyncio = "^0.25.0"
-
-[tool.poetry.group.docs.dependencies]
-mkdocs-material = "^9.6"
-
-[tool.pytest.ini_options]
-asyncio_mode = "auto"
-testpaths = ["tests"]
-markers = [
-    "perf: performance regression tests (may be slow)",
-    "reconcile: large reconciliation run against sqlite (only with -m reconcile)",
-]
-
-[tool.poetry]
-packages = [
-    {include="nless"},
-    {include="CHANGELOG.md"},
-]
-
-[tool.commitizen]
-name = "cz_conventional_commits"
-version = "1.18.0"
-update_changelog_on_bump = true
-changelog_file = "CHANGELOG.md"
-version_files = ["pyproject.toml:^version"]
+[tool.maturin]
+bindings = "bin"
+strip = true
+exclude = ["docs/assets/**", "example_data/**", "nless-shim/**", ".github/**"]

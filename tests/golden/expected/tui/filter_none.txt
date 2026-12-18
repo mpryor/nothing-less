@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 web.csv  2 1+f:host=zzz
+━━━━━━━━━━━━━━╸━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+time @   host   status #   latency #   bytes #   path
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Filter: host='zzz' | Row: 0/0 Col: 2/6 | Delim: csv  | ✔ Filtered 16 → 0 rows
+--- toasts

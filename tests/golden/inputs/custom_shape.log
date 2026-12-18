@@ -1,0 +1,5 @@
+[job-17] step=compile status=ok took 12s
+[job-18] step=test status=fail took 3s
+[job-19] step=deploy status=ok took 45s
+[job-20] step=compile status=ok took 11s
+[job-21] step=test status=ok took 4s

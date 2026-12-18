@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.0.0-rc.1 (unreleased)
+
+nless is now written in Rust. The keys, commands, options, config files,
+sessions, views and recipes are the same as before.
+
+### Feat
+
+- ship as a self-contained program; Python is no longer needed to run it
+- load and update views much faster: a CSV file with a million rows opens in under a second, and sorting, filtering and grouping it each take well under a second on an 8-core laptop
+- search keybindings and ex-mode commands in the help screen
+- edit settings from the help screen's Config tab
+
+### Fix
+
+- highlight new rows while tailing when the cells have no other styling
+- keep a detected log format when a stack trace arrives early
+- read JSON arrays and pretty-printed JSON in batch mode
+- read .tsv files in the TUI
+- work out the columns again after switching to the space delimiter
+
+### BREAKING CHANGE
+
+- the `nless` Python module is gone: `import nless` no longer works
+
 ## 1.18.0 (2026-12-17)
 
 ### Feat

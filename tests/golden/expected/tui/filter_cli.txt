@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Index #   User Id           First Name   Last Name     Sex      Email                            Phone                    Date of birth @
+2         3d5AD30A4cD38ed   Jo           Rivers        Female   fergusonkatherine@example.net    +1-950-759-8687          1931-07-26
+3         810Ce0F276Badec   Sheryl       Lowery        Female   fhoward@example.org              (599)782-0605            2013-11-25
+13        CDA21B6e83Cafe3   Eddie        Barnes        Female   brandy23@example.com             801.809.9181x37308       1975-02-27
+14        1CC30c5F204332e   Ralph        Lowe          Female   dleon@example.org                +1-511-127-6660x230      1938-04-10
+16        bFCFDdE5491caE8   Carly        Abbott        Female   stricklandomar@example.org       (416)979-0633x058        2007-10-27
+18        aCefF56E59aAf75   Natasha      Macias        Female   dorothymeza@example.com          (929)366-8549x3587       1971-10-31
+19        CF091D6b9Dd4F9c   Courtney     Jenkins       Female   estesana@example.org             (973)243-9193            1948-01-20
+20        462EF46dcaab6EC   Perry        Mcmahon       Female   allison66@example.net            060-611-9377x90160       2006-11-24
+24        3Cb9Fe3aB463dba   Norman       Walton        Female   samanthasummers@example.org      (590)187-8007x273        1973-06-19
+25        be6BBa9EBFeBFcc   Roger        Sweeney       Female   leblancjohnathan@example.org     +1-927-383-6844          2008-09-09
+28        2Ab20Ed8CfE2D71   Catherine    Nash          Female   nelsonlori@example.org           (322)679-7824            1949-08-03
+30        d6203591c7BEB4F   Hunter       Hahn          Female   jimsellers@example.com           975-190-7875x3293        1943-02-22
+32        94c6aF7DEe2Ad7A   Nathaniel    Clarke        Female   george75@example.org             (984)863-5741x7054       1910-11-23
+41        aDB35cb99a88358   Harry        Moore         Female   debbieturner@example.net         +1-932-606-8425x22206    1951-07-19
+44        355e6511Fa0ff55   Vincent      Berger        Female   shannonrandy@example.org         +1-262-558-4739          1907-12-16
+46        99A502C175C4EBd   Olivia       Duke          Female   diana26@example.net              001-366-475-8607x04350   1934-10-13
+47        eEF6Cf6C10b1446   Erik         Rosales       Female   alejandro41@example.net          (412)388-9715            2019-05-06
+48        3eD5c0dDBD0a7DC   Judith       Wall          Female   marvinmolina@example.org         353.983.3416             1985-12-25
+                                                                                               ▊
+Filter: Sex='^fe', !Job Title='engineer' | Row: 1/534 Col: 1/9 | Delim: csv
+--- toasts

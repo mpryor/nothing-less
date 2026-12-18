@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 web.csv  2 1+u:host
+━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+count # ▼   host U
+7           a
+5           b
+4           c
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Sort: count desc | Row: 1/3 Col: 2/2 | Delim: csv  | Unique: host | ✔ Pivoted 16 → 3 rows
+--- toasts

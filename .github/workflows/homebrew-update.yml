@@ -1,90 +1,44 @@
 name: Update Homebrew Formula
 
+# Writes packaging/nless.rb.in, filled in for a version that is on PyPI, to
+# mpryor/homebrew-tap. Formula changes belong in that file, not in the tap.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release (e.g. 1.16.1)"
+        description: "Version to release (e.g. 2.0.0)"
         required: true
+
+permissions:
+  contents: read
 
 jobs:
   update-homebrew:
     runs-on: macos-latest
+    env:
+      VERSION: ${{ inputs.version }}
     steps:
-      - name: Set up Homebrew
-        uses: Homebrew/actions/setup-homebrew@master
+      - uses: actions/checkout@v4
 
-      - name: Tap and update formula
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@main
+
+      - name: Write the formula
+        run: |
+          brew tap mpryor/tap
+          python3 scripts/brew_formula.py "$VERSION" > nless.rb
+          cp nless.rb "$(brew --repository mpryor/tap)/Formula/n/nless.rb"
+          cat nless.rb
+
+      - name: Build and test it
+        run: |
+          brew install --build-from-source mpryor/tap/nless
+          brew test mpryor/tap/nless
+
+      - name: Push to the tap
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          VERSION: ${{ inputs.version }}
         run: |
-          # Verify the package is on PyPI
-          if ! curl -sf "https://pypi.org/pypi/nothing-less/$VERSION/json" > /dev/null 2>&1; then
-            echo "Error: nothing-less==$VERSION not found on PyPI"
-            exit 1
-          fi
-
-          # Enforce the 24-hour cooldown Homebrew requires
-          UPLOAD_TIME=$(curl -sf "https://pypi.org/pypi/nothing-less/$VERSION/json" | \
-            python3 -c "import sys,json; d=json.load(sys.stdin); \
-              urls=[u for u in d['urls'] if u['url'].endswith('.tar.gz')]; \
-              print(urls[0]['upload_time_iso_8601'])")
-          UPLOAD_EPOCH=$(date -j -f "%Y-%m-%dT%H:%M:%S" "${UPLOAD_TIME%.*}" "+%s" 2>/dev/null || \
-            date -d "${UPLOAD_TIME%.*}" "+%s")
-          NOW_EPOCH=$(date "+%s")
-          AGE_HOURS=$(( (NOW_EPOCH - UPLOAD_EPOCH) / 3600 ))
-          if [ "$AGE_HOURS" -lt 24 ]; then
-            echo "Error: nothing-less==$VERSION was uploaded only ${AGE_HOURS}h ago."
-            echo "Homebrew requires a 24-hour cooldown. Re-run this workflow tomorrow."
-            exit 1
-          fi
-          echo "Package age: ${AGE_HOURS}h — cooldown satisfied."
-
-          # Get the sdist URL and sha256 from PyPI
-          PYPI_JSON=$(curl -sf "https://pypi.org/pypi/nothing-less/$VERSION/json")
-          URL=$(echo "$PYPI_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print([u['url'] for u in d['urls'] if u['url'].endswith('.tar.gz')][0])")
-          SHA=$(echo "$PYPI_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print([u['digests']['sha256'] for u in d['urls'] if u['url'].endswith('.tar.gz')][0])")
-
-          # Clone homebrew-tap and update the nless URL + sha256
-          brew tap mpryor/tap
-          FORMULA="$(brew --repository mpryor/tap)/Formula/n/nless.rb"
-          python3 << PYEOF
-          import re
-          formula = "$FORMULA"
-          url = "$URL"
-          sha = "$SHA"
-          text = open(formula).read()
-          # Replace the main package url line
-          text = re.sub(
-              r'url "https://files\.pythonhosted\.org/[^"]*nothing.less-[^"]*\.tar\.gz"',
-              f'url "{url}"',
-              text,
-              count=1,
-          )
-          # Replace the sha256 on the very next line after the url
-          text = re.sub(
-              r'(url "{}")\n(\s*)sha256 "[a-f0-9]{{64}}"'.format(re.escape(url)),
-              r'\1\n\2sha256 "{}"'.format(sha),
-              text,
-              count=1,
-          )
-          open(formula, "w").write(text)
-          PYEOF
-
-          # Ensure Homebrew's Python is up-to-date (runner image may be stale)
-          brew install python@3.13 || brew upgrade python@3.13 || true
-
-          # Debug: verify Homebrew's Python + pip can resolve our package
-          BREW_PYTHON="/opt/homebrew/opt/python@3.13/libexec/bin/python"
-          echo "==> Python: $($BREW_PYTHON --version)"
-          echo "==> pip: $($BREW_PYTHON -m pip --version)"
-          $BREW_PYTHON -m pip install -q --disable-pip-version-check --dry-run --ignore-installed nothing-less==$VERSION 2>&1 || true
-
-          # Regenerate all transitive dependency resources
-          brew update-python-resources mpryor/tap/nless
-
-          # Push updated formula to homebrew-tap
           cd "$(brew --repository mpryor/tap)"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

@@ -1,0 +1,8 @@
+name,count,when
+b,10,22:04 EST
+a,9,06:00 EDT
+c,"1,200",22:04 EST
+d,,20:01 EST
+b,-3.5,19:00 EST
+--- stderr: 
+--- exit: 0

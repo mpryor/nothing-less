@@ -1,54 +1,41 @@
 # Contributing to This Project
-## Dependencies
-- This project contains a `.tool-versions` to manage Python versions.
-- Make sure you have the correct Python version installed. You can use `mise` to manage multiple Python versions.
 
-## Poetry
-This project uses `poetry` for dependency management.
-- Install poetry if you haven't already. You can find the installation instructions [here](https://python-poetry.org/docs/#installation).
-- To install the dependencies, run the following command:
+nless is written in Rust. Install a stable toolchain with [rustup](https://rustup.rs/), then:
+
 ```bash
-poetry install
+cargo run --release -- tests/golden/inputs/people-1000.csv
+cargo test --release
 ```
+
+[How nless works inside](https://mpryor.github.io/nothing-less/internals/) is a short tour of the code.
 
 ## Semantic Commit Messages
 Make sure to follow the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) specification when making commits.
 
-## Pre-commit hooks
-This project uses `pre-commit` to manage and maintain code quality. The pre-commit hooks are defined in the `.pre-commit-config.yaml` file.
-
-This sets up `ruff` for linting and code formatting.
-
-### Install the pre-commit hooks
-To install the pre-commit hooks, run the following command:
-
-```bash
-poetry run pre-commit install
-```
-
-This will set up the pre-commit hooks to run automatically before each commit.
-
-### Run the pre-commit hooks manually
-You can also run the pre-commit hooks manually on all files by executing:
-```bash
-poetry run pre-commit run --all-files
-```
-
 ## Tests
-Run the full test suite:
+
+Some tests compare whole screens and batch output with saved files in `tests/golden/`. If you change what is shown on purpose, add the case's name and the reason to `tests/golden/divergences.txt`, rewrite its file, and check the diff:
+
 ```bash
-poetry run pytest
+NLESS_GOLDEN_BLESS=case_name cargo test --release golden
+git diff tests/golden/expected
 ```
 
 ### Performance tests
-The suite includes performance regression tests (`tests/test_perf.py`) marked with `@pytest.mark.perf`. These load 50K rows and assert that key operations complete within a threshold derived from measured baselines.
+These load a million rows and stream 50,000 lines a second, with a time limit on each step. They are skipped by default; run them on an idle machine:
 
 ```bash
-# Run only perf tests
-poetry run pytest -m perf
-
-# Skip perf tests for a faster feedback loop
-poetry run pytest -m "not perf"
+cargo test --release --bin nless perf_tests -- --ignored --nocapture --test-threads=1
 ```
 
-If you make changes that affect data processing performance, run the perf tests to verify there are no regressions. If a legitimate change makes an operation slower, update the corresponding baseline in `_BASELINES` inside `tests/test_perf.py` with a new measured value.
+## Releasing
+Pushing to `main` never releases.
+
+1. Set the version in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and give the version a section in `CHANGELOG.md`.
+2. Run the **Release** workflow. It tests, builds and tries out the packages for every platform. Tick "publish" to also upload them to PyPI, tag the commit and create the GitHub release.
+3. Run **Update Homebrew Formula** with the same version.
+
+A pre-release is written `2.0.0-rc.1` in `Cargo.toml`, and is `2.0.0rc1` on PyPI and as a tag.
+
+## The Python version
+nless was a Python app up to 1.18.0. That code is on the `python-1.x` branch.

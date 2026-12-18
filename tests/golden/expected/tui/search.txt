@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ Email                            Phone                    Date of birth @   Job Title
+ pwarner@example.org              857.139.8239             2014-01-27        Probation officer
+ fergusonkatherine@example.net    +1-950-759-8687          1931-07-26        Dancer
+ fhoward@example.org              (599)782-0605            2013-11-25        Copy
+ zjohnston@example.com            +1-939-130-6258          2012-11-17        Counselling psychologist
+ elin@example.net                 (390)417-1635x3010       1923-04-15        Biomedical engineer
+ kaitlin13@example.net            8537800927               1917-08-06        Higher education lecturer
+ jeffharvey@example.com           093.655.7480x7895        1984-12-22        Health visitor
+ alicia33@example.org             4709522945               2016-12-02        Air broker
+ jake50@example.com               013.820.4758             2012-12-16        Designer multimedia
+ lanechristina@example.net        (560)903-5068x4985       1953-06-29        Insurance account manager
+ ncantu@example.com               8629884096               2020-04-17        Scientist water quality
+ kristy41@example.net             +1-041-859-3844x272      1964-05-21        Metallurgist
+ brandy23@example.com             801.809.9181x37308       1975-02-27        Dramatherapist
+ dleon@example.org                +1-511-127-6660x230      1938-04-10        Presenter broadcasting
+ latasha46@example.org            903.545.8947             2014-03-16        Nurse mental health
+ stricklandomar@example.org       (416)979-0633x058        2007-10-27        Therapeutic radiographer
+ twilkinson@example.com           244-054-8521x1913        1951-07-04        Land
+ dorothymeza@example.com          (929)366-8549x3587       1971-10-31        Recruitment consultant
+                                           ▋
+Search: 'engineer' (1 / 120 matches) | Row: 5/1249 Col: 9/9 | Delim: csv  | ✔ Searched 1,249 rows
+--- toasts

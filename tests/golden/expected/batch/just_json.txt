@@ -1,0 +1,8 @@
+message,level,extra,users
+something went wrong,error,"{""user_id"": 123, ""operation"": ""data_processing"", ""context"": {""function"": ""add_money""}}","[""matt"", ""erin""]"
+something went wrong,error,"{""user_id"": 123, ""operation"": ""data_processing"", ""context"": {""function"": ""add_money""}}","[""matt"", ""erin""]"
+something went wrong,error,"{""user_id"": 234, ""operation"": ""get_money"", ""context"": {""function"": ""add_money""}}","[""matt"", ""erin""]"
+something went wrong,error,"{""user_id"": 234, ""operation"": ""get_money""}","[""matt"", ""erin""]"
+something went wrong,error,"{""user_id"": 234, ""operation"": ""get_money"", ""context"": {""function"": ""get_that_money""}}","[""jerr""]"
+--- stderr: 
+--- exit: 0

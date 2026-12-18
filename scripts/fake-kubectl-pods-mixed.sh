@@ -2,7 +2,7 @@
 # Simulates 'kubectl get pods -A' where some pods have RESTARTS with '(Xs ago)'.
 #
 # Test:
-#   ./scripts/fake-kubectl-pods-mixed.sh | poetry run nless
+#   ./scripts/fake-kubectl-pods-mixed.sh | nless
 #
 # What to check:
 #   1. Delimiter should auto-infer as space+ (shown in status bar)

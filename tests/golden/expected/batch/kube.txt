@@ -1,0 +1,7 @@
+NAMESPACE,NAME,READY,STATUS,RESTARTS,AGE
+default,api-6f7d8-qwert,0/1,CrashLoopBackOff,12 (5m ago),1h
+monitoring,prometheus-server-0,2/2,Running,0,3d
+default,web-7d4b9c-abcde,1/1,Running,0,5d
+kube-system,coredns-55cb58b774-xyz12,1/1,Running,3 (2d ago),10d
+--- stderr: 
+--- exit: 0

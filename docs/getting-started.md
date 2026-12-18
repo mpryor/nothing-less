@@ -2,10 +2,15 @@
 
 ## Dependencies
 
-- Python >= 3.13 (for pip install)
-- OR [Homebrew](https://brew.sh/) (for brew install)
+None. nless is a self-contained program for Linux and macOS, on x86-64 and ARM. pip, pipx and [Homebrew](https://brew.sh/) are only ways to download it.
 
 ## Installation
+
+=== "pipx"
+
+    ```bash
+    pipx install nothing-less
+    ```
 
 === "pip"
 
@@ -17,6 +22,13 @@
 
     ```bash
     brew install mpryor/tap/nless
+    ```
+
+=== "source"
+
+    ```bash
+    git clone https://github.com/mpryor/nothing-less
+    cargo install --locked --path nothing-less
     ```
 
 ## Usage

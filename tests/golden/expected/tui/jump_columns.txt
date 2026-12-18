@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 wide.csv
+╸━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+l16         col17         col18         col19         col20         col21         col22         col23         col24         col25
+lue0_16     value0_17     value0_18     value0_19     value0_20     value0_21     value0_22     value0_23     value0_24     value0_25     ▁▁
+lue1_16     value1_17     value1_18     value1_19     value1_20     value1_21     value1_22     value1_23     value1_24     value1_25
+lue2_16     value2_17     value2_18     value2_19     value2_20     value2_21     value2_22     value2_23     value2_24     value2_25
+lue3_16     value3_17     value3_18     value3_19     value3_20     value3_21     value3_22     value3_23     value3_24     value3_25
+lue4_16     value4_17     value4_18     value4_19     value4_20     value4_21     value4_22     value4_23     value4_24     value4_25
+lue5_16     value5_17     value5_18     value5_19     value5_20     value5_21     value5_22     value5_23     value5_24     value5_25
+lue6_16     value6_17     value6_18     value6_19     value6_20     value6_21     value6_22     value6_23     value6_24     value6_25
+lue7_16     value7_17     value7_18     value7_19     value7_20     value7_21     value7_22     value7_23     value7_24     value7_25
+lue8_16     value8_17     value8_18     value8_19     value8_20     value8_21     value8_22     value8_23     value8_24     value8_25
+lue9_16     value9_17     value9_18     value9_19     value9_20     value9_21     value9_22     value9_23     value9_24     value9_25
+lue10_16    value10_17    value10_18    value10_19    value10_20    value10_21    value10_22    value10_23    value10_24    value10_25
+lue11_16    value11_17    value11_18    value11_19    value11_20    value11_21    value11_22    value11_23    value11_24    value11_25
+lue12_16    value12_17    value12_18    value12_19    value12_20    value12_21    value12_22    value12_23    value12_24    value12_25
+lue13_16    value13_17    value13_18    value13_19    value13_20    value13_21    value13_22    value13_23    value13_24    value13_25
+lue14_16    value14_17    value14_18    value14_19    value14_20    value14_21    value14_22    value14_23    value14_24    value14_25
+lue15_16    value15_17    value15_18    value15_19    value15_20    value15_21    value15_22    value15_23    value15_24    value15_25
+lue16_16    value16_17    value16_18    value16_19    value16_20    value16_21    value16_22    value16_23    value16_24    value16_25
+lue17_16    value17_17    value17_18    value17_19    value17_20    value17_21    value17_22    value17_23    value17_24    value17_25
+                                                                        ▋                                              ▏
+Row: 1/200 Col: 26/30 | Delim: csv
+--- toasts

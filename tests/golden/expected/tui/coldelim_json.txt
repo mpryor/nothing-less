@@ -1,0 +1,26 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 log_with_json_and_other_fields.txt
+╸━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+timestamp @   {"first":   "matt",   "last":   "smith",   "age":   30,   "record":   {"id":   1,   "status":   "active"}}
+timestamp     {"first":   "matt",   "last":   "smith",   "age":   30,   "record":   {"id":   1,   "status":   "active"}}
+timestamp     {"first":   "matt",   "last":   "smith",   "age":   30,   "record":   {"id":   1,   "status":   "active"}}
+timestamp     {"first":   "matt",   "last":   "smith",   "age":   30,   "record":   {"id":   1,   "status":   "active"}}
+timestamp     {"first":   "matt",   "last":   "smith",   "age":   30,   "record":   {"id":   1,   "status":   "active"}}
+timestamp     {"first":   "matt",   "last":   "smith",   "age":   30,   "record":   {"id":   1,   "status":   "active"}}
+timestamp     {"first":   "matt",   "last":   "smith",   "age":   30,   "record":   {"id":   1,   "status":   "active"}}
+timestamp     {"first":   "matt",   "last":   "smith",   "age":   30,   "record":   {"id":   1,   "status":   "active"}}
+
+
+
+
+
+
+
+
+
+
+
+
+Row: 1/7 Col: 12/12 | Delim: space
+--- toasts
+Selected cell does not contain a JSON object or array

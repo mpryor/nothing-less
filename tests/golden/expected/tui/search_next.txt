@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ Email                            Phone                    Date of birth @   Job Title                                                    ▆▆
+ leblancjohnathan@example.org     +1-927-383-6844          2008-09-09        Race relations officer                                       ▆▆
+ jay82@example.net                972.064.3833x5347        2018-07-17        Microbiologist
+ sara05@example.org               (614)275-6966x22597      2007-08-22        Industrial buyer
+ nelsonlori@example.org           (322)679-7824            1949-08-03        Production assistant radio
+ phillip27@example.net            989.482.6130x996         2014-06-05        Agricultural consultant
+ jimsellers@example.com           975-190-7875x3293        1943-02-22        Chief Financial Officer
+ jadecollier@example.com          (291)853-7982x0123       1914-11-26        Insurance broker
+ george75@example.org             (984)863-5741x7054       1910-11-23        Information systems manager
+ ramosjonathon@example.org        (977)846-8023            1965-07-28        Psychologist sport and exercise
+ hessrachel@example.com           526-208-4712x10329       2019-11-30        Ergonomist
+ fhughes@example.org              5642635347               1964-04-18        Sports therapist
+ marilyn91@example.org            157.425.5345             2019-06-16        Comptroller
+ ebranch@example.net              600-706-8696x839         1910-02-21        Claims inspector/assessor
+ rickeykelley@example.com         557-620-5663             1966-10-26        Hospital doctor
+ hammonddestiny@example.org       000-364-9407x55677       2004-05-23        Investment banker corporate
+ anitamckenzie@example.net        (116)776-0713x4684       1922-09-16        Pilot airline
+ debbieturner@example.net         +1-932-606-8425x22206    1951-07-19        Insurance underwriter
+ frederick54@example.org          341.096.2708x237         1950-02-23        Engineer mining
+                                           ▋
+Search: 'engineer' (3 / 120 matches) | Row: 42/1249 Col: 9/9 | Delim: csv  | ✔ Searched 1,249 rows
+--- toasts

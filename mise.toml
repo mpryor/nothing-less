@@ -1,15 +1,11 @@
-[env]
-_.python.venv = { path = ".venv", create=true }
+[tools]
+rust = "stable"
 
-[tasks.install]
-alias="i"
-description = "Install project dependencies"
-run = "poetry install --all-groups"
+[tasks.test]
+alias = "t"
+description = "Run the tests"
+run = "cargo test --release"
 
 [tasks.run]
-description = "Run the application"
-run = "python index.py < /tmp/insights-prod.csv"
-
-[tools]
-pipx = "latest"
-"pipx:nothing-less" = "latest"
+description = "Run the application on sample data"
+run = "cargo run --release -- tests/golden/inputs/people-1000.csv"

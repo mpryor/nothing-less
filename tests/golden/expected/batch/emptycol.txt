@@ -1,0 +1,5 @@
+id,,name
+1,x,a
+2,y,b
+--- stderr: 
+--- exit: 0

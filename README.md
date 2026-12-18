@@ -10,7 +10,6 @@
 
 <p align="center">
   <a href="https://pypi.org/project/nothing-less/"><img src="https://img.shields.io/pypi/v/nothing-less" alt="PyPI"/></a>
-  <a href="https://pypi.org/project/nothing-less/"><img src="https://img.shields.io/pypi/pyversions/nothing-less" alt="Python"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"/></a>
   <a href="https://github.com/mpryor/nothing-less/actions/workflows/ci.yml"><img src="https://github.com/mpryor/nothing-less/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
 </p>
@@ -22,7 +21,7 @@
   <a href="#installation">Install</a>
 </p>
 
-**nless** is a TUI pager for exploring and analyzing tabular data with vi-like keybindings, built on [Textual](https://textual.textualize.io/). Pipe in anything and nless infers the structure so you can filter, sort, pivot, and reshape without config. Works with CSV, TSV, JSON, logs, and any delimited output.
+**nless** is a TUI pager for exploring and analyzing tabular data with vi-like keybindings. Pipe in anything and nless infers the structure so you can filter, sort, pivot, and reshape without config. Works with CSV, TSV, JSON, logs, and any delimited output.
 
 ## Installation
 
@@ -36,7 +35,7 @@ or
 brew install mpryor/tap/nless
 ```
 
-Requires Python 3.13+ for pipx/pip installs. You can also use `pip install nothing-less` if you prefer. The Homebrew formula manages its own Python dependency.
+nless is a self-contained program for Linux and macOS, on x86-64 and ARM. pipx only downloads it: nothing in it needs Python to run, and `pip install nothing-less` works too. To build it from source, see the [contributing guidelines](CONTRIBUTING.md).
 
 ## Usage
 
@@ -266,7 +265,7 @@ If nless doesn't have what you need, check out these other great tools:
 | | [nless](https://github.com/mpryor/nothing-less) | [VisiData](https://www.visidata.org/) | [csvlens](https://github.com/YS-L/csvlens) | [lnav](https://github.com/tstack/lnav) | [Toolong](https://github.com/Textualize/toolong) |
 |---|:---:|:---:|:---:|:---:|:---:|
 | **Focus** | Tabular data pager | Data multitool | CSV viewer | Log navigator | Log viewer |
-| **Language** | Python | Python | Rust | C++ | Python |
+| **Language** | Rust | Python | Rust | C++ | Python |
 | Streaming / stdin | :white_check_mark: | :heavy_minus_sign: | :heavy_minus_sign: | :white_check_mark: | :white_check_mark: |
 | Delimiter inference | :white_check_mark: | :heavy_minus_sign: | :heavy_minus_sign: | :x: | :x: |
 | Vi keybindings | :white_check_mark: | :white_check_mark: | :white_check_mark: | :white_check_mark: | :x: |

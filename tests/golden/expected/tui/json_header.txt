@@ -1,0 +1,26 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 j.jsonl
+╸━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+a #   b                       e
+1     {"c": 2, "d": [1, 2]}   x
+2     {"c": 3}                True
+3.5   None                    é
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Row: 1/3 Col: 3/3 | Delim: json
+--- toasts
+Error parsing JSON: expected value at line 1 column 1

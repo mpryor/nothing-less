@@ -1,0 +1,27 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 spring_early.log
+╸━━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+timestamp @               level   pid #   thread   logger       message
+2026-12-17 10:00:00.000   INFO    1234    main     c.a.p.Svc0   request 0 done
+2026-12-17 10:00:01.001   WARN    1234    main     c.a.p.Svc1   request 1 done
+2026-12-17 10:00:02.002   ERROR   1234    main     c.a.p.Svc2   request 2 done
+2026-12-17 10:00:03.003   INFO    1234    main     c.a.p.Svc3   request 3 done
+2026-12-17 10:00:04.004   WARN    1234    main     c.a.p.Svc0   request 4 done
+2026-12-17 10:00:05.005   ERROR   1234    main     c.a.p.Svc1   request 5 done                                                            ▃▃
+2026-12-17 10:00:06.006   INFO    1234    main     c.a.p.Svc2   request 6 done
+2026-12-17 10:00:07.007   INFO    1234    main     c.a.p.Svc3   request 7 done
+2026-12-17 10:00:08.008   WARN    1234    main     c.a.p.Svc0   request 8 done
+2026-12-17 10:00:09.009   ERROR   1234    main     c.a.p.Svc1   request 9 done
+2026-12-17 10:00:10.010   INFO    1234    main     c.a.p.Svc2   request 10 done
+2026-12-17 10:00:11.011   WARN    1234    main     c.a.p.Svc3   request 11 done
+2026-12-17 10:00:12.012   ERROR   1234    main     c.a.p.Svc0   request 12 done
+2026-12-17 10:00:13.013   INFO    1234    main     c.a.p.Svc1   request 13 done
+2026-12-17 10:00:14.014   INFO    1234    main     c.a.p.Svc2   request 14 done
+2026-12-17 10:00:15.015   WARN    1234    main     c.a.p.Svc3   request 15 done
+2026-12-17 10:00:16.016   ERROR   1234    main     c.a.p.Svc0   request 16 done
+2026-12-17 10:00:17.017   INFO    1234    main     c.a.p.Svc1   request 17 done
+2026-12-17 10:00:18.018   WARN    1234    main     c.a.p.Svc2   request 18 done
+Row: 1/60 Col: 1/6 | Delim: Spring Boot / Logback  | Skipped: 9
+--- toasts
+Detected log format: Spring Boot / Logback
+9 rows not matching columns, skipped. Use 'raw' delimiter (press D) to disable parsing.

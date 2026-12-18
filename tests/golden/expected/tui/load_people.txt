@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Index #   User Id           First Name    Last Name     Sex      Email                            Phone                    Date of birth @
+1         8717bbf45cCDbEe   Shelia        Mahoney       Male     pwarner@example.org              857.139.8239             2014-01-27
+2         3d5AD30A4cD38ed   Jo            Rivers        Female   fergusonkatherine@example.net    +1-950-759-8687          1931-07-26
+3         810Ce0F276Badec   Sheryl        Lowery        Female   fhoward@example.org              (599)782-0605            2013-11-25
+4         BF2a889C00f0cE1   Whitney       Hooper        Male     zjohnston@example.com            +1-939-130-6258          2012-11-17
+5         9afFEafAe1CBBB9   Lindsey       Rice          Female   elin@example.net                 (390)417-1635x3010       1923-04-15
+6         aF75e6dDEBC5b66   Sherry        Caldwell      Male     kaitlin13@example.net            8537800927               1917-08-06
+7         efeb05c7Cc94EA3   Ernest        Hoffman       Male     jeffharvey@example.com           093.655.7480x7895        1984-12-22
+8         fb1BF3FED57E9d7   Doris         Andersen      Male     alicia33@example.org             4709522945               2016-12-02
+9         421fAB9a3b98F30   Cheryl        Mays          Male     jake50@example.com               013.820.4758             2012-12-16
+10        4A42Fe10dB717CB   Harry         Mitchell      Male     lanechristina@example.net        (560)903-5068x4985       1953-06-29
+11        44FAA9C3CE8DB2B   Casey         Ayala         Male     ncantu@example.com               8629884096               2020-04-17
+12        86cCc6417942b4B   Sara          Huff          Male     kristy41@example.net             +1-041-859-3844x272      1964-05-21
+13        CDA21B6e83Cafe3   Eddie         Barnes        Female   brandy23@example.com             801.809.9181x37308       1975-02-27
+14        1CC30c5F204332e   Ralph         Lowe          Female   dleon@example.org                +1-511-127-6660x230      1938-04-10
+15        b4bE3BfBfeBC29e   Priscilla     Davis         Male     latasha46@example.org            903.545.8947             2014-03-16
+16        bFCFDdE5491caE8   Carly         Abbott        Female   stricklandomar@example.org       (416)979-0633x058        2007-10-27
+17        cEfCEAB1306DbCb   Nicolas       Mckinney      Male     twilkinson@example.com           244-054-8521x1913        1951-07-04
+18        aCefF56E59aAf75   Natasha       Macias        Female   dorothymeza@example.com          (929)366-8549x3587       1971-10-31
+                                                                                              ▍
+Row: 1/1249 Col: 1/9 | Delim: csv
+--- toasts

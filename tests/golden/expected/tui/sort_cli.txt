@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Index #   User Id           First Name    Last Name ▲   Sex      Email                            Phone                    Date of birth @
+16        bFCFDdE5491caE8   Carly         Abbott        Female   stricklandomar@example.org       (416)979-0633x058        2007-10-27
+84        2BAFB7b410ebE3f   Joyce         Abbott        Female   dporter@example.net              673.878.6558x33809       1994-08-29
+619       936CC4d80a9960F   Charlene      Abbott        Female   morganoscar@example.net          381.196.5445x1259        1929-05-22
+16        bFCFDdE5491caE8   Carly         Abbott        Female   stricklandomar@example.org       (416)979-0633x058        2007-10-27
+84        2BAFB7b410ebE3f   Joyce         Abbott        Female   dporter@example.net              673.878.6558x33809       1994-08-29
+97        DFAbEADF85F6245   Joe           Acevedo       Male     lori87@example.net               1289379504               1974-09-10
+97        DFAbEADF85F6245   Joe           Acevedo       Male     lori87@example.net               1289379504               1974-09-10
+120       4aE4ecaBd55f3C6   Julia         Acosta        Male     saradoyle@example.net            907-736-0570             1915-04-29
+120       4aE4ecaBd55f3C6   Julia         Acosta        Male     saradoyle@example.net            907-736-0570             1915-04-29
+966       bdb61a25De7a257   Cassandra     Adkins        Female   alfred15@example.org             (349)721-1764            1953-01-21
+140       7d3402dB0D0d2ae   Hailey        Aguirre       Male     ygregory@example.net             285.170.3468             1936-05-24
+305       0b91dFFFc17f5A8   Tristan       Aguirre       Male     kcarroll@example.org             2526790147               1928-09-10
+825       c04a307Bf53C5a5   Mary          Aguirre       Male     djordan@example.net              (242)573-5402x0614       1991-02-07
+140       7d3402dB0D0d2ae   Hailey        Aguirre       Male     ygregory@example.net             285.170.3468             1936-05-24
+406       629924399F23af0   Lydia         Alexander     Female   christiemacdonald@example.net    (146)647-9813x47911      1991-07-11
+826       9A6ef2C5f4192B9   Krista        Alexander     Female   raymartin@example.org            +1-996-191-5230x491      2016-03-12
+854       89F06B3fA6caF36   Gloria        Allison       Female   dtorres@example.net              409.930.8937             1948-06-26
+180       2C96bcB1cD0f6ba   Wanda         Alvarado      Female   carolyn22@example.net            001-112-893-2280x858     1981-07-09
+                                                                                              ▍
+Sort: Last Name asc | Row: 1/1249 Col: 1/9 | Delim: csv
+--- toasts

@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ #   User Id           First Name    Last Name     Sex      Email                            Phone                    Date of birth @ ▼
+     5627680A2Ca214B   Malik         Summers       Male     lynn40@example.org               +1-584-890-5151x25199    2022-03-28
+     5627680A2Ca214B   Malik         Summers       Male     lynn40@example.org               +1-584-890-5151x25199    2022-03-28
+     de8Bb8dEa84d29F   Jenna         Dawson        Female   ngrimes@example.com              343.808.8794             2022-03-05
+     C8C2ebF103A8E69   Jenny         Nash          Female   mhall@example.org                879.292.7765             2022-01-26
+     C8C2ebF103A8E69   Jenny         Nash          Female   mhall@example.org                879.292.7765             2022-01-26
+     05d4a275BAf55B0   Anthony       Wallace       Male     ritarice@example.com             001-179-132-1603x752     2021-11-10
+     4D01fd1AA71fdcF   Candice       Estes         Male     cliffordbrowning@example.net     +1-932-530-3920x4196     2021-10-24
+     b8F00FeA81E7E1e   Peggy         Guerrero      Male     joanna72@example.net             (611)951-4635x707        2021-10-22
+     ee89d034CeF83EB   Susan         Fritz         Male     shane47@example.org              4942716417               2021-09-17
+     D59d22DD2bF13C8   Gina          Mays          Female   perrylindsay@example.com         001-850-427-6484x019     2021-09-13
+     3dCeDeb6a09408B   Suzanne       Hernandez     Female   conraddave@example.com           056-180-5303             2021-08-21
+     a9E75C7cdc1aB2f   Kathleen      Lang          Female   awhitaker@example.net            921.542.7766             2021-08-09
+     Bd5097dA8dAED4D   Ross          Davenport     Male     gmacdonald@example.net           476.923.0644x140         2021-07-07
+     b1bb1cC8deF5333   Alex          Morrison      Female   alyssa29@example.com             001-839-115-6210         2021-02-28
+     0d76Cc0178cEDde   Jade          Molina        Female   hurleydeborah@example.com        618-010-6972x87439       2021-02-15
+     6dbECa1c2d65A28   Melissa       Palmer        Female   alexandria21@example.org         987.550.4906             2021-01-18
+     cfd7AbC9Fda5B0d   Caleb         Erickson      Male     zimmermanchelsea@example.org     974.885.8549x176         2020-12-29
+     6455dAf38a33E73   Tommy         Combs         Male     figueroaalice@example.net        204-364-8124             2020-11-19
+   ▍                                                                                            ▊
+Sort: Date of birth desc | Row: 1/1249 Col: 8/9 | Delim: csv  | ✔ Sorted 1,249 rows
+--- toasts

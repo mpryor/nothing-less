@@ -3,7 +3,7 @@
 # via streaming after the initial batch is clean.
 #
 # Test:
-#   ./scripts/fake-kubectl-pods.sh | poetry run nless
+#   ./scripts/fake-kubectl-pods.sh | nless
 #
 # Watch the streaming lines arrive — RESTARTS should stay intact, no Skipped.
 

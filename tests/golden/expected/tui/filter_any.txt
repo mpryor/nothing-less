@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 web.csv  2 1+f:any=/y
+━━━━━━━━━━━━━━╸━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+time @                 host   status #   latency #   bytes #   path
+2024-05-01T10:01:10Z   b      500        100         300       /y
+2024-05-01T10:12:30Z   a      500        1e2         n/a       /y
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Filter: any='/y' | Row: 1/2 Col: 1/6 | Delim: csv  | ✔ Filtered 16 → 2 rows
+--- toasts

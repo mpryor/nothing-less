@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv  2 1+f:any=engineer
+━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+mail                          Phone                    Date of birth @   Job Title
+lin@example.net               (390)417-1635x3010       1923-04-15        Biomedical engineer
+hatfield@example.com          668.063.9568x7257        1974-08-21        Engineer land
+rederick54@example.org        341.096.2708x237         1950-02-23        Engineer mining
+arriecrawford@example.org     207.797.8345x6177        1982-07-27        Engineer structural
+raig28@example.com            125.219.3673x0076        1954-10-07        Production engineer
+hannonmahoney@example.org     0173701718               1940-10-23        Engineer petroleum
+arbaralowe@example.com        757.454.8723x425         1938-04-12        Engineer structural
+randy99@example.net           (839)224-3577            1982-09-20        Civil engineer contracting
+melendez@example.org          358.163.4148x2319        2006-07-28        Production engineer
+guyentonya@example.net        7631450835               1973-12-10        Engineer materials
+miranda@example.net           5528746828               1971-01-12        Engineer technical sales
+icolas31@example.com          291.587.2513x569         2016-02-06        Engineer structural
+oannacastaneda@example.com    371.388.5547x616         1966-10-08        Engineer agricultural
+gregory@example.net           285.170.3468             1936-05-24        Engineer manufacturing
+hellycain@example.org         911-487-0373x8825        1996-03-12        Civil engineer consulting
+raytami@example.org           +1-656-507-5397          1976-08-24        Engineer petroleum
+eniseromero@example.net       315.251.1410x1611        1984-04-23        Engineer agricultural
+costa@example.net             (889)413-9131x24202      1976-05-25        Production engineer
+                             ▊
+Filter: any='engineer' | Search: 'engineer' (0 / 120 matches) | Row: 5/120 Col: 9/9 | Delim: csv  | ✔ Filtered 1,249 → 120 rows
+--- toasts

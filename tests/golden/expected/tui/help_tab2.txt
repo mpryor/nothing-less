@@ -1,0 +1,25 @@
+ Keybindings  Ex Mode  Config  What's New
+━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ x
+  Press : to open ex-mode prompt
+                        Substitution
+            s/pat/rep/  Substitute in current column
+           s/pat/rep/g  Substitute in all columns
+           s/pat/rep/i  Case-insensitive substitute
+          s/pat/rep/gi  All columns, case-insensitive
+
+                        Filtering & Sorting
+ sort <col> [asc|desc]  Sort by column name
+    filter <col> <pat>  Filter column by pattern (alias: f)
+   exclude <col> <pat>  Exclude matches from column (alias: e)                                                                         ▅▅
+     where <condition>  Filter by expression: latency > 500 && code != 200
+   let <name> = <expr>  Add a computed column: secs = ms / 1000 (alias: add-column)
+  agg <fn>(<col>), ...  Per-group sum, avg, min, max, distinct (alias: aggregate)
+   bucket <col> <size>  Group into time buckets: bucket time 5m
+bucket _arrival <size>  The same, by when each row was read
+                 clear  Reset sort, search, and columns (alias: reset)
+
+                        Columns
+      cols <c1|c2|...>  Show only named columns (alias: columns)
+              cols all  Show all columns
+ q to close · h/l to switch tabs · / to search
+--- toasts

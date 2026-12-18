@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Index #   User Id           First Name    Last Name     Sex      Email                            Phone                    Date of birth @▆▆
+20        462EF46dcaab6EC   Perry         Mcmahon       Female   allison66@example.net            060-611-9377x90160       2006-11-24     ▆▆
+21        7B247Ca7BbA098d   Emily         Travis        Male     jordankelley@example.com         601.838.8295x89942       1933-11-19
+22        dCdadA2bCcFFEAE   Meghan        Hawkins       Male     ehatfield@example.com            668.063.9568x7257        1974-08-21
+23        d62fFce33bbccAC   Ernest        Oconnell      Male     lanedarius@example.com           +1-024-909-1783          1943-06-09
+24        3Cb9Fe3aB463dba   Norman        Walton        Female   samanthasummers@example.org      (590)187-8007x273        1973-06-19
+25        be6BBa9EBFeBFcc   Roger         Sweeney       Female   leblancjohnathan@example.org     +1-927-383-6844          2008-09-09
+26        a902eE5EABd77DE   Ethan         Wu            Male     jay82@example.net                972.064.3833x5347        2018-07-17
+27        EEA3bcfe1c7aEAf   Catherine     Myers         Male     sara05@example.org               (614)275-6966x22597      2007-08-22
+28        2Ab20Ed8CfE2D71   Catherine     Nash          Female   nelsonlori@example.org           (322)679-7824            1949-08-03
+29        EC9BCcb3ccEAdE9   Corey         Delgado       Male     phillip27@example.net            989.482.6130x996         2014-06-05
+30        d6203591c7BEB4F   Hunter        Hahn          Female   jimsellers@example.com           975-190-7875x3293        1943-02-22
+31        f67cb59Eea96a23   Dakota        Gomez         Male     jadecollier@example.com          (291)853-7982x0123       1914-11-26
+32        94c6aF7DEe2Ad7A   Nathaniel     Clarke        Female   george75@example.org             (984)863-5741x7054       1910-11-23
+33        b1DC89E2d73F0b4   Marco         Reyes         Male     ramosjonathon@example.org        (977)846-8023            1965-07-28
+34        FECAedB175FD9f4   Todd          Weber         Male     hessrachel@example.com           526-208-4712x10329       2019-11-30
+35        CB41aabFbB8AdDa   Bryan         Vaughn        Male     fhughes@example.org              5642635347               1964-04-18
+36        BcdffBD402E5A23   Adrienne      Lambert       Male     marilyn91@example.org            157.425.5345             2019-06-16
+37        b00f07E8F6Ecf6e   Seth          Hess          Male     ebranch@example.net              600-706-8696x839         1910-02-21
+                                                                                              ▍
+Row: 20/1249 Col: 1/9 | Delim: csv
+--- toasts

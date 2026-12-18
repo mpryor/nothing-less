@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 preamble.csv
+╸━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Report generated 2024-01-01
+Source: system
+id,name,value
+1,foo,10
+2,bar,20
+3,baz,-5
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Row: 1/6 Col: 1/1 | Delim: raw
+--- toasts
