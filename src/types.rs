@@ -679,3 +679,44 @@ mod tests {
         assert_eq!(infer_column_type(&["1700000000", "1700000001", "1700000002"], 0.8), ColumnType::Datetime);
     }
 }
+
+/// `_try_parse_datetime` as a date (epoch times become local naive times).
+pub fn try_parse_dt(value: &str) -> Option<Dt> {
+    let s = crate::pyfmt::py_strip(value);
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(e) = epoch_value(s) {
+        return Some(Dt { naive: local_naive(e)?, offset: None });
+    }
+    if let Some(d) = fromisoformat(s) {
+        return Some(d);
+    }
+    for fmt in FORMATS {
+        if let Some(d) = strptime(s, fmt) {
+            return Some(syslog_year(fmt, d));
+        }
+    }
+    None
+}
+
+/// Parse with a detected hint first, as format_datetime_value does.
+pub fn parse_dt_with_hint(value: &str, hint: Option<&DateHint>) -> Option<Dt> {
+    let s = crate::pyfmt::py_strip(value);
+    let first = match hint {
+        Some(DateHint::Epoch) if EPOCH_RE.is_match(s) => {
+            epoch_value(s).and_then(|e| Some(Dt { naive: local_naive(e)?, offset: None }))
+        }
+        Some(DateHint::Format(f)) => strptime(s, f).map(|d| syslog_year(f, d)),
+        _ => None,
+    };
+    first.or_else(|| try_parse_dt(s))
+}
+
+/// `datetime.fromtimestamp(t)`: local wall time.
+pub fn local_naive(t: f64) -> Option<NaiveDateTime> {
+    let secs = t.floor() as i64;
+    let micros = ((t - t.floor()) * 1e6).round() as u32;
+    let utc = chrono::DateTime::from_timestamp(secs, micros.min(999_999) * 1000)?;
+    Some(utc.with_timezone(&Local).naive_local())
+}
