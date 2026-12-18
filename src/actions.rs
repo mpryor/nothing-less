@@ -1092,9 +1092,12 @@ pub fn switch_delimiter(app: &mut App, value: &str) {
                     // the regex wizard names the rest; until then, number them
                     app.notify("Unnamed groups are named by number", Severity::Info);
                 }
-                let saved = crate::logformats::load_custom_formats().iter().any(|f| f.pattern == value);
+                let saved = crate::logformats::load_custom_formats().into_iter().find(|f| f.pattern == value);
                 do_switch(app, value);
-                if !saved && named > 0 {
+                if let Some(f) = &saved {
+                    with_tab(app, |t| t.parse.name = Some(f.name.clone()));
+                }
+                if saved.is_none() && named > 0 {
                     app.open_prompt("save_log_format_input", "Save as log format? Enter name (Esc to skip)", Some(value.into()));
                     if let Some(p) = app.prompt.as_mut() {
                         p.save_history = false;
