@@ -932,7 +932,9 @@ fn collect_paths(v: &serde_json::Value, prefix: String, out: &mut Vec<(String, S
 
 fn add_derived_columns(app: &mut App, cols: Vec<(String, Derive)>) -> Result<Vec<String>, String> {
     let Some(t) = app.cur_tab() else { return Err("no tab".into()) };
-    let Some(ci) = t.cursor_column() else { return Err("No column selected for delimiting".into()) };
+    if t.cursor_column().is_none() {
+        return Err("No column selected for delimiting".into());
+    }
     let saved = t.buf.as_ref().unwrap().columns.clone();
     let mut names = vec![];
     let mut err = None;
@@ -940,13 +942,9 @@ fn add_derived_columns(app: &mut App, cols: Vec<(String, Derive)>) -> Result<Vec
     app.in_place(|t, _| {
         t.column_history.push(saved);
         let b = t.buf.as_mut().unwrap();
-        let mut at = b.columns[ci].render + 1;
+        // new columns go at the end, before the arrival column (as Python does)
+        let mut at = b.columns.iter().map(|c| c.render).filter(|&r| r != FAR_RIGHT).max().map_or(0, |r| r + 1);
         for (name, der) in cols {
-            for c in b.columns.iter_mut() {
-                if c.render >= at && c.render != FAR_RIGHT {
-                    c.render += 1;
-                }
-            }
             match b.add_derived(&name, der, at) {
                 Ok(i) => {
                     names.push(b.columns[i].name.clone());
