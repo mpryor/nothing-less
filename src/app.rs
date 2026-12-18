@@ -346,7 +346,16 @@ impl Select {
     }
 }
 
+/// `--demo`: captions for keys, Nerd Font icons, fewer notices.
+pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn demo() -> bool {
+    DEMO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct App {
+    /// `CaptionOverlay`: centered text until the instant.
+    pub caption: Option<(String, Instant)>,
     pub groups: Vec<Group>,
     pub cur_group: usize,
     pub streams: Vec<Stream>,
@@ -387,6 +396,7 @@ pub struct App {
 
 impl App {
     pub fn new(opts: Options, pipe_out: bool) -> App {
+        DEMO.store(opts.args.demo, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = channel();
         let config = Config::load();
         let theme = config::resolve_theme(opts.args.theme.as_deref(), &config.theme);
@@ -420,6 +430,7 @@ impl App {
             session: None,
             menu: None,
             getting_started: false,
+            caption: None,
             wizard: None,
             naming: None,
             session_checked: false,
@@ -868,6 +879,9 @@ impl App {
             self.select_key(&key);
             return;
         }
+        if demo() {
+            self.demo_caption(&key);
+        }
         if self.mark_state {
             self.mark_state = false;
             self.jump_mark(&key);
@@ -992,6 +1006,28 @@ impl App {
             }
             O::Submitted(v) => self.prompt_submitted(v),
             _ => {}
+        }
+    }
+
+    /// `CaptionOverlay.show_caption`.
+    pub fn show_caption(&mut self, text: String, secs: f64) {
+        self.caption = Some((text, Instant::now() + Duration::from_secs_f64(secs)));
+        self.dirty = true;
+    }
+
+    /// `_demo_caption`: the key and what its binding does, as Python's
+    /// demo key map has it (app, then buffer, then table bindings).
+    fn demo_caption(&mut self, key: &str) {
+        if key == "#" {
+            return;
+        }
+        let desc = ["app.", "buffer.", "table."].iter().find_map(|ns| {
+            keymap::DEFAULTS.iter().find(|(id, spec, d)| {
+                id.starts_with(ns) && !d.is_empty() && keymap::split_keys(spec).iter().any(|k| k == key)
+            })
+        });
+        if let Some((_, _, d)) = desc {
+            self.show_caption(format!("{}  →  {d}", keymap::display(key)), 2.0);
         }
     }
 
@@ -1253,6 +1289,10 @@ impl App {
                 let now = Instant::now();
                 let before = self.toasts.len();
                 self.toasts.retain(|t| t.until > now);
+                if self.caption.as_ref().is_some_and(|c| c.1 <= now) {
+                    self.caption = None;
+                    self.dirty = true;
+                }
                 if before != self.toasts.len()
                     || self.cur_tab().is_some_and(|t| t.flash.is_some() || t.buf.is_none())
                 {

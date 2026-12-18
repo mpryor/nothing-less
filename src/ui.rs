@@ -98,6 +98,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_help(f, app, area);
     }
     crate::screens::draw_menu(f, app, area);
+    draw_caption(f, app, area);
     HITS.with(|h| *h.borrow_mut() = hits);
 }
 
@@ -168,11 +169,62 @@ fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
 /// The group's name, its `⏵` turned `✓` once the stream ends.
 fn group_label(app: &App, g: &crate::app::Group) -> String {
     let done = app.streams.get(g.stream).is_some_and(|s| s.done);
-    if done && g.name.starts_with('⏵') {
+    let name = if done && g.name.starts_with('⏵') {
         format!("✓{}", &g.name['⏵'.len_utf8()..])
     } else {
         g.name.clone()
+    };
+    if !crate::app::demo() {
+        return name;
     }
+    // Nerd Font icons for recordings: nf-fa-file_text_o, nf-fa-terminal
+    if let Some(r) = name.strip_prefix('📄') {
+        format!("\u{f0f6}{r}")
+    } else if let Some(r) = name.strip_prefix('⏵') {
+        format!("\u{f120}{r}")
+    } else {
+        name
+    }
+}
+
+/// `CaptionOverlay`: bold, centered, a third of the way down, padded 1×3
+/// in a tall accent border.
+fn draw_caption(f: &mut Frame, app: &App, area: Rect) {
+    let Some((text, _)) = &app.caption else { return };
+    let max_w = (area.width as usize * 4 / 5).max(10);
+    let inner_w = (text.width() + 6).min(max_w.saturating_sub(2));
+    let body: Vec<Line> = wrap_plain(text, inner_w.saturating_sub(6).max(1))
+        .into_iter()
+        .map(|l| Line::from(Span::styled(l, Style::default().add_modifier(Modifier::BOLD))).centered())
+        .collect();
+    let h = (body.len() as u16 + 4).min(area.height);
+    let w = (inner_w as u16 + 2).min(area.width);
+    let x = area.x + area.width.saturating_sub(text.width() as u16 + 8) / 2;
+    let x = x.min(area.right().saturating_sub(w));
+    let r = Rect::new(x, area.y + area.height / 3, w, h).intersection(area);
+    f.render_widget(Clear, r);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Thick)
+        .border_style(Style::default().fg(color(app, "accent")))
+        .padding(ratatui::widgets::Padding::new(3, 3, 1, 1));
+    f.render_widget(Paragraph::new(body).block(block), r);
+}
+
+fn wrap_plain(text: &str, w: usize) -> Vec<String> {
+    let mut out = vec![];
+    let mut cur = String::new();
+    for word in text.split(' ') {
+        if !cur.is_empty() && cur.width() + 1 + word.width() > w {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    out.push(cur);
+    out
 }
 
 fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {

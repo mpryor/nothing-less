@@ -1368,7 +1368,7 @@ pub fn prompt_submitted(app: &mut App, p: Ask, v: String) {
         }
         "caption_input" => {
             if !v_trim.is_empty() {
-                app.notify_for(v_trim, Severity::Info, 4.0);
+                app.show_caption(v_trim, 3.0);
             }
         }
         "exmode_input" => crate::exmode::submit(app, &v),

@@ -254,10 +254,12 @@ pub fn setup(
                 LogDetection::Apply { pattern, name } => {
                     if let Ok(d) = Delimiter::regex(&pattern) {
                         sp = Splitter::new(d);
-                        notes.info.push(format!(
-                            "Detected log format: {}",
-                            name.as_deref().unwrap_or("Auto-detected")
-                        ));
+                        if !crate::app::demo() {
+                            notes.info.push(format!(
+                                "Detected log format: {}",
+                                name.as_deref().unwrap_or("Auto-detected")
+                            ));
+                        }
                         p.name = name;
                     }
                 }
@@ -468,6 +470,9 @@ fn warn_mismatch_once(p: &mut Parse, count: usize, notes: &mut Notes) {
         return;
     }
     p.mismatch_warned = true;
+    if crate::app::demo() {
+        return;
+    }
     notes.warnings.push(format!(
         "{count} rows not matching columns, skipped. Use 'raw' delimiter (press D) to disable parsing."
     ));
