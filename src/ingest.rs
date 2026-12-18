@@ -337,14 +337,14 @@ pub fn apply_cli(buf: &mut Buffer, o: &Options, notes: &mut Notes) {
     // Python adds every key to the set before marking each, so no key
     // hides a later one.
     buf.show_keys();
+    // The initial load is new data: it shows the columns grouping hid.
+    buf.reveal_pivot_hidden();
     buf.sort = sort;
     if let Some(spec) = &o.args.columns {
         apply_column_filter(&mut buf.columns, spec);
     }
     if let Some(w) = &o.args.time_window {
-        if let Err(e) = buf.set_window(w) {
-            notes.errors.push(e);
-        }
+        buf.set_initial_window(w);
     }
     if let Some(spec) = &o.args.format_timestamp {
         if let Some((c, f)) = spec.split_once(" -> ") {

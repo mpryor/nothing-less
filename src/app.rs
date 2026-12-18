@@ -83,6 +83,8 @@ pub struct Tab {
     pub column_history: Vec<Vec<buffer::Column>>,
     /// Table rows from here on are shown as new (green).
     pub fresh_since: Option<u32>,
+    /// When a rolling time window last re-applied itself.
+    pub rolled: Option<Instant>,
     pub flash: Option<(String, Instant)>,
     pub loading: Option<(String, Instant)>,
     /// Column widths by column index, and how far they are worked out.
@@ -116,6 +118,7 @@ impl Tab {
             highlights: vec![],
             column_history: vec![],
             fresh_since: None,
+            rolled: None,
             flash: None,
             loading: None,
             widths: vec![],
@@ -892,6 +895,32 @@ impl App {
         true
     }
 
+    /// `_start_rolling_timer`: a rolling window drops rows as they age,
+    /// even when no data comes in (every window/10 seconds, 1–5 s).
+    fn roll_windows(&mut self) {
+        let now = Instant::now();
+        let App { groups, streams, dirty, .. } = self;
+        for g in groups.iter_mut() {
+            for t in g.tabs.iter_mut() {
+                let Some(b) = t.buf.as_mut() else { continue };
+                let Some(w) = b.window.as_ref().filter(|w| w.rolling) else { continue };
+                let secs = if w.seconds.is_nan() { 5.0 } else { (w.seconds / 10.0).clamp(1.0, 5.0) };
+                let every = Duration::from_secs_f64(secs);
+                if t.rolled.is_some_and(|r| now.duration_since(r) < every) {
+                    continue;
+                }
+                t.rolled = Some(now);
+                let before = b.len();
+                b.rebuild(&streams[t.stream].data);
+                if b.len() != before {
+                    t.widths_valid = false;
+                    t.row = t.row.min(b.len().saturating_sub(1));
+                    *dirty = true;
+                }
+            }
+        }
+    }
+
     /// Change the current tab in place and rebuild it.
     pub fn in_place(&mut self, f: impl FnOnce(&mut Tab, &Data)) {
         let App { groups, streams, cur_group, .. } = self;
@@ -1002,6 +1031,7 @@ impl App {
         }
         let mut last_draw = Instant::now() - Duration::from_secs(1);
         let mut last_spin = Instant::now();
+        let mut last_roll = Instant::now();
         while !self.quit {
             let wait = Duration::from_millis(30);
             if event::poll(wait)? {
@@ -1018,6 +1048,10 @@ impl App {
                 self.session_checked = true;
                 crate::sessions::startup(self);
                 self.dirty = true;
+            }
+            if last_roll.elapsed() >= Duration::from_secs(1) {
+                last_roll = Instant::now();
+                self.roll_windows();
             }
             if last_spin.elapsed() >= Duration::from_millis(100) {
                 last_spin = Instant::now();

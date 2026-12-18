@@ -246,7 +246,8 @@ static DURATION_RE: LazyLock<Regex> =
 pub fn parse_duration(text: &str) -> Option<f64> {
     let t = py_strip(text);
     if let Ok(f) = t.replace('_', "").parse::<f64>() {
-        return (f.is_finite() && f > 0.0).then_some(f * 60.0);
+        // Python's float(text) * 60: inf and negatives pass too.
+        return Some(f * 60.0);
     }
     let total: f64 = DURATION_RE
         .captures_iter(t)
@@ -634,7 +635,9 @@ impl Buffer {
     fn apply_window(&self, d: &Data, rows: Vec<u32>) -> Vec<u32> {
         let Some(w) = &self.window else { return rows };
         let t = &d.tables[self.table];
-        match w.column.as_deref().and_then(|n| self.col_index(n)) {
+        let col = w.column.as_deref().and_then(|n| self.col_index(n));
+        // a column that is not a datetime (or not typed yet) falls back to arrival time
+        match col.filter(|&c| self.columns[c].effective_type() == Some(ColumnType::Datetime)) {
             Some(c) => {
                 let hint = self.columns[c].hint.clone();
                 let ts: Vec<Option<f64>> = rows
@@ -661,6 +664,20 @@ impl Buffer {
                     })
                     .collect()
             }
+        }
+    }
+
+    /// `_apply_initial_time_window` (`-w`): the column is taken on trust,
+    /// as types are not known before data loads; a bad duration is ignored.
+    pub fn set_initial_window(&mut self, value: &str) {
+        let v = py_strip(value);
+        let (column, dur) = match v.rsplit_once(char::is_whitespace) {
+            Some((c, d)) => (Some(py_strip(c).to_string()), d),
+            None => (None, v),
+        };
+        let rolling = dur.ends_with('+');
+        if let Some(seconds) = parse_duration(py_strip(dur.trim_end_matches('+'))) {
+            self.window = Some(Window { seconds, column, rolling, ceiling: None });
         }
     }
 
@@ -1124,8 +1141,20 @@ impl Buffer {
         }
         self.view.fresh_from = n as u32;
         self.seen = n;
+        let untyped = self.window_column_untyped();
         self.infer_types(d);
+        if untyped && !self.window_column_untyped() {
+            // a -w column is only known to be a datetime once types are in
+            return self.rebuild(d);
+        }
         self.sort_view(d);
+    }
+
+    fn window_column_untyped(&self) -> bool {
+        let Some(c) = self.window.as_ref().and_then(|w| w.column.as_deref()).and_then(|n| self.col_index(n)) else {
+            return false;
+        };
+        self.columns[c].effective_type().is_none()
     }
 
     fn filter_groups(&mut self, d: &Data) {
@@ -1158,6 +1187,9 @@ impl Buffer {
         let from = self.seen;
         let rows = self.filter_rows(d, from, n);
         self.seen = n;
+        if !rows.is_empty() && !self.pivot_hidden.is_empty() {
+            self.reveal_pivot_hidden();
+        }
         let was_empty = self.view.order.is_empty();
         if self.grouped() {
             let mut g = self.view.groups.take().unwrap_or_else(|| self.new_groups());
