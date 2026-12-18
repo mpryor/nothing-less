@@ -197,6 +197,10 @@ pub struct Tab {
     /// in a copy, and a filtered view drops unparsable lines uncounted):
     /// (table, rejected lines looked at, count).  None: the table's count.
     pub skip: Option<(usize, usize, usize)>,
+    /// How the tab stood before its first batch, kept while that batch left
+    /// it raw: a stack trace at the very start can hide a log format that
+    /// more lines make plain, so it is looked at once more.
+    pub redetect: Option<Parse>,
 }
 
 impl Tab {
@@ -234,6 +238,7 @@ impl Tab {
             pre_view: None,
             unparsed_of: None,
             skip: None,
+            redetect: None,
         }
     }
 
@@ -755,6 +760,60 @@ impl App {
         }
     }
 
+    /// §12 extension: a tab whose first batch came out raw looks again once
+    /// twice that many lines are in, if nobody has filtered, sorted or
+    /// grouped it yet; it keeps the new parse unless that
+    /// is raw too.
+    fn redetect_tab(&mut self, gi: usize, ti: usize) -> bool {
+        let t = &self.groups[gi].tabs[ti];
+        let Some(before) = t.redetect.as_ref() else { return false };
+        let st = &self.streams[t.stream];
+        let untouched = t.buf.as_ref().is_some_and(|b| b.filters.is_empty() && b.sort.is_none() && !b.grouped());
+        if !untouched {
+            self.groups[gi].tabs[ti].redetect = None;
+            return false;
+        }
+        if st.data.lines.len().saturating_sub(before.start) < 2 * ingest::FIRST_BATCH_LINES && !st.done {
+            return false;
+        }
+        let si = t.stream;
+        let mut p = self.groups[gi].tabs[ti].redetect.take().unwrap();
+        let opts = self.opts.clone();
+        let cli = self.groups[gi].tabs[ti].cli;
+        let mut notes = Notes::default();
+        let data = &mut self.streams[si].data;
+        let n_tables = data.tables.len();
+        let Ok(mut b) =
+            ingest::setup(data, &mut p, cli.then_some(&opts), None, Some(crate::logformats::on_load_detector), &mut notes)
+        else {
+            data.tables.truncate(n_tables);
+            return false;
+        };
+        if p.splitter.as_ref().is_none_or(|s| matches!(s.delim, crate::delimiter::Delimiter::Raw)) {
+            data.tables.truncate(n_tables);
+            return false;
+        }
+        if b.sort.is_some() {
+            let sort = b.sort.clone();
+            crate::actions::set_sort(&mut b, sort);
+        }
+        data.catch_up();
+        b.rebuild(data);
+        let t = &mut self.groups[gi].tabs[ti];
+        let done = t.parse.initial_load_done;
+        t.parse = p;
+        t.parse.initial_load_done = done;
+        if t.fresh_since.is_some() {
+            t.fresh_since = Some(data.tables[b.table].rows() as u32);
+        }
+        t.buf = Some(b);
+        t.widths_valid = false;
+        t.row = if t.tailing { t.rows().saturating_sub(1) } else { t.row.min(t.rows().saturating_sub(1)) };
+        t.col = 0;
+        self.show_notes(notes);
+        true
+    }
+
     /// Take in the lines that have arrived and bring every view up to
     /// date, without reading the channel.
     pub fn settle(&mut self) {
@@ -819,7 +878,7 @@ impl App {
     pub fn setup_tab(&mut self, gi: usize, ti: usize, now: f64) -> bool {
         let t = &self.groups[gi].tabs[ti];
         if t.buf.is_some() {
-            return false;
+            return self.redetect_tab(gi, ti);
         }
         let st = &self.streams[t.stream];
         if !ingest::first_batch_ready(&st.data.lines, t.parse.start, st.first_at, now, st.done) {
@@ -831,6 +890,7 @@ impl App {
         let opts = self.opts.clone();
         let mut notes = Notes::default();
         let t = &mut self.groups[gi].tabs[ti];
+        let before = t.parse.clone();
         let res = ingest::setup(
             &mut self.streams[si].data,
             &mut t.parse,
@@ -841,6 +901,10 @@ impl App {
         );
         match res {
             Ok(mut b) => {
+                let raw = t.parse.splitter.as_ref().is_some_and(|s| matches!(s.delim, crate::delimiter::Delimiter::Raw));
+                if raw && t.parse.inferred && forced.is_none() && t.pending.is_none() && !self.streams[si].done {
+                    t.redetect = Some(before);
+                }
                 if b.sort.is_some() {
                     let sort = b.sort.clone();
                     crate::actions::set_sort(&mut b, sort);

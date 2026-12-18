@@ -406,7 +406,10 @@ pub fn try_auto_switch(data: &mut Data, p: &mut Parse, buf: &Buffer, notes: &mut
         return None;
     }
     let n_total = t.planned();
+    // a log format's regex expects lines it does not match (stack traces)
+    let regex = p.splitter.as_ref().is_some_and(|s| matches!(s.delim, Delimiter::Regex { .. }));
     let eligible = p.inferred
+        && !regex
         && !p.suggestion_shown
         && !p.initial_load_done
         && n_bad >= 3
