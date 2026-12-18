@@ -441,6 +441,8 @@ pub struct App {
     pub toasts: Vec<Toast>,
     pub prompt: Option<Ask>,
     pub select: Option<Select>,
+    /// The highlighted layout in the `P` list, drawn over the current tab.
+    pub preview: Option<crate::layout::Preview>,
     pub quit: bool,
     /// Write the current view to stdout at exit.
     pub pipe_out: bool,
@@ -491,6 +493,7 @@ impl App {
             toasts: vec![],
             prompt: None,
             select: None,
+            preview: None,
             quit: false,
             pipe_out,
             next_pane: 1,

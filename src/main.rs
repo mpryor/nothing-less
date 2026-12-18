@@ -16,6 +16,7 @@ mod help;
 mod ingest;
 mod input;
 mod keymap;
+mod layout;
 mod logformats;
 mod markup;
 mod output;

@@ -246,7 +246,7 @@ pub fn setup(
     // 2. log formats
     if p.inferred
         && !p.log_checked
-        && (matches!(sp.delim, Delimiter::Raw | Delimiter::DoubleSpace)
+        && (matches!(sp.delim, Delimiter::Raw | Delimiter::Space | Delimiter::DoubleSpace)
             || matches!(&sp.delim, Delimiter::Str(s) if s == ","))
     {
         p.log_checked = true;

@@ -11,12 +11,14 @@ sessions, views and recipes are the same as before.
 - load and update views much faster: a CSV file with a million rows opens in under a second, and sorting, filtering and grouping it each take well under a second on an 8-core laptop
 - search keybindings and ex-mode commands in the help screen
 - edit settings from the help screen's Config tab
-- choose any saved format, built-in format or delimiter from one list with `P`
+- choose any saved format, built-in format or delimiter from one list with `P`, likeliest first, with a live preview of the highlighted one
+- detect HAProxy HTTP, HTTPS and TCP logs
 
 ### Fix
 
 - highlight new rows while tailing when the cells have no other styling
 - keep a detected log format when a stack trace arrives early
+- detect Apache and nginx access logs whose lines all have the same number of words
 - read a CSV file as CSV when its cells hold many words
 - keep CSV files and other tables as they are when a broad saved format also matches their lines
 - read JSON arrays and pretty-printed JSON in batch mode

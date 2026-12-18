@@ -52,6 +52,10 @@ thread_local! {
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    crate::layout::with_preview(app, |app| draw_screen(f, app));
+}
+
+fn draw_screen(f: &mut Frame, app: &mut App) {
     let area = f.area();
     app.size = (area.width, area.height);
     let mut hits = Hits::default();
@@ -1037,6 +1041,10 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
         return;
     }
     if select_mouse(app, &m, &hits) || prompt_mouse(app, &m, &hits) {
+        return;
+    }
+    // the table on screen is the preview, not the tab a click would act on
+    if app.preview.as_ref().is_some_and(|p| p.shown.is_some()) {
         return;
     }
     if let Some((vertical, at, pos0, size, virt)) = GRAB.with(|g| g.get()) {

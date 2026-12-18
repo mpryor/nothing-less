@@ -23,4 +23,5 @@ ip         ts @                         req                            status #
 10.0.0.3   17/Dec/2026:10:00:18 +0000   GET /api/v0/item/18 HTTP/1.1   200                                                                ▇▇
 Row: 1/20 Col: 1/4 | Delim: regex((?P<ip>\S+) \S+ \S+ [(?P<ts>[^\]]+)\] "(?P<req>[^"]*)" (?P<status>\d+))  | Skipped: 1
 --- toasts
+Detected log format: Apache/nginx Combined
 1 rows not matching columns, skipped. Use 'raw' delimiter (press D) to disable parsing.

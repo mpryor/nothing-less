@@ -230,8 +230,41 @@ pub static LOG_FORMATS: LazyLock<Vec<LogFormat>> = LazyLock::new(|| {
             ),
             2,
         ),
+        // After the Python version's formats: HAProxy's httplog, httpslog and tcplog.
+        builtin("HAProxy HTTP", &format!("{HAPROXY_START}{HAPROXY_HTTP}"), 10),
+        builtin("HAProxy HTTPS", &format!("{HAPROXY_START}{HAPROXY_HTTP}{HAPROXY_TLS}"), 10),
+        builtin("HAProxy TCP", &format!("{HAPROXY_START}{HAPROXY_TCP}"), 10),
     ]
 });
+
+/// An optional syslog prefix (only its host is kept: the line has its own
+/// time), then the client, accept time, frontend, backend and server.
+const HAPROXY_START: &str = concat!(
+    r"(?:<\d+>)?(?:(?:1 )?(?:[A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\S+) ",
+    r"(?:(?P<host>\S+) )??[^\s\[:]+(?:\[\d+\]:| \S+ \S+ -) +)?",
+    r"(?P<client_ip>\S+):(?P<client_port>\d+) \[(?P<timestamp>[^\]]+)\] ",
+    r"(?P<frontend>\S+) (?P<backend>[^\s/]+)/(?P<server>\S+) ",
+);
+
+/// Times are in ms, -1 when that stage was never reached. `+` marks a value
+/// logged before the end (`option logasap`).
+const HAPROXY_HTTP: &str = concat!(
+    r"(?P<request_ms>-?\d+)/(?P<queue_ms>-?\d+)/(?P<connect_ms>-?\d+)/(?P<response_ms>-?\d+)/(?P<total_ms>[+-]?\d+) ",
+    r"(?P<status>-?\d+) (?P<bytes>\+?\d+) (?P<request_cookie>\S+) (?P<response_cookie>\S+) ",
+    r"(?P<term_state>\S{4}) (?P<conns>\d+/\d+/\d+/\d+/\+?\d+) (?P<queues>\d+/\d+) ",
+    r"(?:(?P<captured_headers>\{.*\}) )?",
+    r#""(?P<method>[^" ]+)(?: (?P<path>[^"]*?)(?: (?P<protocol>HTTP/[^" ]+))?)?(?:"|$)"#,
+);
+
+const HAPROXY_TLS: &str = concat!(
+    r" (?P<tls_errors>[^\s/]+/[^\s/]+/[^\s/]+/[^\s/]+/[^\s/]+) ",
+    r"(?P<sni>[^\s/]+)/(?P<tls_version>[^\s/]+)/(?P<tls_cipher>\S+)",
+);
+
+const HAPROXY_TCP: &str = concat!(
+    r"(?P<queue_ms>-?\d+)/(?P<connect_ms>-?\d+)/(?P<total_ms>[+-]?\d+) (?P<bytes>\+?\d+) ",
+    r"(?P<term_state>\S{2}) (?P<conns>\d+/\d+/\d+/\d+/\+?\d+) (?P<queues>\d+/\d+)",
+);
 
 pub const AUTO_DETECTED: &str = "Auto-detected";
 
@@ -490,7 +523,16 @@ fn is_column_name(cell: &str, first: bool) -> bool {
 /// inferred one when it is the only candidate; otherwise hint at `P`.
 pub fn on_load_detector(sample: &[&str], inferred: &Delimiter) -> crate::ingest::LogDetection {
     use crate::ingest::LogDetection;
-    let mut c = detect_with_inferred(sample, 0.8);
+    let mut c = if matches!(inferred, Delimiter::Space) {
+        // Logs with the same number of words in every line (access logs, say)
+        // look space-separated.  Only formats strict enough not to match
+        // plain columns may take them.
+        let mut c = detect_log_formats_with(&[], sample, 0.6);
+        c.retain(|(f, _)| f.priority >= 5.0);
+        c
+    } else {
+        detect_with_inferred(sample, 0.8)
+    };
     c.retain(|(f, _)| !table_fits_better(f, sample, inferred));
     let Some((best, _)) = c.first() else { return LogDetection::None };
     if best.name != AUTO_DETECTED || c.len() == 1 {
@@ -921,7 +963,7 @@ mod tests {
 
     #[test]
     fn builtins_compile_in_order() {
-        assert_eq!(LOG_FORMATS.len(), 19);
+        assert_eq!(LOG_FORMATS.len(), 22);
         assert_eq!(LOG_FORMATS[0].name, "Apache/nginx Combined");
         assert_eq!(LOG_FORMATS[18].name, "Python Logging Dash");
         assert_eq!(
@@ -936,6 +978,43 @@ mod tests {
         let c = detect_log_formats_with(&[], &[l, l, ""], 0.6);
         assert_eq!(names(&c), ["Apache/nginx Combined", "Apache/nginx Common"]);
         assert_eq!(c[0].1, 100.0 + 20.0 + 10.0);
+    }
+
+    #[test]
+    fn haproxy() {
+        let cell = |line: &str, col: &str| {
+            let best = detect_log_formats_with(&[], &[line], 0.6)[0].0.clone();
+            let caps = best.anchored.captures(line).unwrap().unwrap();
+            (best.name, caps.name(col).map_or(String::new(), |m| m.as_str().to_string()))
+        };
+        let http = r#"10.0.1.2:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 {1wt.eu} {} "GET /index.html HTTP/1.1""#;
+        let is = |n: &str, v: &str| (n.to_string(), v.to_string());
+        // straight from stdout, and behind each kind of syslog prefix
+        assert_eq!(cell(http, "host"), is("HAProxy HTTP", ""));
+        for (prefix, host) in [
+            ("Feb  6 12:14:14 lb1 haproxy[14389]: ", "lb1"),
+            ("2009-02-06T12:14:14+00:00 lb1 haproxy[14389]: ", "lb1"),
+            ("<134>1 2009-02-06T12:14:14Z lb1 haproxy 14389 - - ", "lb1"),
+            ("<134>Feb  6 12:14:14 haproxy[14389]: ", ""),
+        ] {
+            let line = format!("{prefix}{http}");
+            assert_eq!(cell(&line, "host"), is("HAProxy HTTP", host), "{prefix}");
+            assert_eq!(cell(&line, "client_ip").1, "10.0.1.2", "{prefix}");
+        }
+        for (col, want) in [
+            ("backend", "static"), ("server", "srv1"), ("total_ms", "109"), ("status", "200"),
+            ("captured_headers", "{1wt.eu} {}"), ("path", "/index.html"), ("protocol", "HTTP/1.1"),
+        ] {
+            assert_eq!(cell(http, col).1, want, "{col}");
+        }
+        let bad = r#"2001:db8::1:33317 [06/Feb/2009:12:14:14.655] https-in~ https-in/<NOSRV> -1/-1/-1/-1/+50001 408 +212 - - cR-- 2/2/0/0/+1 0/0 "<BADREQ>""#;
+        assert_eq!(cell(bad, "method"), is("HAProxy HTTP", "<BADREQ>"));
+        assert_eq!(cell(bad, "client_ip").1, "2001:db8::1");
+        assert_eq!(cell(bad, "server").1, "<NOSRV>");
+        let tls = format!("{http} 0/0000000000000000/0/0/0 1wt.eu/TLSv1.3/TLS_AES_256_GCM_SHA384");
+        assert_eq!(cell(&tls, "tls_version"), is("HAProxy HTTPS", "TLSv1.3"));
+        let tcp = "Feb  6 12:12:56 lb1 haproxy[14387]: 10.0.1.2:33313 [06/Feb/2009:12:12:51.443] fnt bck/srv1 0/0/5007 212 -- 0/0/0/0/3 0/0";
+        assert_eq!(cell(tcp, "total_ms"), is("HAProxy TCP", "5007"));
     }
 
     #[test]

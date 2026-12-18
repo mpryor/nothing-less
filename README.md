@@ -238,7 +238,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 **Delimiter/file parsing**:
 - `D` - swap the delimiter on the fly (common delimiters, regex with named capture groups, `raw`, `json`, or `  ` for double-space aligned output like kubectl)
 - `d` - split a column into more columns using a columnar delimiter (`json`, regex with named capture groups, or any string)
-- `P` - choose how lines are split: a saved or built-in log format, or a delimiter (the ones that fit the data come first)
+- `P` - choose how lines are split: a saved or built-in log format, or a delimiter (the likeliest come first, and the data previews the highlighted one)
 
 **Help**:
 - `?` - show the help screen with all keybindings

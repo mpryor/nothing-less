@@ -304,6 +304,41 @@ mod streaming {
         assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
     }
 
+    /// Highlighting a layout shows it; only Enter applies it.
+    #[test]
+    fn the_layout_picker_previews() {
+        let mut l = live(&[]);
+        let mut lines = vec!["id,first name,home town,team".to_string()];
+        lines.extend((0..500).map(|i| format!("{i},Ann Lee,New York,red")));
+        l.feed(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        l.app.cur_tab_mut().unwrap().row = 300;
+        let before = l.columns(0);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        let shown = |l: &Live| {
+            let (t, _) = l.app.preview.as_ref()?.shown.as_ref()?;
+            Some((t.buf.as_ref().unwrap().names(), t.rows()))
+        };
+        crate::actions::run(&mut l.app, "detect_log_format");
+        crate::layout::refresh(&mut l.app);
+        // csv leads, and is what the tab shows already
+        assert_eq!(shown(&l), None);
+        for c in "raw".chars() {
+            key(&mut l, &c.to_string());
+        }
+        assert_eq!(shown(&l), Some((vec!["log".to_string(), "_arrival".to_string()], 200)));
+        key(&mut l, "escape");
+        assert!(l.app.preview.is_none());
+        assert_eq!((l.columns(0), l.rows(0).len(), l.tab(0).row), (before.clone(), 500, 300));
+        // choosing the one in use leaves the view as it is
+        crate::actions::run(&mut l.app, "detect_log_format");
+        key(&mut l, "enter");
+        l.turn();
+        assert_eq!((l.columns(0), l.tab(0).row), (before, 300));
+    }
+
     /// A stack trace early on must not replace a detected log format.
     #[test]
     fn a_log_format_survives_an_early_stack_trace() {

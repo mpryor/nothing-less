@@ -866,7 +866,7 @@ Jan  5 14:24:01 myhost systemd[1]: Starting Daily apt download activities...
 nless syslog.log
 ```
 
-1. nless samples the data, matches it against 19 built-in log formats, and detects "Syslog (RFC 3164)"
+1. nless samples the data, matches it against 22 built-in log formats, and detects "Syslog (RFC 3164)"
 2. The data is parsed into columns: `timestamp`, `host`, `process`, `pid`, `message`
 3. The status bar shows `delim: Syslog (RFC 3164)` instead of a raw regex
 
@@ -874,11 +874,13 @@ nless syslog.log
 
 Press `P` to see every way nless can split the lines:
 
-- **Fits this data** — the formats that match most of the lines, best first
-- **Delimiters** — csv, tab, space, json, raw and so on, starting with the one nless would infer
+- **Most likely** — the formats and delimiters that suit a sample of lines from across the data, best first, with the share of lines each one fits
+- **Delimiters** — csv, tab, space, json, raw and so on
 - **Saved formats** and **Built-in formats** — the rest, with the share of lines each one matches
 
-Type to filter the list, and press ++enter++ to apply the highlighted one. If nless picked the wrong format, this is the way back.
+As you move through the list with ++up++ and ++down++, the table shows the first 200 lines the way the highlighted one would split them. Nothing changes until you press ++enter++, which applies it and clears the filters and sort; ++escape++ goes back to the view you had.
+
+Type to filter the list. If nless picked the wrong format, this is the way back.
 
 Now you can use all the usual tools — filter by `host`, sort by `process`, pivot by `pid`, search within `message`.
 
@@ -886,7 +888,7 @@ Now you can use all the usual tools — filter by `host`, sort by `process`, piv
 
 nless detects these log formats automatically:
 
-- **Web servers** — Apache/nginx Combined and Common, NGINX error logs
+- **Web servers** — Apache/nginx Combined and Common, NGINX error logs, HAProxy HTTP, HTTPS and TCP logs
 - **System logs** — Syslog RFC 3164 (BSD) and RFC 5424
 - **Java/Spring** — Spring Boot / Logback, ISO 8601 + Level + Logger
 - **Python** — `WARNING:root:message` format and `timestamp - logger - LEVEL - message` format

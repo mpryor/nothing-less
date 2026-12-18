@@ -190,7 +190,7 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
             )
         }
         "json_header" => json_header(app),
-        "detect_log_format" => choose_layout(app),
+        "detect_log_format" => crate::layout::choose(app),
 
         // ---- output
         "write_to_file" => app.open_prompt_with(
@@ -1154,68 +1154,6 @@ fn app_notes(app: &mut App, n: ingest::Notes) {
     }
 }
 
-/// `P`: every way to split the lines, the ones that suit them first.
-fn choose_layout(app: &mut App) {
-    use crate::logformats as lf;
-    let Some(t) = app.cur_tab() else { return };
-    let d = app.data_of(t);
-    let start = t.parse.start;
-    let lines: Vec<&str> = (start..d.lines.len().min(start + 200)).map(|i| d.lines.get(i)).collect();
-    if lines.is_empty() {
-        app.notify("No data to analyze", Severity::Warning);
-        return;
-    }
-    let current = t.parse.delimiter().map(|d| d.label()).unwrap_or_default();
-    let inferred = crate::delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
-    let saved = lf::load_custom_formats();
-    let mut fits = lf::detect_with_inferred(&lines, 0.0);
-    fits.retain(|(f, _)| !lf::table_fits_better(f, &lines, &inferred));
-
-    let mark = |pattern: &str| if pattern == current { " [dim](current)[/dim]" } else { "" };
-    let format = |f: &lf::LogFormat| {
-        let names = f.column_names();
-        let mut cols = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
-        if names.len() > 5 {
-            cols.push_str(&format!(" +{}", names.len() - 5));
-        }
-        // rounded down, so that 100% means every line
-        let pct = (lf::matched(f, &lines) * 100.0).floor();
-        let label = crate::markup::escape(&format!("{} ({cols})", f.name));
-        (format!("{label} [dim]{pct}% of lines[/dim]{}", mark(&f.pattern)), format!("{}\u{0}{}", f.name, f.pattern))
-    };
-    let mut delims: Vec<(&str, Delimiter)> = [
-        (",", Delimiter::Str(",".into())),
-        ("\\t", Delimiter::Str("\t".into())),
-        ("space", Delimiter::Space),
-        ("space+", Delimiter::DoubleSpace),
-        ("|", Delimiter::Str("|".into())),
-        (";", Delimiter::Str(";".into())),
-        (":", Delimiter::Str(":".into())),
-        ("json", Delimiter::Json),
-        ("raw", Delimiter::Raw),
-    ]
-    .into();
-    // the one inferred from the lines leads
-    delims.sort_by_key(|(_, d)| d.label() != inferred.label());
-    let delims = delims.iter().map(|(v, d)| (format!("{}{}", d.display(), mark(&d.label())), format!("\u{0}{v}"))).collect();
-
-    let listed = |f: &&lf::LogFormat| !fits.iter().any(|(g, _)| g.name == f.name && g.pattern == f.pattern);
-    let sections: [(&str, Vec<(String, String)>); 4] = [
-        ("Fits this data", fits.iter().map(|(f, _)| format(f)).collect()),
-        ("Delimiters", delims),
-        ("Saved formats", saved.iter().filter(listed).map(format).collect()),
-        ("Built-in formats", lf::LOG_FORMATS.iter().filter(listed).map(format).collect()),
-    ];
-    let mut opts = vec![];
-    for (title, items) in sections {
-        if !items.is_empty() {
-            opts.push((format!("[dim]── {title} ──[/dim]"), "separator".to_string()));
-            opts.extend(items);
-        }
-    }
-    app.open_select("log_format_select", "Choose a log format or delimiter", opts, None);
-}
-
 pub fn apply_log_format(app: &mut App, name: &str, pattern: &str) {
     if name == crate::logformats::AUTO_DETECTED {
         switch_delimiter(app, pattern);
@@ -1516,16 +1454,7 @@ pub fn select_chosen(app: &mut App, s: Select, v: String) {
             }
         }
         "json_header_select" => apply_json_header(app, &v),
-        "log_format_select" => {
-            if let Some((n, p)) = v.split_once('\u{0}') {
-                let (n, p) = (n.to_string(), p.to_string());
-                if n.is_empty() {
-                    switch_delimiter(app, &p);
-                } else {
-                    apply_log_format(app, &n, &p);
-                }
-            }
-        }
+        crate::layout::SELECT => crate::layout::chosen(app, &v),
         "merge_select" => merge_with(app, &v),
         id if id.starts_with("session_") || id.starts_with("view_") => crate::sessions::select_chosen(app, id, &v, s.ctx),
         _ => {}

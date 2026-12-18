@@ -337,7 +337,7 @@ Patterns use the syntax of Python regular expressions, lookaround and backrefere
 
 ### Built-in formats
 
-nless ships with 19 built-in log format patterns, which it detects on load and lists under `P`:
+nless ships with 22 built-in log format patterns, which it detects on load and lists under `P`:
 
 | Format | Example |
 |--------|---------|
@@ -346,6 +346,9 @@ nless ships with 19 built-in log format patterns, which it detects on load and l
 | Syslog RFC 5424 | `<165>1 2023-08-24T05:14:15Z host app 1234 ID47 - Message` |
 | Syslog RFC 3164 | `Jan  5 14:23:01 myhost sshd[12345]: message` |
 | NGINX Error | `2024/01/15 14:23:01 [error] 12345#0: message` |
+| HAProxy HTTP | `10.0.1.2:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 "GET /index.html HTTP/1.1"` |
+| HAProxy HTTPS | Same, followed by the TLS errors, SNI, version and cipher (`option httpslog`) |
+| HAProxy TCP | `10.0.1.2:33313 [06/Feb/2009:12:12:51.443] fnt bck/srv1 0/0/5007 212 -- 0/0/0/0/3 0/0` |
 | AWS CloudWatch/Lambda | `2024-01-15T14:23:01.123Z request-id INFO message` |
 | Spring Boot / Logback | `2024-01-15T14:23:01.123+00:00  INFO 12345 --- [main] c.e.MyApp : message` |
 | Ruby/Rails Logger | `I, [2024-01-15T14:23:01.123 #12345]  INFO -- app: message` |
@@ -360,6 +363,8 @@ nless ships with 19 built-in log format patterns, which it detects on load and l
 | ISO 8601 + Level + Logger | `2024-01-15 14:23:01,123 INFO com.example.Main message` |
 | ISO 8601 + Level | `2024-01-15T14:23:01 INFO message` |
 | Bracket Timestamp + Level | `[2024-01-15 14:23:01] [INFO] message` |
+
+The HAProxy formats match with or without a syslog prefix in front, and keep its host.
 
 ---
 
