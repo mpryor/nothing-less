@@ -25,9 +25,10 @@ pub const FIRST_BATCH_SECS: f64 = 0.5;
 /// `MAX_SKIPPED_LINES_SAMPLE`
 pub const SKIPPED_SAMPLE: usize = 200;
 
-/// A log-format detector: given the sample, the regex delimiter to use and
+/// A log-format detector: given the sample and the delimiter inferred from
+/// it, the regex delimiter to use instead and
 /// its name (None for an inferred pattern), or a hint for the user.
-pub type LogDetector = fn(&[&str]) -> LogDetection;
+pub type LogDetector = fn(&[&str], &Delimiter) -> LogDetection;
 
 pub enum LogDetection {
     None,
@@ -250,7 +251,7 @@ pub fn setup(
     {
         p.log_checked = true;
         if let Some(det) = detect {
-            match det(&sample) {
+            match det(&sample, &sp.delim) {
                 LogDetection::Apply { pattern, name } => {
                     if let Ok(d) = Delimiter::regex(&pattern) {
                         sp = Splitter::new(d);

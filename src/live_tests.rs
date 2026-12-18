@@ -276,6 +276,34 @@ mod streaming {
         assert!(l.notices().iter().any(|n| n.contains("'nope'")));
     }
 
+    /// `P` offers layouts that do not fit the lines too, and goes back.
+    #[test]
+    fn the_layout_picker_offers_everything() {
+        let mut l = live(&[]);
+        crate::logformats::save_custom_format("Pod logs", r"(?P<pod>\S+)\s+(?P<container>\S+)\s+(?P<rest>.*)").unwrap();
+        l.feed(&["id,first name,home town,team", "1,Ann Lee,New York,red", "2,Bo Ray,San Jose,blue"]);
+        assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
+        let pick = |l: &mut Live, filter: &str| {
+            crate::actions::run(&mut l.app, "detect_log_format");
+            let s = l.app.select.as_ref().unwrap();
+            assert!(s.options.iter().any(|o| o.0.contains("Syslog (RFC 3164)")));
+            for c in filter.chars() {
+                l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(&c.to_string())));
+            }
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
+            l.turn();
+        };
+        pick(&mut l, "pod");
+        assert_eq!(l.columns(0), ["pod", "container", "rest"]);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("Pod logs"));
+        pick(&mut l, "csv");
+        assert_eq!(l.columns(0), ["id", "first name", "home town", "team"]);
+        assert_eq!(l.rows(0).len(), 2);
+        // what suits the lines is highlighted first
+        pick(&mut l, "");
+        assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
+    }
+
     /// A stack trace early on must not replace a detected log format.
     #[test]
     fn a_log_format_survives_an_early_stack_trace() {

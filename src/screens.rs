@@ -70,7 +70,7 @@ pub fn bar_items(name: &str) -> Vec<(&'static str, &'static str)> {
             ("Split column", "column_delimiter"),
             ("Undo column split", "undo_columns"),
             ("Extract JSON key", "json_header"),
-            ("Auto-detect log format", "detect_log_format"),
+            ("Choose format or delimiter", "detect_log_format"),
             ("Ex mode", "exmode"),
             ("Time window", "time_window"),
         ],

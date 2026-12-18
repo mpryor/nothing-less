@@ -539,7 +539,7 @@ The menu bar provides mouse-driven access to all major actions. Click a menu lab
 | Split column |
 | Undo column split |
 | Extract JSON key |
-| Auto-detect log format |
+| Choose format or delimiter |
 | Time window |
 
 ### Search

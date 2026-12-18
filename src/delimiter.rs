@@ -576,6 +576,16 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
         }
     }
 
+    // A CSV whose cells hold many words can split into more pieces on spaces
+    // than on commas; a header row settles it.
+    if scores[0] > 0.0
+        && scores[4].max(scores[5]) >= scores[0]
+        && crate::logformats::header_columns(sample, &Delimiter::Str(",".into())).is_some()
+    {
+        scores[4] = 0.0;
+        scores[5] = 0.0;
+    }
+
     let best = scores.iter().cloned().fold(0.0, f64::max);
     if best <= 0.0 {
         return Delimiter::Raw;

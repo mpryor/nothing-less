@@ -848,9 +848,9 @@ nless server.log -w 'timestamp 5m'
 
 ## 14. Auto-Detecting Log Formats
 
-nless can automatically detect common log formats and apply the right regex delimiter with a single keypress. This saves you from manually writing regex patterns for well-known formats like syslog, Apache access logs, Spring Boot, and more.
+nless detects common log formats when it opens your data, and applies the right regex delimiter. Press `P` to choose another. This saves you from manually writing regex patterns for well-known formats like syslog, Apache access logs, Spring Boot, and more.
 
-### One-press log parsing
+### Opening a log
 
 Create a file called `syslog.log`:
 
@@ -866,16 +866,25 @@ Jan  5 14:24:01 myhost systemd[1]: Starting Daily apt download activities...
 nless syslog.log
 ```
 
-1. The file opens in space-aligned or raw mode — not very useful for analysis
-2. Press `P` — nless samples the data, matches it against 19 built-in log formats, and detects "Syslog (RFC 3164)"
-3. The data is instantly parsed into columns: `timestamp`, `host`, `process`, `pid`, `message`
-4. The status bar shows `delim: Syslog (RFC 3164)` instead of a raw regex
+1. nless samples the data, matches it against 19 built-in log formats, and detects "Syslog (RFC 3164)"
+2. The data is parsed into columns: `timestamp`, `host`, `process`, `pid`, `message`
+3. The status bar shows `delim: Syslog (RFC 3164)` instead of a raw regex
+
+### Choosing another layout
+
+Press `P` to see every way nless can split the lines:
+
+- **Fits this data** — the formats that match most of the lines, best first
+- **Delimiters** — csv, tab, space, json, raw and so on, starting with the one nless would infer
+- **Saved formats** and **Built-in formats** — the rest, with the share of lines each one matches
+
+Type to filter the list, and press ++enter++ to apply the highlighted one. If nless picked the wrong format, this is the way back.
 
 Now you can use all the usual tools — filter by `host`, sort by `process`, pivot by `pid`, search within `message`.
 
 ### Supported formats
 
-Press `P` on any of these log formats and nless will detect them automatically:
+nless detects these log formats automatically:
 
 - **Web servers** — Apache/nginx Combined and Common, NGINX error logs
 - **System logs** — Syslog RFC 3164 (BSD) and RFC 5424
@@ -890,17 +899,17 @@ Press `P` on any of these log formats and nless will detect them automatically:
 - **AWS** — CloudWatch / Lambda log format
 - **Generic** — ISO 8601 timestamps with level, bracket timestamp formats
 
-If no known format matches (e.g. CSV data), nless shows "No known log format detected".
+CSV files and other tables with a header row keep their own columns, even when a broad saved format matches their lines.
 
 ### Saving custom log formats
 
-If your application uses a non-standard log format, you can save it for future `P` detection:
+If your application uses a non-standard log format, you can save it, and nless will detect it from then on:
 
 1. Press `D` and enter a regex that matches your log format (named or unnamed capture groups both work — the regex wizard will help you name any unnamed groups)
 2. After the delimiter is applied, nless prompts: "Save as log format? Enter name (Esc to skip)"
 3. Type a name (e.g. "My App Log") and press ++enter++
 
-The format is saved to `~/.config/nless/log_formats.json` and will be checked first (with higher priority) the next time you press `P`. See [Custom Log Formats](configuration.md#custom-log-formats) for details on editing the file directly.
+The format is saved to `~/.config/nless/log_formats.json` and will be checked first (with higher priority) the next time you open matching data. See [Custom Log Formats](configuration.md#custom-log-formats) for details on editing the file directly.
 
 ---
 

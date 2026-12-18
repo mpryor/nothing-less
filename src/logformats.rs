@@ -16,6 +16,7 @@ use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::delimiter::Delimiter;
 use crate::pyfmt::py_strip;
 
 /// A named log format.  `pattern` is the Python regex source (what gets
@@ -416,12 +417,81 @@ pub fn detect_with_inferred<S: AsRef<str>>(sample: &[S], inferred_min_ratio: f64
     detect_with_inferred_from(&load_custom_formats(), sample, inferred_min_ratio)
 }
 
+/// The share of the non-blank lines that `fmt` matches.
+pub fn matched<S: AsRef<str>>(fmt: &LogFormat, sample: &[S]) -> f64 {
+    let lines: Vec<&str> = sample.iter().map(|s| s.as_ref()).filter(|l| !py_strip(l).is_empty()).collect();
+    if lines.is_empty() { 0.0 } else { match_ratio(fmt, &lines) }
+}
+
+/// Whether the lines read better as the table `inferred` makes of them than
+/// as `fmt`.  A broad pattern such as `(\S+) (\S+) (.*)` matches nearly any
+/// line with two spaces in it, rows of a CSV included.  The table wins when
+/// the pattern's groups run across its fields, or when it has a header row
+/// and more columns than the pattern has.
+pub fn table_fits_better(fmt: &LogFormat, sample: &[&str], inferred: &Delimiter) -> bool {
+    let comma = matches!(inferred, Delimiter::Str(s) if s == ",");
+    if comma && runs_across_fields(fmt, sample) {
+        return true;
+    }
+    (comma || inferred.is_space())
+        && header_columns(sample, inferred).is_some_and(|n| n > fmt.group_count())
+}
+
+/// Whether, in most lines `fmt` matches, a group before the last one holds a
+/// comma that separates fields.  The last group is usually the message, where
+/// commas (in JSON, say) mean nothing; `10:00:00,123` and `KHTML, like Gecko`
+/// hold no separators either.
+fn runs_across_fields(fmt: &LogFormat, sample: &[&str]) -> bool {
+    static SEPARATOR: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
+        fancy_regex::Regex::new(r"(?<!\d),(?!\s|$)|,(?!\s|$|\d{3}(?!\d))").unwrap()
+    });
+    let (mut matched, mut across) = (0, 0);
+    for line in sample.iter().filter(|l| !py_strip(l).is_empty()) {
+        let Ok(Some(c)) = fmt.anchored.captures(line) else { continue };
+        matched += 1;
+        let groups: Vec<_> = c.iter().skip(1).flatten().collect();
+        let end = groups.iter().map(|m| m.end()).max().unwrap_or(0);
+        across += groups.iter().any(|m| m.end() < end && SEPARATOR.is_match(m.as_str()).unwrap_or(false)) as usize;
+    }
+    across * 2 > matched
+}
+
+/// The number of columns, if the lines are a table under a header row: rows
+/// of the same width, below distinct names that never come back as values.
+pub fn header_columns(sample: &[&str], d: &Delimiter) -> Option<usize> {
+    let lines: Vec<&str> = sample.iter().copied().filter(|l| !py_strip(l).is_empty()).collect();
+    let first = crate::delimiter::find_header_index(&lines, d, 0);
+    let sp = crate::delimiter::Splitter::new(d.clone());
+    let mut rows = lines[first..].iter().filter_map(|l| sp.split(l));
+    let header = rows.next()?;
+    let rows: Vec<_> = rows.collect();
+    let n = header.len();
+    let same = rows.iter().filter(|r| r.len() == n).count();
+    if n < 3 || rows.is_empty() || same * 5 < rows.len() * 4 {
+        return None;
+    }
+    let distinct = header.iter().collect::<std::collections::HashSet<_>>().len() == n;
+    let named = header.iter().enumerate().all(|(i, c)| is_column_name(c, i == 0));
+    let repeated = rows.iter().any(|r| r.iter().zip(&header).any(|(v, h)| !h.is_empty() && v == h));
+    (distinct && named && !repeated).then_some(n)
+}
+
+/// `id`, `First Name`, `Price (USD)`, a year, or the empty name pandas gives
+/// an index; not a timestamp, `[main]`, `key=value` or JSON.
+fn is_column_name(cell: &str, first: bool) -> bool {
+    let Some(c) = cell.chars().next() else { return true };
+    let number = cell.chars().all(|c| c.is_ascii_digit());
+    (c.is_alphabetic() || matches!(c, '_' | '#' | '%' | '$') || (number && !first))
+        && !cell.contains(['[', ']', '{', '}', '=', ':', '"'])
+}
+
 /// The on-load check (`_try_auto_detect_log_format`), as an
 /// [`crate::ingest::LogDetector`]: apply the top named format, or the
 /// inferred one when it is the only candidate; otherwise hint at `P`.
-pub fn on_load_detector(sample: &[&str]) -> crate::ingest::LogDetection {
+pub fn on_load_detector(sample: &[&str], inferred: &Delimiter) -> crate::ingest::LogDetection {
     use crate::ingest::LogDetection;
-    let c = detect_with_inferred(sample, 0.8);
+    let mut c = detect_with_inferred(sample, 0.8);
+    c.retain(|(f, _)| !table_fits_better(f, sample, inferred));
     let Some((best, _)) = c.first() else { return LogDetection::None };
     if best.name != AUTO_DETECTED || c.len() == 1 {
         let name = (best.name != AUTO_DETECTED).then(|| best.name.clone());
@@ -882,6 +952,57 @@ mod tests {
         let c2 = LogFormat::new("Mine2", r"(?P<x>\S+) (?P<y>.*)", 0.0).unwrap();
         let r = detect_log_formats_with(&[c, c2], &["foo bar"], 0.6);
         assert_eq!(names(&r), ["Mine", "Mine2"]);
+    }
+
+    /// What the on-load check would apply, given one saved format.
+    fn on_load(pattern: &str, lines: &[String]) -> bool {
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let d = crate::delimiter::infer_delimiter(&lines);
+        let f = LogFormat::new("mine", pattern, 100.0).unwrap();
+        assert!(matched(&f, &lines) >= 0.6, "the format must be a candidate");
+        !table_fits_better(&f, &lines, &d)
+    }
+
+    const BROAD: &str = r"(?P<pod>\S+)\s+(?P<container>\S+)\s+(?P<rest>.*)";
+
+    fn wide_csv(header: bool) -> Vec<String> {
+        let head = (0..21).map(|i| format!("col_{i}")).collect::<Vec<_>>().join(",");
+        let row = |r: usize| (0..21).map(|i| if i % 4 == 1 { format!("Ann Lee {r}") } else { format!("v{r}{i}") }).collect::<Vec<_>>().join(",");
+        header.then_some(head).into_iter().chain((0..9).map(row)).collect()
+    }
+
+    #[test]
+    fn a_broad_saved_format_does_not_take_a_csv() {
+        assert!(!on_load(BROAD, &wide_csv(true)));
+        assert!(!on_load(BROAD, &wide_csv(false)));
+        // spaces only inside the first field: just the header tells
+        let mut v = vec!["name,age,city,team".to_string()];
+        v.extend((0..9).map(|i| format!("Ann B C{i},{i},Oslo,red")));
+        assert!(!on_load(BROAD, &v));
+        let mut v = vec!["NAME         READY   STATUS    RESTARTS".to_string()];
+        v.extend((0..9).map(|i| format!("web-{i}        1/1     Running   {i}")));
+        assert!(!on_load(BROAD, &v));
+    }
+
+    #[test]
+    fn a_csv_full_of_words_is_a_csv() {
+        let mut v = vec!["full name,home address,job title".to_string()];
+        v.extend((0..9).map(|i| format!("Ann Lee,{i} Main St Oslo Norway,head of very many things")));
+        let lines: Vec<&str> = v.iter().map(String::as_str).collect();
+        assert_eq!(crate::delimiter::infer_delimiter(&lines).label(), ",");
+        assert_eq!(crate::delimiter::infer_delimiter(&lines[1..]).label(), "' '");
+    }
+
+    #[test]
+    fn a_saved_format_still_takes_its_logs() {
+        let json = |i| format!(r#"web-{i} nginx {{"level":"info","status":20{i},"path":"/a","ms":{i}}}"#);
+        assert!(on_load(BROAD, &(0..9).map(json).collect::<Vec<_>>()));
+        assert!(on_load(BROAD, &(0..9).map(|i| format!("web-{i} nginx started a{i},b,c,d")).collect::<Vec<_>>()));
+        let dash = r"(?P<time>\S+ \S+) - (?P<logger>\S+) - (?P<message>.*)";
+        assert!(on_load(dash, &(0..9).map(|i| format!("2026-01-01 10:00:0{i},123 - app - a, b, c, d")).collect::<Vec<_>>()));
+        // a pattern written for the CSV itself
+        let own = r"(?P<a>[^,]*),(?P<b>[^,]*),(?P<c>[^,]*)";
+        assert!(on_load(own, &["id,name,team".into(), "1,Ann,red".into(), "2,Bo,blue".into()]));
     }
 
     #[test]

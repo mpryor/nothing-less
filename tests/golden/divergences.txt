@@ -30,3 +30,4 @@ json_header: the JSON parser's own error text
 ex_goto: :N scrolls in Python while the prompt still covers 3 rows, so the cursor lands 3 rows above the bottom; same cursor row
 ex_goto_pct: :N scrolls in Python while the prompt still covers 3 rows, so the cursor lands 3 rows above the bottom; same cursor row
 ex_cols: Python lists type marks as part of the column names
+detect_format: P opens a list of every format and delimiter; Python applied the only match, or listed just the matches
