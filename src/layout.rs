@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::app::{App, Severity, Tab};
 use crate::buffer::{Buffer, Data};
-use crate::delimiter::{self, Delimiter, Splitter};
+use crate::delimiter::{self, Delimiter};
 use crate::ingest;
 use crate::logformats as lf;
 use crate::store::{Lines, Table};
@@ -46,26 +46,44 @@ fn sample<'a>(t: &Tab, d: &'a Data) -> Vec<&'a str> {
     (0..BLOCKS).flat_map(|b| { let s = b * (n - size) / (BLOCKS - 1); s..s + size }).map(at).collect()
 }
 
-/// The share of the lines that `d` splits into the usual number of columns,
-/// if that is more than one.
-fn share(d: &Delimiter, lines: &[&str]) -> f64 {
-    let mut sp = Splitter::new(d.clone());
-    (sp.column_positions, sp.max_fields) = delimiter::detect_space_splitting_strategy(lines, d);
-    let lines: Vec<_> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
-    let mut widths: HashMap<usize, usize> = HashMap::new();
-    for l in &lines {
-        let n = match d {
-            Delimiter::Json => matches!(crate::pyfmt::json_loads(l), Ok(serde_json::Value::Object(_))) as usize * 2,
-            _ => sp.split(l).map_or(0, |c| c.len()),
-        };
-        if n > 1 {
-            *widths.entry(n).or_default() += 1;
-        }
-    }
-    widths.values().max().map_or(0.0, |&m| m as f64 / lines.len() as f64)
+/// How sure nless is of a format, 0 to 1: the share of the lines it matches,
+/// less for the kinds of format that match by accident.
+fn format_confidence(f: &lf::LogFormat, saved: bool, lines: &[&str], inferred: &Delimiter) -> f64 {
+    let kind = if f.name == lf::AUTO_DETECTED {
+        0.75
+    } else if saved {
+        0.96
+    } else {
+        0.85 + f.priority.clamp(0.0, 10.0) / 100.0
+    };
+    let broad = if lf::table_fits_better(f, lines, inferred) { 0.5 } else { 1.0 };
+    lf::matched(f, lines) * kind * broad
 }
 
-/// `P`: every way to split the lines, the likeliest first.
+/// The same for a delimiter: the share of the lines it splits into the usual
+/// number of columns, less when nothing else speaks for it, as nearly any
+/// character splits some logs evenly.
+fn delimiter_confidence(d: &Delimiter, lines: &[&str], inferred: &Delimiter) -> f64 {
+    let is_inferred = d.label() == inferred.label();
+    if matches!(d, Delimiter::Raw) {
+        return if is_inferred { 0.5 } else { 0.2 };
+    }
+    let (share, columns) = lf::even_columns(lines, d);
+    let kind = if matches!(d, Delimiter::Json) {
+        0.98
+    } else if lf::header_columns(lines, d).is_some() {
+        if is_inferred { 0.98 } else { 0.9 }
+    } else if is_inferred {
+        0.85
+    } else if columns > 2 {
+        0.7
+    } else {
+        0.5
+    };
+    share * kind
+}
+
+/// `P`: every way to split the lines, sorted by confidence.
 pub fn choose(app: &mut App) {
     let Some(t) = app.cur_tab() else { return };
     let lines = sample(t, app.data_of(t));
@@ -75,31 +93,22 @@ pub fn choose(app: &mut App) {
     }
     let current = t.parse.delimiter().map(|d| d.label()).unwrap_or_default();
     let inferred = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
-    let mark = |pattern: &str| if pattern == current { " [dim](current)[/dim]" } else { "" };
-    // rounded down, so that 100% means every line
-    let pct = |r: f64| format!(" [dim]{}% of lines[/dim]", (r * 100.0).floor());
-    let format = |f: &lf::LogFormat| {
+
+    // (confidence, columns, label, pattern, value)
+    let mut all: Vec<(f64, usize, String, String, String)> = vec![];
+    let saved = lf::load_custom_formats();
+    let auto = lf::infer_log_pattern(&lines);
+    let formats = saved.iter().map(|f| (f, true)).chain(lf::LOG_FORMATS.iter().chain(&auto).map(|f| (f, false)));
+    for (f, is_saved) in formats {
         let names = f.column_names();
         let mut cols = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
         if names.len() > 5 {
             cols.push_str(&format!(" +{}", names.len() - 5));
         }
         let label = crate::markup::escape(&format!("{} ({cols})", f.name));
-        let label = format!("{label}{}{}", pct(lf::matched(f, &lines)), mark(&f.pattern));
-        (label, format!("{}\u{0}{}", f.name, f.pattern))
-    };
-
-    let saved = lf::load_custom_formats();
-    let mut fits = lf::detect_with_inferred_from(&saved, &lines, 0.6);
-    fits.retain(|(f, _)| !lf::table_fits_better(f, &lines, &inferred));
-    // (score, option); a saved format gets a head start, but one that leaves
-    // out many lines does not pass a better match
-    let mut likely: Vec<(f64, (String, String))> = fits
-        .iter()
-        .map(|(f, score)| (score - f.priority + f.priority.min(30.0), format(f)))
-        .collect();
-
-    let mut delims: Vec<(String, String)> = vec![];
+        let value = format!("{}\u{0}{}", f.name, f.pattern);
+        all.push((format_confidence(f, is_saved, &lines, &inferred), names.len(), label, f.pattern.clone(), value));
+    }
     for (value, d) in [
         (",", Delimiter::Str(",".into())),
         ("\\t", Delimiter::Str("\t".into())),
@@ -111,35 +120,18 @@ pub fn choose(app: &mut App) {
         ("json", Delimiter::Json),
         ("raw", Delimiter::Raw),
     ] {
-        let value = format!("\u{0}{value}");
-        let label = |r: &str| format!("{}{r}{}", d.display(), mark(&d.label()));
-        let r = if matches!(d, Delimiter::Raw) { 0.0 } else { share(&d, &lines) };
-        let is_inferred = d.label() == inferred.label();
-        let header = if matches!(d, Delimiter::Json) { None } else { lf::header_columns(&lines, &d) };
-        // nearly any character splits some logs evenly, so ask for more than that
-        if r >= 0.6 && (is_inferred || header.is_some() || matches!(d, Delimiter::Json)) {
-            let bonus = if matches!(d, Delimiter::Json) { 50 } else { header.unwrap_or(0) * 2 + is_inferred as usize };
-            likely.push((r * 100.0 + bonus as f64, (label(&pct(r)), value)));
-        } else {
-            delims.push((label(""), value));
-        }
+        let label = d.display().to_string();
+        all.push((delimiter_confidence(&d, &lines, &inferred), 0, label, d.label(), format!("\u{0}{value}")));
     }
-    likely.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
 
-    let listed = |f: &&lf::LogFormat| !fits.iter().any(|(g, _)| g.name == f.name && g.pattern == f.pattern);
-    let sections: [(&str, Vec<(String, String)>); 4] = [
-        ("Most likely", likely.into_iter().map(|(_, o)| o).collect()),
-        ("Delimiters", delims),
-        ("Saved formats", saved.iter().filter(listed).map(format).collect()),
-        ("Built-in formats", lf::LOG_FORMATS.iter().filter(listed).map(format).collect()),
-    ];
-    let mut opts = vec![];
-    for (title, items) in sections {
-        if !items.is_empty() {
-            opts.push((format!("[dim]── {title} ──[/dim]"), "separator".to_string()));
-            opts.extend(items);
-        }
-    }
+    let opts = all
+        .into_iter()
+        .map(|(c, _, label, pattern, value)| {
+            let mark = if pattern == current { " [dim](current)[/dim]" } else { "" };
+            (format!("{:>3}%  {label}{mark}", (c * 100.0).round()), value)
+        })
+        .collect();
     app.open_select(SELECT, "Choose a log format or delimiter", opts, None);
 }
 

@@ -466,6 +466,13 @@ pub fn table_fits_better(fmt: &LogFormat, sample: &[&str], inferred: &Delimiter)
     if comma && runs_across_fields(fmt, sample) {
         return true;
     }
+    // the guessed pattern splits on spaces, so it leaves `a, b, c` its commas
+    if comma && fmt.name == AUTO_DETECTED && keeps_commas(fmt, sample) {
+        let (share, columns) = even_columns(sample, inferred);
+        if share >= 0.8 && columns > 2 {
+            return true;
+        }
+    }
     (comma || inferred.is_space())
         && header_columns(sample, inferred).is_some_and(|n| n > fmt.group_count())
 }
@@ -487,6 +494,38 @@ fn runs_across_fields(fmt: &LogFormat, sample: &[&str]) -> bool {
         across += groups.iter().any(|m| m.end() < end && SEPARATOR.is_match(m.as_str()).unwrap_or(false)) as usize;
     }
     across * 2 > matched
+}
+
+/// Whether, in most lines `fmt` matches, a group before the last one ends in a comma.
+fn keeps_commas(fmt: &LogFormat, sample: &[&str]) -> bool {
+    let (mut matched, mut kept) = (0, 0);
+    for line in sample.iter().filter(|l| !py_strip(l).is_empty()) {
+        let Ok(Some(c)) = fmt.anchored.captures(line) else { continue };
+        matched += 1;
+        let groups: Vec<_> = c.iter().skip(1).flatten().collect();
+        kept += groups.iter().rev().skip(1).any(|m| m.as_str().ends_with(',')) as usize;
+    }
+    kept * 2 > matched
+}
+
+/// The usual number of columns `d` splits the lines into, when more than one,
+/// and the share of the lines that have it.
+pub fn even_columns(sample: &[&str], d: &Delimiter) -> (f64, usize) {
+    let mut sp = crate::delimiter::Splitter::new(d.clone());
+    (sp.column_positions, sp.max_fields) = crate::delimiter::detect_space_splitting_strategy(sample, d);
+    let mut lines = 0;
+    let mut widths = std::collections::BTreeMap::<usize, usize>::new();
+    for l in sample.iter().filter(|l| !py_strip(l).is_empty()) {
+        lines += 1;
+        let n = match d {
+            Delimiter::Json => matches!(crate::pyfmt::json_loads(l), Ok(Value::Object(_))) as usize * 2,
+            _ => sp.split(l).map_or(0, |c| c.len()),
+        };
+        if n > 1 {
+            *widths.entry(n).or_default() += 1;
+        }
+    }
+    widths.iter().max_by_key(|(_, k)| **k).map_or((0.0, 0), |(&n, &k)| (k as f64 / lines as f64, n))
 }
 
 /// The number of columns, if the lines are a table under a header row: rows

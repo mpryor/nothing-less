@@ -872,11 +872,9 @@ nless syslog.log
 
 ### Choosing another layout
 
-Press `P` to see every way nless can split the lines:
+Press `P` to see every way nless can split the lines: the delimiters, your saved formats and the built-in ones, in one list sorted by confidence.
 
-- **Most likely** — the formats and delimiters that suit a sample of lines from across the data, best first, with the share of lines each one fits
-- **Delimiters** — csv, tab, space, json, raw and so on
-- **Saved formats** and **Built-in formats** — the rest, with the share of lines each one matches
+The confidence comes from a sample of lines from across the data. It is the share of lines that fit, lowered when the match could be an accident. For example, a delimiter scores higher when there is a header row, and a format nless made up from the data scores lower than a built-in one.
 
 As you move through the list with ++up++ and ++down++, the table shows the first 200 lines the way the highlighted one would split them. Nothing changes until you press ++enter++, which applies it and clears the filters and sort; ++escape++ goes back to the view you had.
 

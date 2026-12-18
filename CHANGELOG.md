@@ -11,7 +11,7 @@ sessions, views and recipes are the same as before.
 - load and update views much faster: a CSV file with a million rows opens in under a second, and sorting, filtering and grouping it each take well under a second on an 8-core laptop
 - search keybindings and ex-mode commands in the help screen
 - edit settings from the help screen's Config tab
-- choose any saved format, built-in format or delimiter from one list with `P`, likeliest first, with a live preview of the highlighted one
+- choose any saved format, built-in format or delimiter from one list with `P`, sorted by confidence, with a live preview of the highlighted one
 - detect HAProxy HTTP, HTTPS and TCP logs
 
 ### Fix

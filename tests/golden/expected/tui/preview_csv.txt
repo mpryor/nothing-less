@@ -10,7 +10,7 @@ Index,User Id,First Name,Last Name,Sex,Email,Phone,Date of birth,Job Title
                                                                                                                                      ▎
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │Choose a log format or delimiter - Type to filter, Enter to select, Up/Down to navigate                                                   │
-│raw                                                                                                                                       │
+│ 20%  raw                                                                                                                                 │
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │

@@ -304,6 +304,21 @@ mod streaming {
         assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
     }
 
+    /// `P` lists everything by confidence, also what nless did not pick.
+    #[test]
+    fn the_layout_picker_is_sorted_by_confidence() {
+        let mut l = live(&[]);
+        l.feed(&["this, is, a, test", "this, is, a, vest", "I, say, this, injest", "lol, hello, my, chest"]);
+        assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
+        crate::actions::run(&mut l.app, "detect_log_format");
+        let options = &l.app.select.as_ref().unwrap().options;
+        let percent: Vec<u32> = options.iter().map(|o| o.0.split_once('%').unwrap().0.trim().parse().unwrap()).collect();
+        assert!(percent.is_sorted_by(|a, b| a >= b), "{percent:?}");
+        let at = |name: &str| options.iter().position(|o| o.0.split_once("%  ").unwrap().1.starts_with(name)).unwrap();
+        assert_eq!(at("csv"), 0);
+        assert!(percent[at("space")] >= 60 && at("space") < at("tab"));
+    }
+
     /// Highlighting a layout shows it; only Enter applies it.
     #[test]
     fn the_layout_picker_previews() {
