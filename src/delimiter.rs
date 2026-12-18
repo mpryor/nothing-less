@@ -292,7 +292,7 @@ impl Splitter {
                 }]);
             }
             Delimiter::Json => {
-                let v: Value = serde_json::from_str(line).ok()?;
+                let v: Value = crate::pyfmt::json_loads(line).ok()?;
                 let Value::Object(o) = v else {
                     // .values() on a non-dict raises: the line is skipped
                     return None;
@@ -417,7 +417,7 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
             non_empty += 1;
             if s.starts_with('{') {
                 let cand = s.trim_end_matches(',');
-                if let Ok(Value::Object(_)) = serde_json::from_str::<Value>(cand) {
+                if let Ok(Value::Object(_)) = crate::pyfmt::json_loads(cand) {
                     json_count += 1;
                 }
             } else if matches!(s, "[]" | "[" | "]") {
@@ -685,14 +685,14 @@ pub fn find_preamble_end(lines: &[&str]) -> usize {
 pub fn flatten_json_lines(lines: &[String]) -> Option<Vec<String>> {
     let first = lines.iter().map(|l| py_strip(l)).find(|l| !l.is_empty())?;
     let cand = first.trim_end_matches(',');
-    if cand.starts_with('{') && serde_json::from_str::<Value>(cand).is_ok() {
+    if cand.starts_with('{') && crate::pyfmt::json_loads(cand).is_ok() {
         return None;
     }
     if first != "{" && first != "[" {
         return None;
     }
     let joined = lines.join("\n");
-    match serde_json::from_str::<Value>(&joined).ok()? {
+    match crate::pyfmt::json_loads(&joined).ok()? {
         v @ Value::Object(_) => Some(vec![crate::pyfmt::py_json_dumps(&v)]),
         Value::Array(a) => Some(a.iter().map(crate::pyfmt::py_json_dumps).collect()),
         _ => None,

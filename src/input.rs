@@ -112,14 +112,14 @@ fn looks_like_json(lines: &[String]) -> bool {
         return true;
     }
     first.starts_with('{')
-        && serde_json::from_str::<serde_json::Value>(first.trim_end_matches(',')).is_ok()
+        && crate::pyfmt::json_loads(first.trim_end_matches(',')).is_ok()
 }
 
 /// `handle_input`'s JSON step: lines that are one JSON document become a
 /// line per object; JSON lines pass as they are.  None: hold the lines,
 /// the document is not complete yet.
 fn json_batch(lines: &mut Vec<String>, eof: bool) -> Option<Vec<String>> {
-    if serde_json::from_str::<serde_json::Value>(&lines[0]).is_ok() {
+    if crate::pyfmt::json_loads(&lines[0]).is_ok() {
         return Some(std::mem::take(lines));
     }
     // One document, or several pretty-printed ones back to back: emit each

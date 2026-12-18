@@ -157,7 +157,7 @@ pub fn first_line_columns(sp: &Splitter, line: &str) -> Vec<String> {
     match &sp.delim {
         Delimiter::Raw => vec!["log".into()],
         d @ Delimiter::Regex { .. } => d.regex_names().unwrap_or_default(),
-        Delimiter::Json => match serde_json::from_str::<serde_json::Value>(line) {
+        Delimiter::Json => match crate::pyfmt::json_loads(line) {
             Ok(serde_json::Value::Object(o)) => o.keys().cloned().collect(),
             Ok(serde_json::Value::Array(a)) if !a.is_empty() => {
                 (0..a.len()).map(|i| i.to_string()).collect()
@@ -539,7 +539,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
             }
             cands.extend(plan.iter().copied());
             let found = cands.iter().position(|&i| {
-                matches!(serde_json::from_str::<serde_json::Value>(lines.get(i as usize)), Ok(serde_json::Value::Object(_)))
+                matches!(crate::pyfmt::json_loads(lines.get(i as usize)), Ok(serde_json::Value::Object(_)))
             });
             let Some(k) = found else {
                 notes.errors.push("Failed to parse JSON logs: no valid JSON found".into());

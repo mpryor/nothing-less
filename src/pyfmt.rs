@@ -365,6 +365,57 @@ fn dump_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
+
+/// `json.loads`: serde_json, plus Python's NaN, Infinity and -Infinity
+/// (read as the strings Python's `str()` gives them: nan, inf, -inf).
+pub fn json_loads(text: &str) -> serde_json::Result<serde_json::Value> {
+    match serde_json::from_str(text) {
+        Err(e) if text.contains("NaN") || text.contains("Infinity") => {
+            let fixed = py_json_constants(text);
+            serde_json::from_str(&fixed).map_err(|_| e)
+        }
+        r => r,
+    }
+}
+
+fn py_json_constants(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let (mut in_str, mut esc) = (false, false);
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+        } else {
+            let prev_ok = !out.chars().last().is_some_and(|p| p.is_alphanumeric() || p == '_');
+            let mut hit = None;
+            if prev_ok {
+                for (tok, rep) in [("-Infinity", "\"-inf\""), ("Infinity", "\"inf\""), ("NaN", "\"nan\"")] {
+                    if rest.starts_with(tok) && !rest[tok.len()..].starts_with(|n: char| n.is_alphanumeric() || n == '_') {
+                        hit = Some((tok.len(), rep));
+                        break;
+                    }
+                }
+            }
+            if let Some((n, rep)) = hit {
+                out.push_str(rep);
+                rest = &rest[n..];
+                continue;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +448,7 @@ mod tests {
     fn json_dumps_as_python() {
         let v: Value = serde_json::from_str(r#"{"a":[1,2.50,"é",null,true]}"#).unwrap();
         assert_eq!(py_json_dumps(&v), r#"{"a": [1, 2.5, "\u00e9", null, true]}"#);
+        assert_eq!(json_loads(r#"{"x": NaN, "y": -Infinity, "s": "NaN"}"#).unwrap()["y"], Value::String("-inf".into()));
         let n: Value = serde_json::from_str("1E3").unwrap();
         assert_eq!(py_json_cell(&n), "1000.0");
         let z: Value = serde_json::from_str("-0").unwrap();

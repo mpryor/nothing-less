@@ -106,7 +106,7 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
             for l in lines.iter().filter(|l| !l.is_empty()) {
                 let Some(cells) = splitter.split(l) else { continue };
                 if names.is_none() {
-                    let v: serde_json::Value = serde_json::from_str(l).unwrap_or_default();
+                    let v: serde_json::Value = crate::pyfmt::json_loads(l).unwrap_or_default();
                     if let Some(o) = v.as_object() {
                         names = Some(o.keys().cloned().collect::<Vec<_>>());
                     }
