@@ -90,6 +90,10 @@ pub struct Tab {
     pub widths_valid: bool,
     pub widths_at: Instant,
     pub prev_row: Option<usize>,
+    /// Session state to apply once the tab is set up (`_pending_session_state`).
+    pub pending: Option<Box<crate::sessions::BufferState>>,
+    /// The state before the last view was loaded (`_pre_view_state`).
+    pub pre_view: Option<Box<crate::sessions::BufferState>>,
 }
 
 impl Tab {
@@ -118,6 +122,8 @@ impl Tab {
             widths_valid: false,
             widths_at: Instant::now(),
             prev_row: None,
+            pending: None,
+            pre_view: None,
         }
     }
 
@@ -244,6 +250,8 @@ pub struct App {
     pub getting_started: bool,
     pub wizard: Option<crate::screens::RegexWizard>,
     pub naming: Option<crate::screens::ColumnNaming>,
+    /// The start-up session check (`-S`, auto-match) has run.
+    session_checked: bool,
 }
 
 impl App {
@@ -283,6 +291,7 @@ impl App {
             getting_started: false,
             wizard: None,
             naming: None,
+            session_checked: false,
         }
     }
 
@@ -512,6 +521,11 @@ impl App {
                 if t.tailing {
                     t.row = t.rows().saturating_sub(1);
                 }
+                if t.pending.is_some() {
+                    self.show_notes(notes);
+                    crate::sessions::apply_pending(self, gi, ti);
+                    return true;
+                }
             }
             Err(e) => {
                 notes.errors.push(e);
@@ -559,7 +573,7 @@ impl App {
         }
     }
 
-    fn show_notes(&mut self, n: Notes) {
+    pub fn show_notes(&mut self, n: Notes) {
         for m in n.info {
             self.notify(m, Severity::Info);
         }
@@ -1000,6 +1014,11 @@ impl App {
                 }
             }
             self.pump();
+            if !self.session_checked && self.started.elapsed() >= Duration::from_millis(300) {
+                self.session_checked = true;
+                crate::sessions::startup(self);
+                self.dirty = true;
+            }
             if last_spin.elapsed() >= Duration::from_millis(100) {
                 last_spin = Instant::now();
                 self.frame += 1;
