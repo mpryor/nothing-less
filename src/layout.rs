@@ -46,10 +46,10 @@ fn sample<'a>(t: &Tab, d: &'a Data) -> Vec<&'a str> {
     (0..BLOCKS).flat_map(|b| { let s = b * (n - size) / (BLOCKS - 1); s..s + size }).map(at).collect()
 }
 
-/// How sure nless is of a format, 0 to 1: the share of the lines it matches,
-/// less for the kinds of format that match by accident.
-fn format_confidence(f: &lf::LogFormat, saved: bool, lines: &[&str], inferred: &Delimiter) -> f64 {
-    let kind = if f.name == lf::AUTO_DETECTED {
+/// How far a match of a format can be trusted, 0 to 1: less for the kinds
+/// that match by accident.
+fn format_kind(f: &lf::LogFormat, saved: bool) -> f64 {
+    if f.name == lf::AUTO_DETECTED {
         0.75
     } else if saved {
         // of two that match, the one that takes the lines further apart
@@ -57,9 +57,14 @@ fn format_confidence(f: &lf::LogFormat, saved: bool, lines: &[&str], inferred: &
         1.0 - 0.12 / f.group_count().max(1) as f64
     } else {
         0.85 + f.priority.clamp(0.0, 10.0) / 100.0
-    };
+    }
+}
+
+/// How sure nless is of a format, 0 to 1: the share of the lines it matches,
+/// less for the kinds of format that match by accident.
+fn format_confidence(f: &lf::LogFormat, saved: bool, lines: &[&str], inferred: &Delimiter) -> f64 {
     let broad = if lf::table_fits_better(f, lines, inferred) { 0.5 } else { 1.0 };
-    lf::matched(f, lines) * kind * broad
+    lf::matched(f, lines) * format_kind(f, saved) * broad
 }
 
 /// The same for a delimiter: the share of the lines it splits into the usual
@@ -148,12 +153,15 @@ pub fn choose(app: &mut App) {
     let saved = lf::load_custom_formats();
     let auto = lf::infer_log_pattern(&lines);
     let formats = saved.iter().map(|f| (f, true)).chain(lf::LOG_FORMATS.iter().chain(&auto).map(|f| (f, false)));
-    for (f, is_saved) in formats {
+    let mut rated: Vec<_> =
+        formats.map(|(f, is_saved)| (f.clone(), format_confidence(f, is_saved, &lines, &inferred))).collect();
+    rated.extend(crate::wrappers::candidates(&lines, &saved, format_kind));
+    for (f, conf) in rated {
         let names = f.column_names();
         let cols = short_list(&names);
         let label = crate::markup::escape(&format!("{} ({cols})", f.name));
         let value = format!("{}\u{0}{}", f.name, f.pattern);
-        all.push((format_confidence(f, is_saved, &lines, &inferred), names.len(), label, f.pattern.clone(), value));
+        all.push((conf, names.len(), label, f.pattern, value));
     }
     for (value, d) in [
         (",", Delimiter::Str(",".into())),

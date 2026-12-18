@@ -36,6 +36,7 @@ mod timebucket;
 mod timefmt;
 mod types;
 mod ui;
+mod wrappers;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]

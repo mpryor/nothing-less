@@ -888,6 +888,19 @@ The confidence comes from a sample of lines from across the data. It is the shar
 
 As you move through the list with ++up++ and ++down++, the table shows the first 200 lines the way the highlighted one would split them. Nothing changes until you press ++enter++, which applies it and clears the filters and sort; ++escape++ goes back to the view you had.
 
+### Logs behind a prefix
+
+Container tools put something in front of each line, such as the pod and container. `P` lists these prefixes too, alone and together with each saved or built-in format that matches the rest of the line:
+
+```
+ 93%  stern + HAProxy HTTP (pod, container, host, client_ip, client_port +19)
+ 85%  stern (pod, container, message)
+```
+
+With a pair like the first, lines the format does not match are kept, with their text in the `unparsed` column. When both parts have a column of the same name, the prefix's gets `log_` in front.
+
+nless knows the output of `stern` (also with `-A`), `kubectl logs --prefix`, `docker compose logs` and CRI log files, and the timestamps these add with `-t` or `--timestamps`. For any other prefix, split it off with `D` and then use `d` on the rest, as in [tutorial 6](#6-splitting-columns-with-regex-capture-groups).
+
 Type to filter the list. If nless picked the wrong format, this is the way back.
 
 Now you can use all the usual tools — filter by `host`, sort by `process`, pivot by `pid`, search within `message`.

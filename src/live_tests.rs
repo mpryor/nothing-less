@@ -369,6 +369,41 @@ mod streaming {
         assert_eq!(rows[3][at(&l, "client_ip")], "192.0.2.3");
     }
 
+    /// `P` on a log behind a prefix: the prefix and the format in one, with
+    /// the lines the format does not match kept.
+    #[test]
+    fn a_wrapped_format_is_offered_and_streams() {
+        let line = |i: usize| {
+            format!(
+                "lb-0 haproxy 192.0.2.{i}:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 \"GET /p/{i} HTTP/1.1\""
+            )
+        };
+        let notice = "lb-0 haproxy [NOTICE]   (1) : Loading success.".to_string();
+        let mut l = live(&[]);
+        let mut first: Vec<String> = (1..20).map(line).collect();
+        first.insert(0, notice.clone());
+        l.feed(&first);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            l.turn();
+        };
+        key(&mut l, "P");
+        let s = l.app.select.as_ref().unwrap();
+        let top = &s.options[s.shown()[0]].0;
+        assert!(top.contains("stern + HAProxy HTTP (pod, container, "), "{top}");
+        key(&mut l, "enter");
+        l.feed(&[line(20), notice]);
+        let at = |c: &str| l.columns(0).iter().position(|n| n == c).unwrap();
+        let (pod, path, unparsed) = (at("pod"), at("path"), at("unparsed"));
+        let rows = l.rows(0);
+        assert_eq!(rows.len(), 22);
+        assert!(rows.iter().all(|r| r[pod] == "lb-0"));
+        assert_eq!((rows[20][path].as_str(), rows[20][unparsed].as_str()), ("/p/20", ""));
+        for r in [&rows[0], &rows[21]] {
+            assert_eq!((r[path].as_str(), r[unparsed].as_str()), ("", "[NOTICE]   (1) : Loading success."));
+        }
+    }
+
     /// A guessed format is saved under the names the user gives its columns.
     #[test]
     fn a_guessed_format_is_saved_with_new_names() {
