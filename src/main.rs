@@ -59,15 +59,19 @@ fn main() {
         let code = recipe::run_replay(&r, opts.args.filename.first().map(String::as_str), &opts.args.output_format);
         std::process::exit(code);
     }
+    // Batch mode reads only the first file, and Python starts it before
+    // looking at the others.
+    let batch = opts.batch(std::io::stdout().is_terminal());
     // Python opens the files before anything else and exits on the first
     // that cannot be read.
-    for f in opts.filename.iter().chain(&opts.filenames) {
+    let skip = if batch { opts.filenames.len() } else { 0 };
+    for f in opts.filename.iter().chain(&opts.filenames[..opts.filenames.len() - skip]) {
         if let Err(m) = check_readable(f) {
             eprintln!("nless: {m}");
             std::process::exit(1);
         }
     }
-    if opts.batch(std::io::stdout().is_terminal()) {
+    if batch {
         if let Err(batch::Fatal(m)) = batch::run(&opts) {
             eprintln!("{m}");
             std::process::exit(1);
