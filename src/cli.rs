@@ -4,7 +4,7 @@ use clap::Parser;
 use fancy_regex::Regex;
 
 #[derive(Parser, Debug, Clone)]
-#[command(name = "nless", about = "nless - A terminal log viewer", version)]
+#[command(name = "nless", about = "nless - A terminal log viewer", version, infer_long_args = true)]
 pub struct Args {
     /// File(s) to read. Multiple files open as separate groups (use -m to merge)
     pub filename: Vec<String>,
