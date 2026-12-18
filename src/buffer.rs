@@ -1015,27 +1015,25 @@ impl Buffer {
         names.sort_by_key(|(p, _)| *p);
         let mut out = vec![];
         for (p, cols) in names {
-            let (mut n, mut groups, mut example) = (0u64, 0u64, None);
+            let (mut n, mut groups, mut example, mut rounded) = (0u64, 0u64, None, 0u64);
             for gr in &g.list {
                 let acc = &gr.acc[p];
                 n += acc.other;
                 groups += (acc.other > 0) as u64;
+                rounded += acc.inexact as u64;
                 if example.is_none() {
                     example = acc.example.clone();
                 }
             }
-            if n == 0 {
-                continue;
-            }
-            let cells = if n == 1 { "1 cell is not a number".to_string() } else { format!("{} cells are not numbers", crate::app::commas(n as usize)) };
-            out.push(format!(
-                "{}: {cells} and {} left out (in {} group{}, e.g. '{}')",
-                cols.join(", "),
-                if n == 1 { "is" } else { "are" },
-                crate::app::commas(groups as usize),
-                if groups != 1 { "s" } else { "" },
-                example.unwrap_or_default()
-            ));
+            let entry = serde_json::json!({
+                "aggregates": cols,
+                "empty": 0,
+                "not_numbers": n,
+                "groups": groups,
+                "example": example,
+                "rounded": rounded,
+            });
+            out.extend(crate::stats::left_out_messages(&entry));
         }
         out
     }

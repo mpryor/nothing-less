@@ -1,17 +1,14 @@
 //! Group aggregates (`sum(col)`, `avg`, `min`, `max`, `distinct`), ported
 //! from nless/aggregates.py.  Sums are exact decimals, so `0.1 + 0.2` is
-//! `0.3`, and an average is rounded half-even as Python rounds it.
-//!
-//! Known gap: Python sums at 200 digits; rust_decimal has 28.  A cell
-//! beyond that counts as text.
+//! `0.3`, and an average is rounded half-even as Python rounds it.  Sums
+//! keep 200 digits (`SUM_DIGITS`), means 50.
 
 use std::collections::HashSet as StdSet;
 type HashSet<T> = StdSet<T, ahash::RandomState>;
-use std::str::FromStr;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use rust_decimal::{Decimal, RoundingStrategy};
+use crate::dec::{Dec as Decimal, Rounding};
 
 use crate::types::looks_numeric;
 
@@ -113,9 +110,13 @@ pub fn split_aggregates(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn to_decimal(cell: &str) -> Option<Decimal> {
-    let s = if cell.contains(',') { cell.replace(',', "") } else { cell.to_string() };
-    Decimal::from_str(&s).ok().or_else(|| Decimal::from_scientific(&s).ok())
+/// A sum is exact up to this many digits.
+pub const SUM_DIGITS: u32 = 200;
+/// The precision of a mean.
+pub const MEAN_DIGITS: u32 = 50;
+
+pub fn to_decimal(cell: &str) -> Option<Decimal> {
+    if cell.contains(',') { Decimal::parse(&cell.replace(',', "")) } else { Decimal::parse(cell) }
 }
 
 /// Running state for one source column of one group.  Several aggregates
@@ -124,6 +125,8 @@ fn to_decimal(cell: &str) -> Option<Decimal> {
 pub struct Accumulator {
     pub numbers: u64,
     total: Decimal,
+    /// False once the sum needed more than SUM_DIGITS digits.
+    pub inexact: bool,
     minimum: Option<Decimal>,
     maximum: Option<Decimal>,
     places: u32,
@@ -156,29 +159,24 @@ impl Accumulator {
             }
             return;
         };
-        match self.total.checked_add(n) {
-            Some(t) => self.total = t,
-            None => {
-                // beyond 28 digits: Python would still add it exactly
-                self.other += 1;
-                return;
-            }
-        }
-        match (self.minimum, self.maximum) {
+        let (t, inexact) = self.total.add(&n, SUM_DIGITS);
+        self.total = t;
+        self.inexact |= inexact;
+        self.places = self.places.max(u32::try_from(-n.exponent()).unwrap_or(0));
+        match (&self.minimum, &self.maximum) {
             (Some(lo), Some(hi)) => {
-                if n < lo {
+                if n < *lo {
                     self.minimum = Some(n);
-                } else if n > hi {
+                } else if n > *hi {
                     self.maximum = Some(n);
                 }
             }
             _ => {
-                self.minimum = Some(n);
+                self.minimum = Some(n.clone());
                 self.maximum = Some(n);
             }
         }
         self.numbers += 1;
-        self.places = self.places.max(n.scale());
     }
 
     /// Fold in the cells `o` saw after the ones this saw: the same as
@@ -195,13 +193,9 @@ impl Accumulator {
         if o.numbers == 0 {
             return;
         }
-        match self.total.checked_add(o.total) {
-            Some(t) => self.total = t,
-            None => {
-                self.other += o.numbers;
-                return;
-            }
-        }
+        let (t, inexact) = self.total.add(&o.total, SUM_DIGITS);
+        self.total = t;
+        self.inexact |= inexact || o.inexact;
         if self.numbers == 0 {
             self.minimum = o.minimum;
             self.maximum = o.maximum;
@@ -225,38 +219,56 @@ impl Accumulator {
             return String::new();
         }
         match f {
-            Func::Sum => number_text(self.total),
-            Func::Min => number_text(self.minimum.unwrap()),
-            Func::Max => number_text(self.maximum.unwrap()),
-            _ => {
-                let mean = self.total / Decimal::from(self.numbers);
-                round_average(mean, self.places)
-            }
+            Func::Sum => number_text(&self.total),
+            Func::Min => number_text(self.minimum.as_ref().unwrap()),
+            Func::Max => number_text(self.maximum.as_ref().unwrap()),
+            _ => number_text(&round_average(&self.mean(), self.places)),
         }
+    }
+
+    pub fn mean(&self) -> Decimal {
+        self.total.div(&Decimal::from(self.numbers), MEAN_DIGITS).unwrap_or_default()
+    }
+
+    pub fn total(&self) -> &Decimal {
+        &self.total
+    }
+
+    pub fn minimum(&self) -> Option<&Decimal> {
+        self.minimum.as_ref()
+    }
+
+    pub fn maximum(&self) -> Option<&Decimal> {
+        self.maximum.as_ref()
+    }
+
+    pub fn places(&self) -> u32 {
+        self.places
     }
 }
 
-/// `number_text`: plain notation, keeping the value's places.  (Values
-/// past 1E+60 print in E notation in Python; they cannot occur here.)
-pub fn number_text(v: Decimal) -> String {
-    v.to_string()
+/// `number_text`: every digit, plainly; E notation past 1E+60 so 1e300
+/// is not written out in full.
+pub fn number_text(v: &Decimal) -> String {
+    let a = v.adjusted();
+    if !v.is_zero() && !(-60 < a && a < 60) { v.normalize().to_sci() } else { v.to_plain() }
 }
 
-/// `round_average`: half-even to `max(places + 4, 6)` places, then
+/// operations.py `round_average`: half-even to `max(places + 4, 6)`
+/// places (34 significant digits for a mean of 1E+30 or more), then
 /// trailing zeros dropped.
-pub fn round_average(mean: Decimal, places: u32) -> String {
-    let dp = (places + 4).max(6);
-    let r = mean.round_dp_with_strategy(dp, RoundingStrategy::MidpointNearestEven);
-    let mut t = r.to_string();
-    if t.contains('.') {
-        while t.ends_with('0') {
-            t.pop();
+pub fn round_average(mean: &Decimal, places: u32) -> Decimal {
+    let r = if mean.adjusted() >= 30 {
+        mean.clone().round_to(34)
+    } else {
+        let p = (places + 4).max(6) as i64;
+        match mean.quantize(-p, Rounding::HalfEven, 250) {
+            Some(r) => r,
+            None => return mean.clone(),
         }
-        if t.ends_with('.') {
-            t.pop();
-        }
-    }
-    t
+    };
+    let t = r.to_plain();
+    if t.contains('.') { Decimal::parse(t.trim_end_matches('0').trim_end_matches('.')).unwrap_or(r) } else { r }
 }
 
 #[cfg(test)]
@@ -289,6 +301,12 @@ mod tests {
         assert_eq!(agg(&["a", "A", "", "1", "1.0"], Func::Distinct), "5");
         assert_eq!(agg(&["1e3"], Func::Sum), "1000");
         assert_eq!(agg(&["1.0", "1"], Func::Min), "1.0");
+        assert_eq!(agg(&["99999999999999999999999999999", "99999999999999999999999999999"], Func::Sum), "199999999999999999999999999998");
+        assert_eq!(agg(&["1e30", "0.1234567890123456789012345678901"], Func::Sum), "1000000000000000000000000000000.1234567890123456789012345678901");
+        assert_eq!(agg(&["1e30", "0.1234567890123456789012345678901"], Func::Avg), "500000000000000000000000000000.06172839450617283945");
+        assert_eq!(agg(&["1e300", "1"], Func::Max), "1E+300");
+        assert_eq!(agg(&["-0.0000001", "0"], Func::Avg), "-0.00000005");
+        assert_eq!(agg(&["-0.0000000001", "0"], Func::Avg), "-0.00000000005");
     }
 
     #[test]

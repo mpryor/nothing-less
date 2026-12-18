@@ -1,17 +1,13 @@
 //! The expression language of `:where` and `:let`, ported from
 //! nless/expr.py.  Same lexer, grammar, compile-time kind checks, error
-//! text, three-valued logic and decimal arithmetic.
-//!
-//! Known gap: Python's Decimal has 34 digits and unbounded exponents;
-//! rust_decimal has 28 digits and a scale of at most 28.  Values outside
-//! that are "not a number" here.
+//! text, three-valued logic and decimal arithmetic (`crate::dec`, with
+//! Python's 34-digit context for `+ - * /` and `round`).
 
-use std::str::FromStr;
 use std::sync::LazyLock;
 
 use fancy_regex::Regex as FRegex;
 use regex::Regex;
-use rust_decimal::{Decimal, RoundingStrategy};
+use crate::dec::{Dec as Decimal, Rounding};
 
 use crate::types::looks_numeric;
 
@@ -146,19 +142,17 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
     Ok(out)
 }
 
+/// `_CTX`: the precision of `+ - * /` and `round()`.
+const PREC: u32 = 34;
+
 fn to_decimal(text: &str) -> Option<Decimal> {
-    let t = text.replace(',', "");
-    if t.contains(['e', 'E']) {
-        Decimal::from_scientific(&t).ok()
-    } else {
-        Decimal::from_str(&t).ok()
-    }
+    if text.contains(',') { Decimal::parse(&text.replace(',', "")) } else { Decimal::parse(text) }
 }
 
 /// `to_number`: a value as a number, or None.
 pub fn to_number(v: &V) -> Option<Decimal> {
     match v {
-        Some(Value::Num(d)) => Some(*d),
+        Some(Value::Num(d)) => Some(d.clone()),
         Some(Value::Str(s)) => {
             let t = crate::pyfmt::py_strip(s);
             if looks_numeric(t) { to_decimal(t) } else { None }
@@ -174,11 +168,7 @@ pub fn format_value(v: &V) -> String {
         Some(Value::Bool(true)) => "true".into(),
         Some(Value::Bool(false)) => "false".into(),
         Some(Value::Num(d)) => {
-            let mut d = *d;
-            if d.is_zero() {
-                d.set_sign_positive(true);
-            }
-            d.to_string()
+            if d.is_zero() { d.abs().to_plain() } else { d.to_plain() }
         }
         Some(Value::Str(s)) => s.clone(),
     }
@@ -578,30 +568,19 @@ impl Expr {
 
 fn eval<'c>(n: &Node, get: &dyn Fn(usize) -> Option<&'c str>) -> V {
     match n {
-        Node::Num(d) => Some(Value::Num(*d)),
+        Node::Num(d) => Some(Value::Num(d.clone())),
         Node::Str(s) => Some(Value::Str(s.clone())),
         Node::Col(i) => get(*i).map(|s| Value::Str(s.to_string())),
-        Node::Neg(a) => to_number(&eval(a, get)).map(|d| Value::Num(-d)),
+        Node::Neg(a) => to_number(&eval(a, get)).map(|d| Value::Num(d.neg())),
         Node::Arith(op, a, b) => {
             let a = to_number(&eval(a, get))?;
             let b = to_number(&eval(b, get))?;
             let r = match op {
-                '+' => a.checked_add(b),
-                '-' => a.checked_sub(b),
-                '*' => a.checked_mul(b),
-                _ => a.checked_div(b),
-            }?;
-            // Python's exponent rules: + and - keep the finer of the two
-            // scales, * adds them; zeros keep theirs too ("0.0", not "0")
-            let want = match op {
-                '+' | '-' => Some(a.scale().max(b.scale())),
-                '*' => Some(a.scale() + b.scale()),
-                _ => None,
+                '+' => a.add(&b, PREC).0,
+                '-' => a.sub(&b, PREC).0,
+                '*' => a.mul(&b, PREC),
+                _ => a.div(&b, PREC)?,
             };
-            let mut r = if *op == '/' { r.normalize().max_scale_with(a, b) } else { r };
-            if let Some(w) = want.filter(|w| *w <= 28 && *w > r.scale()) {
-                r.rescale(w);
-            }
             Some(Value::Num(r))
         }
         Node::Cmp { op, mode, l, r } => {
@@ -623,7 +602,7 @@ fn eval<'c>(n: &Node, get: &dyn Fn(usize) -> Option<&'c str>) -> V {
                 }
                 CmpMode::Cells => {
                     let (na, nb) = (to_number(&Some(a.clone())), to_number(&Some(b.clone())));
-                    if let (Some(x), Some(y)) = (na, nb) {
+                    if let (Some(x), Some(y)) = (&na, &nb) {
                         return Some(Value::Bool(py_cmp(op, &x, &y)));
                     }
                     if !ordering || (na.is_none() && nb.is_none()) {
@@ -680,37 +659,13 @@ fn eval<'c>(n: &Node, get: &dyn Fn(usize) -> Option<&'c str>) -> V {
         Node::Abs(a) => to_number(&eval(a, get)).map(|d| Value::Num(d.abs())),
         Node::Round(a, digits) => {
             let d = to_number(&eval(a, get))?;
-            let r = if *digits >= 0 {
-                let mut r = d.round_dp_with_strategy(*digits as u32, RoundingStrategy::MidpointAwayFromZero);
-                r.rescale(*digits as u32);
-                r
-            } else {
-                let q = Decimal::from(10i64.checked_pow((-digits) as u32)?);
-                (d / q).round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero) * q
-            };
+            let r = d.quantize(-(*digits as i64), Rounding::HalfUp, PREC)?;
             Some(Value::Num(r))
         }
         Node::Bucket(a, w) => {
             let s = as_text(eval(a, get))?;
             crate::timebucket::bucket_start(&s, *w).map(Value::Str)
         }
-    }
-}
-
-trait IdealScale {
-    fn max_scale_with(self, a: Decimal, b: Decimal) -> Decimal;
-}
-
-impl IdealScale for Decimal {
-    /// Python's Decimal division gives an exact quotient the exponent
-    /// `exp(a) - exp(b)` when it can (`100/10` is `10`, `1.0/4` is `0.25`).
-    fn max_scale_with(self, a: Decimal, b: Decimal) -> Decimal {
-        let ideal = a.scale() as i64 - b.scale() as i64;
-        let mut r = self;
-        if ideal > r.scale() as i64 {
-            r.rescale(ideal as u32);
-        }
-        r
     }
 }
 

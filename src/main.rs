@@ -7,6 +7,7 @@ mod cli;
 mod config;
 mod control;
 mod control_server;
+mod dec;
 mod delimiter;
 mod difflib;
 mod exmode;

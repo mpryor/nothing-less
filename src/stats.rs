@@ -53,7 +53,7 @@ pub fn column_aggregations(b: &Buffer, d: &Data, c: usize) -> Option<String> {
             parts.push(format!("({} non-date skipped)", commas(skipped)));
         }
     } else {
-        let acc = vals
+        let mut acc = vals
             .par_chunks(65_536)
             .map(|ch| {
                 let mut a = Accumulator::new(false);
@@ -68,10 +68,19 @@ pub fn column_aggregations(b: &Buffer, d: &Data, c: usize) -> Option<String> {
                 a.merge(b);
                 a
             });
+        if acc.inexact {
+            // a rounded sum depends on the order: add as Python does, in turn
+            acc = Accumulator::new(false);
+            vals.iter().for_each(|v| acc.add(v));
+        }
         if acc.numbers > 0 {
-            for (label, f) in [("Sum", Func::Sum), ("Avg", Func::Avg), ("Min", Func::Min), ("Max", Func::Max)] {
-                parts.push(format!("{label}: {}", acc.text(f)));
-            }
+            let mean = acc.mean();
+            let avg = crate::aggregate::round_average(&mean, acc.places());
+            let avg_exact = !acc.inexact && avg == mean;
+            parts.push(format!("Sum: {}", format_statistic(acc.total(), !acc.inexact)));
+            parts.push(format!("Avg: {}", format_statistic(&avg, avg_exact)));
+            parts.push(format!("Min: {}", format_statistic(acc.minimum().unwrap(), true)));
+            parts.push(format!("Max: {}", format_statistic(acc.maximum().unwrap(), true)));
             let skipped = acc.other + acc.blank;
             if skipped > 0 {
                 parts.push(format!("({} non-numeric skipped)", commas(skipped as usize)));
@@ -79,6 +88,14 @@ pub fn column_aggregations(b: &Buffer, d: &Data, c: usize) -> Option<String> {
         }
     }
     Some(parts.join(" | "))
+}
+
+/// operations.py `format_statistic`: every digit with thousands
+/// separators, E notation past 1E+30, `≈` when rounded.
+pub fn format_statistic(v: &crate::dec::Dec, exact: bool) -> String {
+    let a = v.adjusted();
+    let t = if !v.is_zero() && !(-30 < a && a < 30) { v.normalize().to_sci() } else { v.to_plain_grouped() };
+    if exact { t } else { format!("≈{t}") }
 }
 
 /// Rows the expression filters or `let` columns could not evaluate.
@@ -145,7 +162,7 @@ pub const SOURCE_VIEW: &str = "view";
 const HEADER_SEARCH_LINES: usize = 1000;
 const MAX_EXAMPLES: usize = 3;
 /// aggregates.py SUM_DIGITS: sums longer than this are rounded.
-const SUM_DIGITS: usize = 200;
+const SUM_DIGITS: u32 = crate::aggregate::SUM_DIGITS;
 const EXAMPLE_WIDTH: usize = 120;
 
 /// Where a view's rows come from: (kind, segments of line indexes).
@@ -654,8 +671,10 @@ pub fn account(b: &Buffer, d: &Data, p: &Parse, streaming: bool) -> J {
         }
         for (p, names) in by_plan {
             let (mut empty, mut other, mut groups, mut ex) = (0u64, 0u64, 0u64, None::<String>);
+            let mut rounded = 0u64;
             for k in &tot.keys {
                 let acc = &tot.groups[k].1[p];
+                rounded += u64::from(acc.inexact);
                 empty += acc.blank;
                 other += acc.other;
                 groups += u64::from(acc.other > 0);
@@ -663,14 +682,14 @@ pub fn account(b: &Buffer, d: &Data, p: &Parse, streaming: bool) -> J {
                     ex = acc.example.clone();
                 }
             }
-            if empty > 0 || other > 0 {
+            if empty > 0 || other > 0 || rounded > 0 {
                 let entry = json!({
                     "aggregates": names,
                     "empty": empty,
                     "not_numbers": other,
                     "groups": groups,
                     "example": ex,
-                    "rounded": 0,
+                    "rounded": rounded,
                 });
                 notes.extend(left_out_messages(&entry));
                 aggregates.push(entry);
