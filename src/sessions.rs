@@ -34,7 +34,7 @@ pub struct SessionFilter {
     pub expr: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct SessionColumn {
     pub name: String,
     pub render_position: i64,
@@ -47,7 +47,7 @@ pub struct SessionColumn {
     pub datetime_display_fmt: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct SessionComputedColumn {
     pub name: String,
     pub col_ref: String,
@@ -789,11 +789,11 @@ pub fn capture_tab(t: &Tab, d: &Data, merged: bool) -> BufferState {
                 cc.kv_separator = " ".into();
                 cc.delimiter = Some("kv".into());
             }
-            Derive::Regex { column, group, pattern, .. } => {
+            Derive::Regex { column, group, pattern, re } => {
                 cc.col_ref = column.clone();
                 cc.col_ref_index = *group as i64 - 1;
                 cc.delimiter_regex = Some(pattern.clone());
-                cc.delimiter_regex_flags = FLAGS_PLAIN;
+                cc.delimiter_regex_flags = py_pattern(re).1;
             }
             Derive::Split { column, splitter, index } => {
                 cc.col_ref = column.clone();
@@ -1736,6 +1736,13 @@ mod tests {
         assert_eq!(store.load_all::<Session>().len(), 1);
         assert_eq!(find_session_for_source(&store, "access.csv").unwrap().name, "newer");
         assert!(find_session_for_source(&store, "other.csv").is_none());
+    }
+
+    #[test]
+    fn a_source_matches_by_path_or_file_name() {
+        assert!(sources_match("/a/b.csv", "/a/b.csv"));
+        assert!(sources_match("/a/b.csv", "/other/b.csv"));
+        assert!(!sources_match("/a/b.csv", "/a/c.csv"));
     }
 
     #[test]

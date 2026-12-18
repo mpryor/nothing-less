@@ -370,15 +370,14 @@ pub fn account(b: &Buffer, d: &Data, p: &Parse, streaming: bool) -> J {
     // extracts, one per (pattern, source column)
     let mut extracts: Vec<(String, String, usize, Vec<String>, fancy_regex::Regex)> = vec![];
     for (j, c) in b.columns.iter().enumerate() {
-        if let Src::Derived(Derive::Regex { column, pattern, .. }) = &c.src {
+        if let Src::Derived(Derive::Regex { column, pattern, re, .. }) = &c.src {
             let Some(src) = refs[j].first().copied().flatten() else { continue };
-            match extracts.iter_mut().find(|e| &e.0 == pattern && &e.1 == column) {
+            // as compiled: the pattern with its flags
+            let anchored = format!("^(?:{})", re.as_str());
+            match extracts.iter_mut().find(|e| e.4.as_str() == anchored && &e.1 == column) {
                 Some(e) => e.3.push(c.name.clone()),
                 None => {
-                    let Ok(re) = fancy_regex::Regex::new(&format!("^(?:{})", crate::delimiter::to_rust_regex(pattern)))
-                    else {
-                        continue;
-                    };
+                    let Ok(re) = fancy_regex::Regex::new(&anchored) else { continue };
                     extracts.push((pattern.clone(), column.clone(), src, vec![c.name.clone()], re));
                 }
             }
