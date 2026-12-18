@@ -546,12 +546,22 @@ fn cmd_agg(app: &mut App, args: &str) -> bool {
         }
     }
     let names: Vec<String> = aggs.iter().map(|a| a.name()).collect();
-    app.derive_tab(&format!("+a:{}", names.join(",")), "Aggregated", move |b, _| {
+    if app.derive_tab(&format!("+a:{}", names.join(",")), "Aggregated", move |b, _| {
         for a in aggs {
             b.add_aggregate(a)?;
         }
         Ok(())
-    });
+    }) {
+        let msgs = app.cur_tab().and_then(|t| t.buf.as_ref()).map(|b| b.aggregate_left_out()).unwrap_or_default();
+        if !msgs.is_empty() {
+            app.notify_titled(
+                "Aggregates",
+                format!("{}\nPress = for the full row accounting.", msgs.join("\n")),
+                Severity::Warning,
+                15.0,
+            );
+        }
+    }
     true
 }
 
@@ -667,18 +677,17 @@ fn cmd_type(app: &mut App, args: &str) -> bool {
     true
 }
 
-/// After where/let/bucket: rows whose expression gave nothing.
-fn warn_not_evaluated(app: &mut App, detail: &str) {
-    let n = app.cur_tab().and_then(|t| {
+/// `_warn_not_evaluated`: after where/let/bucket, say which expressions
+/// could not be evaluated for some rows.
+fn warn_not_evaluated(app: &mut App, _detail: &str) {
+    let msgs = app.cur_tab().and_then(|t| {
         let b = t.buf.as_ref()?;
-        Some(crate::stats::not_evaluated(b, app.data_of(t)))
+        Some(crate::stats::expression_warnings(b, app.data_of(t)))
     });
-    if let Some(n) = n.filter(|n| *n > 0) {
-        app.notify_for(
-            format!(
-                "{detail}: {} row(s) could not be evaluated and were left out\nPress = for the full row accounting.",
-                crate::app::commas(n)
-            ),
+    if let Some(m) = msgs.filter(|m| !m.is_empty()) {
+        app.notify_titled(
+            "Expression",
+            format!("{}\nPress = for the full row accounting.", m.join("\n")),
             Severity::Warning,
             15.0,
         );

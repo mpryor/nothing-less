@@ -75,36 +75,74 @@ pub fn column_aggregations(b: &Buffer, d: &Data, c: usize) -> Option<String> {
 }
 
 /// Rows the expression filters or `let` columns could not evaluate.
-pub fn not_evaluated(b: &Buffer, d: &Data) -> usize {
-    let t = &d.tables[b.table];
-    let n = t.rows();
-    let exprs: Vec<(&crate::expr::Expr, Vec<Option<usize>>, bool)> = b
-        .filters
+/// `_warn_not_evaluated`'s sentences: per `:where` filter, the rows it
+/// left out because it could not be evaluated; per `:let` column, the kept
+/// rows it gave an empty value.
+pub fn expression_warnings(b: &Buffer, d: &Data) -> Vec<String> {
+    let mut out = vec![];
+    for (fi, n) in b.not_evaluated_by_filter(d) {
+        out.push(format!(
+            "{}: {} row{} could not be evaluated and were left out",
+            accounting_label(&b.filters[fi]),
+            commas(n),
+            if n != 1 { "s" } else { "" }
+        ));
+    }
+    let exprs: Vec<(&str, &crate::expr::Expr, Vec<Option<usize>>)> = b
+        .columns
         .iter()
-        .filter_map(|f| f.expr.as_deref())
-        .map(|e| (e, e.columns.iter().map(|c| b.col_index(c)).collect(), true))
-        .chain(b.columns.iter().filter_map(|c| match &c.src {
+        .filter_map(|c| match &c.src {
             Src::Derived(crate::buffer::Derive::Expr(e)) => {
-                Some((&**e, e.columns.iter().map(|c| b.col_index(c)).collect(), false))
+                Some((c.name.as_str(), &**e, e.columns.iter().map(|c| b.col_index(c)).collect()))
             }
             _ => None,
-        }))
+        })
         .collect();
     if exprs.is_empty() {
-        return 0;
+        return out;
     }
-    (0..n)
-        .into_par_iter()
-        .filter(|&r| {
-            exprs.iter().any(|(e, cols, cond)| {
-                let cells: Vec<Option<String>> =
-                    cols.iter().map(|c| c.map(|c| b.row_cell(d, r, c).into_owned())).collect();
-                let get = |i: usize| cells.get(i).and_then(|c| c.as_deref());
-                let v = if *cond { e.matches(&get) } else { e.eval(&get) };
-                v.is_none()
-            })
-        })
-        .count()
+    let kept = b.kept_rows(d);
+    let empty: Vec<usize> = kept
+        .par_iter()
+        .fold(
+            || vec![0usize; exprs.len()],
+            |mut acc, &r| {
+                for (i, (_, e, cols)) in exprs.iter().enumerate() {
+                    let cells: Vec<Option<String>> =
+                        cols.iter().map(|c| c.map(|c| b.row_cell(d, r as usize, c).into_owned())).collect();
+                    let get = |k: usize| cells.get(k).and_then(|c| c.as_deref());
+                    if e.eval(&get).is_none() {
+                        acc[i] += 1;
+                    }
+                }
+                acc
+            },
+        )
+        .reduce(|| vec![0usize; exprs.len()], |a, b| a.iter().zip(&b).map(|(x, y)| x + y).collect());
+    for ((name, e, _), n) in exprs.iter().zip(empty) {
+        if n > 0 {
+            out.push(format!(
+                "column '{name}' = {}: could not be evaluated for {} of {} rows, which have an empty value",
+                e.source,
+                commas(n),
+                commas(kept.len())
+            ));
+        }
+    }
+    out
+}
+
+/// `_filter_label`.
+pub fn accounting_label(f: &crate::buffer::Filter) -> String {
+    if let Some(e) = &f.expr {
+        return format!("where {}", e.source);
+    }
+    let p = f.pattern.as_ref().map(|p| p.as_str().trim_start_matches("(?i)").to_string()).unwrap_or_default();
+    format!(
+        "{} {} /{p}/",
+        f.column.as_deref().unwrap_or("any column"),
+        if f.exclude { "!~" } else { "=~" }
+    )
 }
 
 /// The witness recount (data spec §24): split every source line again,
@@ -232,7 +270,7 @@ pub fn account(b: &Buffer, d: &Data, p: &crate::ingest::Parse) -> Accounting {
         unparsed: 0,
         blank: 0,
         examples: vec![],
-        dropped: b.filters.iter().map(|f| (crate::actions::filter_label(f), 0)).collect(),
+        dropped: b.filters.iter().map(|f| (accounting_label(f), 0)).collect(),
         not_evaluated: 0,
         window: b.skipped_by_window,
         kept: 0,
@@ -356,7 +394,7 @@ pub fn row_accounting(app: &mut App) {
         (Severity::Info, 20.0)
     };
     let title = if a.problems.is_empty() { "Row accounting" } else { "Row accounting: numbers do not add up" };
-    app.notify_for(format!("[bold]{title}[/bold]\n{}", a.body()), sev, secs);
+    app.notify_titled(title, a.body(), sev, secs);
 }
 
 /// The steps that built the current view, in order.

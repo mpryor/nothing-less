@@ -528,10 +528,15 @@ fn draw_toasts(f: &mut Frame, app: &App, r: Rect) {
     let mut y = r.bottom();
     let w = (r.width / 2).clamp(20, 60);
     for t in app.toasts.iter().rev() {
-        let line = to_line(&t.text, Style::default());
-        let inner_w = w.saturating_sub(4) as usize;
-        let text_w = line.width();
-        let rows = text_w.div_ceil(inner_w.max(1)).max(1) as u16;
+        let inner_w = w.saturating_sub(2).max(1) as usize;
+        let mut lines: Vec<Line> = vec![];
+        if !t.title.is_empty() {
+            lines.push(Line::from(Span::styled(t.title.clone(), Style::default().add_modifier(Modifier::BOLD))));
+        }
+        for l in t.text.split('\n') {
+            lines.push(to_line(l, Style::default()));
+        }
+        let rows = lines.iter().map(|l| l.width().div_ceil(inner_w).max(1)).sum::<usize>() as u16;
         let h = rows + 2;
         if y < r.y + h {
             break;
@@ -550,7 +555,7 @@ fn draw_toasts(f: &mut Frame, app: &App, r: Rect) {
             .border_style(Style::default().fg(c))
             .title(title);
         f.render_widget(
-            Paragraph::new(line).block(block).wrap(ratatui::widgets::Wrap { trim: false }),
+            Paragraph::new(lines).block(block).wrap(ratatui::widgets::Wrap { trim: false }),
             area,
         );
     }

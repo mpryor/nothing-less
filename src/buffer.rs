@@ -618,6 +618,48 @@ impl Buffer {
             .collect()
     }
 
+    /// For `:where` filters: how many rows each left out because its
+    /// expression could not be evaluated (the first filter to reject a row
+    /// is the one that counts, as in the row accounting).
+    pub fn not_evaluated_by_filter(&self, d: &Data) -> Vec<(usize, usize)> {
+        let fs = self.resolve_filters(false);
+        if !fs.iter().any(|(f, _)| f.expr.is_some()) {
+            return vec![];
+        }
+        let n = d.tables[self.table].rows();
+        let counts = (0..n)
+            .into_par_iter()
+            .fold(
+                || vec![0usize; fs.len()],
+                |mut acc, r| {
+                    let cell = |c: usize| self.row_cell(d, r, c);
+                    for (i, (f, cols)) in fs.iter().enumerate() {
+                        if self.passes(d, &fs[i..=i], &cell) {
+                            continue;
+                        }
+                        if let Some(e) = &f.expr {
+                            let cells: Vec<Option<Cow<str>>> = cols.iter().map(|c| c.map(cell)).collect();
+                            let get = |k: usize| cells.get(k).and_then(|c| c.as_deref());
+                            if e.matches(&get).is_none() {
+                                acc[i] += 1;
+                            }
+                        }
+                        break;
+                    }
+                    acc
+                },
+            )
+            .reduce(|| vec![0usize; fs.len()], |a, b| a.iter().zip(&b).map(|(x, y)| x + y).collect());
+        let index: Vec<usize> =
+            fs.iter().map(|(f, _)| self.filters.iter().position(|g| std::ptr::eq(g, *f)).unwrap_or(0)).collect();
+        counts.into_iter().enumerate().filter(|(_, n)| *n > 0).map(|(i, n)| (index[i], n)).collect()
+    }
+
+    /// Rows that pass the row filters (before grouping and the window).
+    pub fn kept_rows(&self, d: &Data) -> Vec<u32> {
+        self.filter_rows(d, 0, d.tables[self.table].rows())
+    }
+
     fn filter_rows(&self, d: &Data, from: usize, to: usize) -> Vec<u32> {
         let fs = self.resolve_filters(false);
         if fs.is_empty() {
@@ -874,6 +916,50 @@ impl Buffer {
         if self.sort.as_ref().is_some_and(|(s, _)| gone.iter().any(|g| &g.1 == s)) {
             self.sort = None;
         }
+    }
+
+    /// `left_out` + `left_out_messages` without the empty cells: what the
+    /// numeric aggregates could not use, per aggregated column.
+    pub fn aggregate_left_out(&self) -> Vec<String> {
+        let Some(g) = self.view.groups.as_ref() else { return vec![] };
+        let mut names: Vec<(usize, Vec<String>)> = vec![];
+        for (i, c) in self.columns.iter().enumerate() {
+            let Src::Aggregate(a) = &c.src else { continue };
+            if a.func == crate::aggregate::Func::Distinct {
+                continue;
+            }
+            let Some(Some(p)) = g.targets.get(&i) else { continue };
+            match names.iter_mut().find(|(q, _)| q == p) {
+                Some((_, v)) => v.push(c.name.clone()),
+                None => names.push((*p, vec![c.name.clone()])),
+            }
+        }
+        names.sort_by_key(|(p, _)| *p);
+        let mut out = vec![];
+        for (p, cols) in names {
+            let (mut n, mut groups, mut example) = (0u64, 0u64, None);
+            for gr in &g.list {
+                let acc = &gr.acc[p];
+                n += acc.other;
+                groups += (acc.other > 0) as u64;
+                if example.is_none() {
+                    example = acc.example.clone();
+                }
+            }
+            if n == 0 {
+                continue;
+            }
+            let cells = if n == 1 { "1 cell is not a number".to_string() } else { format!("{} cells are not numbers", crate::app::commas(n as usize)) };
+            out.push(format!(
+                "{}: {cells} and {} left out (in {} group{}, e.g. '{}')",
+                cols.join(", "),
+                if n == 1 { "is" } else { "are" },
+                crate::app::commas(groups as usize),
+                if groups != 1 { "s" } else { "" },
+                example.unwrap_or_default()
+            ));
+        }
+        out
     }
 
     fn new_groups(&self) -> Groups {

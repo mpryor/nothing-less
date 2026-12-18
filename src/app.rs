@@ -33,6 +33,7 @@ pub enum Severity {
 }
 
 pub struct Toast {
+    pub title: String,
     pub text: String,
     pub severity: Severity,
     pub until: Instant,
@@ -625,7 +626,17 @@ impl App {
     }
 
     pub fn notify_for(&mut self, text: impl Into<String>, severity: Severity, secs: f64) {
-        self.toasts.push(Toast { text: text.into(), severity, until: Instant::now() + Duration::from_secs_f64(secs) });
+        self.notify_titled("", text, severity, secs);
+    }
+
+    /// `notify(..., title=...)`: the title shows bold above the text.
+    pub fn notify_titled(&mut self, title: &str, text: impl Into<String>, severity: Severity, secs: f64) {
+        self.toasts.push(Toast {
+            title: title.to_string(),
+            text: text.into(),
+            severity,
+            until: Instant::now() + Duration::from_secs_f64(secs),
+        });
         self.dirty = true;
     }
 
