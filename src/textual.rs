@@ -27,6 +27,8 @@ pub const GREEN: Color = Color::Rgb(0x00, 0x80, 0x00);
 pub const GUTTER: Color = Color::Rgb(0x00, 0x00, 0x00);
 /// The scrollbar thumb.
 pub const THUMB: Color = Color::Rgb(0x00, 0x30, 0x54);
+/// `$scrollbar-hover`
+pub const THUMB_HOVER: Color = Color::Rgb(0x00, 0x3c, 0x6a);
 
 pub fn base() -> Style {
     Style::default().fg(FG).bg(BG)
@@ -216,5 +218,26 @@ pub fn hscrollbar_in(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size
     }
     if ei < size && BARS[7 - eb] != " " {
         buf[(x + ei as u16, y)].set_symbol(BARS[7 - eb]).set_style(Style::default().fg(thumb_c).bg(track));
+    }
+}
+
+/// Where a click on a scrollbar track falls: -1 above (or left of) the thumb,
+/// 1 below (or right of) it, None on the thumb.
+pub fn track_click(size: usize, virtual_size: usize, position: usize, at: usize) -> Option<i32> {
+    if size == 0 || virtual_size <= size {
+        return None;
+    }
+    let window = size as f64;
+    let thumb = (window / (virtual_size as f64 / window)).max(1.0);
+    let ratio = (position as f64 / (virtual_size as f64 - window)).min(1.0);
+    let start = ((window - thumb) * ratio * 8.0) as usize;
+    let end = start + (thumb * 8.0).ceil() as usize;
+    let (si, ei, eb) = (start / 8, end / 8, end % 8);
+    if at < si {
+        Some(-1)
+    } else if at > ei || (at == ei && eb == 0) {
+        Some(1)
+    } else {
+        None
     }
 }

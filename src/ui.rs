@@ -35,12 +35,19 @@ pub struct Hits {
     pub menus: Vec<(u16, u16, &'static str)>,
     pub select: Option<Rect>,
     pub prompt: Option<Rect>,
+    /// scrollbars: (x, y, cells, virtual size, page)
+    pub vbar: Option<(u16, u16, usize, usize, usize)>,
+    pub hbar: Option<(u16, u16, usize, usize, usize)>,
 }
 
 thread_local! {
     static HITS: std::cell::RefCell<Hits> = Default::default();
     static HOVER: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) };
     static LAST_CLICK: std::cell::Cell<Option<(Instant, usize)>> = const { std::cell::Cell::new(None) };
+    /// A grabbed scrollbar thumb: (vertical, grab coordinate, position then, cells, virtual size)
+    static GRAB: std::cell::Cell<Option<(bool, u16, usize, usize, usize)>> = const { std::cell::Cell::new(None) };
+    /// Where the pointer last moved to (Textual's hover for scrollbars)
+    static POINTER: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) };
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -114,17 +121,32 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             height: view.height - u16::from(hbar),
             ..view
         };
+        hits.view = inner;
         if raw {
             draw_raw(f, app, inner);
         } else {
             draw_table(f, app, inner, &mut hits);
         }
-        let (track, thumb) = (color(app, "scrollbar_bg"), color(app, "scrollbar_fg"));
+        let (track0, thumb0) = (color(app, "scrollbar_bg"), color(app, "scrollbar_fg"));
         let (pos_y, pos_x) = app.cur_tab().map_or((0, 0), |t| (t.scroll_y, t.scroll_x));
         let buf = f.buffer_mut();
-        let blank = Style::default().fg(crate::textual::FG).bg(track);
+        let pointer = POINTER.with(|p| p.get());
+        let grab = GRAB.with(|g| g.get()).map(|g| g.0);
+        // nless sets the scrollbar colours; hover and grab keep Textual's own
+        let colours = |vertical: bool, over: bool| {
+            if grab == Some(vertical) {
+                (crate::textual::GUTTER, crate::textual::PRIMARY)
+            } else if over {
+                (crate::textual::GUTTER, crate::textual::THUMB_HOVER)
+            } else {
+                (track0, thumb0)
+            }
+        };
         if vbar {
             let x = view.right() - 2;
+            let over = pointer.is_some_and(|(px, py)| px >= x && px < view.right() && py >= inner.y && py < inner.bottom());
+            let (track, thumb) = colours(true, over);
+            let blank = Style::default().fg(crate::textual::FG).bg(track);
             for y in inner.y..inner.bottom() {
                 for dx in 0..2 {
                     let c = &mut buf[(x + dx, y)];
@@ -133,20 +155,27 @@ pub fn draw(f: &mut Frame, app: &mut App) {
                 }
             }
             crate::textual::scrollbar_in(buf, x, view.y, inner.height as usize, virt_h, pos_y, track, thumb);
+            hits.vbar = Some((x, view.y, inner.height as usize, virt_h, pos_y));
         }
         if hbar {
             let y = view.bottom() - 1;
+            let over = pointer.is_some_and(|(px, py)| py == y && px >= inner.x && px < inner.right());
+            let (track, thumb) = colours(false, over);
+            let blank = Style::default().fg(crate::textual::FG).bg(track);
             for x in inner.x..inner.right() {
                 let c = &mut buf[(x, y)];
                 c.reset();
                 c.set_style(blank);
             }
             if vbar {
+                // $scrollbar-corner-color
                 for x in inner.right()..view.right() {
                     buf[(x, y)].reset();
+                    buf[(x, y)].set_bg(crate::textual::GUTTER);
                 }
             }
             crate::textual::hscrollbar_in(buf, view.x, y, inner.width as usize, virt_w, pos_x, track, thumb);
+            hits.hbar = Some((view.x, y, inner.width as usize, virt_w, pos_x));
         }
     }
     draw_status(f, app, Rect::new(area.x, status_y, area.width, 1));
@@ -509,7 +538,8 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
     }
     t.col = t.col.min(vis.len().saturating_sub(1));
     // vertical scroll (tailing moves the cursor as lines arrive)
-    if t.row < t.scroll_y {
+    if t.free_scroll {
+    } else if t.row < t.scroll_y {
         t.scroll_y = t.row;
     } else if rows_h > 0 && t.row >= t.scroll_y + rows_h {
         t.scroll_y = t.row + 1 - rows_h;
@@ -528,7 +558,7 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
         xs.push(acc);
         acc += width_of(c) + SEP;
     }
-    if let Some(cc) = cur_c {
+    if let Some(cc) = cur_c.filter(|_| !t.free_scroll) {
         if let Some(k) = scroll.iter().position(|&c| c == cc) {
             let (x0, x1) = (xs[k], xs[k] + width_of(cc) + SEP);
             if x0 < t.scroll_x {
@@ -696,7 +726,8 @@ fn draw_raw(f: &mut Frame, app: &mut App, r: Rect) {
     let n = b.len();
     let h = r.height as usize;
     t.row = t.row.min(n.saturating_sub(1));
-    if t.row < t.scroll_y {
+    if t.free_scroll {
+    } else if t.row < t.scroll_y {
         t.scroll_y = t.row;
     } else if h > 0 && t.row >= t.scroll_y + h {
         t.scroll_y = t.row + 1 - h;
@@ -933,6 +964,9 @@ fn draw_recipe(f: &mut Frame, app: &App, area: Rect) {
 pub fn on_mouse(app: &mut App, m: MouseEvent) {
     let hits = HITS.with(|h| h.borrow().clone());
     let (x, y) = (m.column, m.row);
+    if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
+        POINTER.with(|p| p.set(Some((x, y))));
+    }
     if matches!(m.kind, MouseEventKind::Moved) {
         HOVER.with(|h| h.set(Some((x, y))));
     }
@@ -950,6 +984,30 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
     if select_mouse(app, &m, &hits) || prompt_mouse(app, &m, &hits) {
         return;
     }
+    if let Some((vertical, at, pos0, size, virt)) = GRAB.with(|g| g.get()) {
+        match m.kind {
+            MouseEventKind::Drag(MouseButton::Left) => {
+                // Textual: grabbed position + mouse travel scaled by virtual / window size
+                let now = if vertical { y } else { x };
+                let moved = (f64::from(now) - f64::from(at)) * (virt as f64 / size as f64);
+                let to = (pos0 as f64 + moved).round().clamp(0.0, virt.saturating_sub(size) as f64) as usize;
+                if let Some(t) = app.cur_tab_mut() {
+                    if vertical {
+                        t.scroll_y = to;
+                    } else {
+                        t.scroll_x = to;
+                    }
+                    t.free_scroll = true;
+                }
+                return;
+            }
+            MouseEventKind::Up(_) => {
+                GRAB.with(|g| g.set(None));
+                return;
+            }
+            _ => {}
+        }
+    }
     match m.kind {
         MouseEventKind::Down(MouseButton::Right) => {
             if app.select.is_none() && app.prompt.is_none() {
@@ -961,12 +1019,14 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
             if let Some(t) = app.cur_tab_mut() {
                 t.row = (t.row + 3).min(t.rows().saturating_sub(1));
                 t.scroll_y += 2;
+                t.free_scroll = false;
             }
         }
         MouseEventKind::ScrollUp => {
             if let Some(t) = app.cur_tab_mut() {
                 t.row = t.row.saturating_sub(3);
                 t.scroll_y = t.scroll_y.saturating_sub(2);
+                t.free_scroll = false;
                 t.tailing = false;
             }
         }
@@ -988,19 +1048,59 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
                 }
                 return;
             }
-            if y == hits.tab_row {
+            // Textual's Tabs is two rows high: a click on the rule under a tab picks it too
+            if y == hits.tab_row || (y == hits.tab_row + 1 && y < hits.view.y) {
                 if let Some(&(_, _, i)) = hits.tabs.iter().find(|(a, b, _)| x >= *a && x < *b) {
                     app.groups[app.cur_group].cur = i;
                 }
                 return;
             }
+            // Textual's scrollbar track pages the view and leaves the cursor where it is
+            if let Some((bx, by, size, virt, pos)) = hits.vbar {
+                if (x == bx || x == bx + 1) && y >= by && y < by + size as u16 {
+                    if let Some(dir) = crate::textual::track_click(size, virt, pos, (y - by) as usize) {
+                        if let Some(t) = app.cur_tab_mut() {
+                            t.scroll_y = if dir > 0 { (t.scroll_y + size).min(virt - size) } else { t.scroll_y.saturating_sub(size) };
+                            t.free_scroll = true;
+                        }
+                    } else {
+                        GRAB.with(|g| g.set(Some((true, y, pos, size, virt))));
+                    }
+                    return;
+                }
+            }
+            if let Some((bx, by, size, virt, pos)) = hits.hbar {
+                if y == by && x >= bx && x < bx + size as u16 {
+                    if let Some(dir) = crate::textual::track_click(size, virt, pos, (x - bx) as usize) {
+                        if let Some(t) = app.cur_tab_mut() {
+                            t.scroll_x = if dir > 0 { (t.scroll_x + size).min(virt - size) } else { t.scroll_x.saturating_sub(size) };
+                            t.free_scroll = true;
+                        }
+                    } else {
+                        GRAB.with(|g| g.set(Some((false, x, pos, size, virt))));
+                    }
+                    return;
+                }
+            }
             let v = hits.view;
             if !(y >= v.y && y < v.bottom()) {
                 return;
             }
+            if let Some(t) = app.cur_tab_mut() {
+                t.free_scroll = false;
+            }
             let raw = app.cur_tab().is_some_and(|t| t.pager());
             let line = (y - v.y) as usize;
-            let col = hits.cols.iter().find(|(a, b, _)| x >= *a && x < *b).map(|c| c.2);
+            if x >= v.right() {
+                return;
+            }
+            // past the last column counts as the last column, as in Python
+            let col = hits
+                .cols
+                .iter()
+                .find(|(a, b, _)| x >= *a && x < *b)
+                .or_else(|| hits.cols.iter().filter(|(a, _, _)| x >= *a).max_by_key(|c| c.0))
+                .map(|c| c.2);
             if !raw && line == 0 {
                 if let Some(k) = col {
                     if let Some(t) = app.cur_tab_mut() {

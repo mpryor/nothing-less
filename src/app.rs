@@ -164,6 +164,8 @@ pub struct Tab {
     pub scroll_x: usize,
     /// Raw view: (rows measured, widest line), for the horizontal scrollbar.
     pub raw_w: (usize, usize),
+    /// The view was scrolled away from the cursor (a scrollbar click); the next key brings it back.
+    pub free_scroll: bool,
     pub tailing: bool,
     pub marks: HashMap<char, usize>,
     pub search: Option<Search>,
@@ -205,6 +207,7 @@ impl Tab {
             scroll_y: 0,
             scroll_x: 0,
             raw_w: (0, 0),
+            free_scroll: false,
             tailing: false,
             marks: HashMap::new(),
             search: None,
@@ -1008,6 +1011,17 @@ impl App {
     }
 
     fn on_key(&mut self, k: KeyEvent) {
+        // a key that moves the cursor brings a scrolled-away view back to it
+        let before = self.cur_tab().map(|t| (t.pane_id, t.row, t.col));
+        self.on_key_inner(k);
+        if let Some(t) = self.cur_tab_mut() {
+            if before != Some((t.pane_id, t.row, t.col)) {
+                t.free_scroll = false;
+            }
+        }
+    }
+
+    fn on_key_inner(&mut self, k: KeyEvent) {
         if self.prompt.is_some() && self.help.is_none() {
             self.prompt_key(k);
             return;
