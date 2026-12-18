@@ -94,9 +94,9 @@ pub fn start(tx: Sender<Event>, path: Option<String>) -> Result<Server, String> 
             .recursive(true)
             .mode(0o700)
             .create(&dir)
-            .map_err(|e| os_error(&e, &dir))?;
+            .map_err(|e| crate::pyfmt::os_error(&e, &dir))?;
     }
-    let st = std::fs::metadata(&dir).map_err(|e| os_error(&e, &dir))?;
+    let st = std::fs::metadata(&dir).map_err(|e| crate::pyfmt::os_error(&e, &dir))?;
     if st.uid() != uid() || st.permissions().mode() & 0o077 != 0 {
         return Err(format!("refusing to use control socket dir {dir}: must be owned by you with mode 0700"));
     }
@@ -107,7 +107,7 @@ pub fn start(tx: Sender<Event>, path: Option<String>) -> Result<Server, String> 
     // The directory is ours and 0700, so nobody else can reach the socket
     // before it is narrowed to 0600. (A umask would be process-wide and
     // race with files other threads create.)
-    let listener = UnixListener::bind(&path).map_err(|e| os_error(&e, &path))?;
+    let listener = UnixListener::bind(&path).map_err(|e| crate::pyfmt::os_error(&e, &path))?;
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
@@ -126,17 +126,6 @@ pub fn start(tx: Sender<Event>, path: Option<String>) -> Result<Server, String> 
 
 use std::os::unix::fs::DirBuilderExt;
 
-/// Python's OSError text: `[Errno 13] Permission denied: 'path'`.
-fn os_error(e: &std::io::Error, path: &str) -> String {
-    match e.raw_os_error() {
-        Some(n) => {
-            let msg = e.to_string();
-            let msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
-            format!("[Errno {n}] {msg}: {}", crate::pyfmt::py_repr(path))
-        }
-        None => e.to_string(),
-    }
-}
 
 fn serve(conn: UnixStream, tx: Sender<Event>) {
     let Ok(read) = conn.try_clone() else { return };

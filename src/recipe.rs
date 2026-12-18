@@ -429,17 +429,6 @@ pub fn default_recipe_path(source: Option<&str>) -> String {
     format!("{}.recipe.json", if stem.is_empty() { "view" } else { &stem })
 }
 
-/// Python's OSError text for a failed write.
-fn os_error(e: &std::io::Error, path: &str) -> String {
-    match e.raw_os_error() {
-        Some(n) => {
-            let msg = e.to_string();
-            let msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
-            format!("[Errno {n}] {msg}: {}", py_repr(path))
-        }
-        None => e.to_string(),
-    }
-}
 
 /// `:recipe [path]`: export the current view for `nless --replay`.
 pub fn export_command(app: &mut App, args: &str) {
@@ -452,7 +441,7 @@ pub fn export_command(app: &mut App, args: &str) {
         p => p.to_string(),
     };
     let result = export_tab(app, gi, ti, &view)
-        .and_then(|r| save_recipe(&r, &path).map(|_| r).map_err(|e| os_error(&e, &path)));
+        .and_then(|r| save_recipe(&r, &path).map(|_| r).map_err(|e| crate::pyfmt::os_error(&e, &path)));
     match result {
         Err(msg) => app.notify_titled("Recipe", &msg, Severity::Error, 12.0),
         Ok(recipe) => {

@@ -178,10 +178,7 @@ fn dispatch(app: &mut App, text: &str) -> bool {
                 app.pipe_out = true;
                 app.quit = true;
             } else {
-                match app.write_view(args) {
-                    Ok(()) => app.notify(format!("Wrote current view to {args}"), Severity::Info),
-                    Err(e) => app.notify(e.to_string(), Severity::Error),
-                }
+                app.write_view(args, "");
             }
             true
         }

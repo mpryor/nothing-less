@@ -687,6 +687,9 @@ impl App {
                         self.notify_for(format!("nless v{latest} available — pip install --upgrade nothing-less"), Severity::Info, 8.0);
                     }
                 }
+                Event::Wrote { text, error } => {
+                    self.notify(text, if error { Severity::Error } else { Severity::Info });
+                }
             }
             // keep a frame from taking too long under a flood
             if n > 2_000_000 {
@@ -1359,12 +1362,26 @@ impl App {
         (headers, rows)
     }
 
-    pub fn write_view(&self, path: &str) -> std::io::Result<()> {
-        let Some(t) = self.cur_tab() else { return Ok(()) };
+    /// Write the current view to `path` on a thread, as Python's worker
+    /// does, so a big export leaves the UI free; the outcome comes back as
+    /// `Event::Wrote`.  `err_prefix` starts the failure toast.
+    pub fn write_view(&self, path: &str, err_prefix: &'static str) {
+        let Some(t) = self.cur_tab() else { return };
         let (h, rows) = self.view_rows(t);
-        let fmt = Format::from_path(path);
-        let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        output::write(&mut f, &h, &rows, fmt)
+        let (path, tx) = (path.to_string(), self.tx.clone());
+        std::thread::spawn(move || {
+            let fmt = Format::from_path(&path);
+            let r = std::fs::File::create(&path).and_then(|f| {
+                let mut f = std::io::BufWriter::new(f);
+                output::write(&mut f, &h, &rows, fmt)?;
+                std::io::Write::flush(&mut f)
+            });
+            let ev = match r {
+                Ok(()) => Event::Wrote { text: format!("Wrote current view to {path}"), error: false },
+                Err(e) => Event::Wrote { text: format!("{err_prefix}{}", crate::pyfmt::os_error(&e, &path)), error: true },
+            };
+            let _ = tx.send(ev);
+        });
     }
 
     // ----------------------------------------------------------- widths

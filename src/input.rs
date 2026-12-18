@@ -21,6 +21,9 @@ pub enum Event {
     Control { line: Vec<u8>, reply: std::sync::mpsc::Sender<String> },
     /// The newest version on PyPI, from `App::check_for_update`'s thread.
     UpdateCheck { latest: String },
+    /// A `W` / `:w` export finished on its own thread (`App::write_view`):
+    /// the toast to show.
+    Wrote { text: String, error: bool },
 }
 
 pub fn now() -> f64 {

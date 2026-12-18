@@ -528,3 +528,15 @@ fn py_printable(c: char) -> bool {
         || (0xfff9..=0xfffb).contains(&n)
         || (0xe000..=0xf8ff).contains(&n))
 }
+
+/// Python's OSError text: `[Errno 13] Permission denied: 'path'`.
+pub fn os_error(e: &std::io::Error, path: &str) -> String {
+    match e.raw_os_error() {
+        Some(n) => {
+            let msg = e.to_string();
+            let msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
+            format!("[Errno {n}] {msg}: {}", py_repr(path))
+        }
+        None => e.to_string(),
+    }
+}

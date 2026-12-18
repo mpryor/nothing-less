@@ -1362,10 +1362,7 @@ pub fn prompt_submitted(app: &mut App, p: Ask, v: String) {
                 app.quit = true;
                 return;
             }
-            match app.write_view(&v_trim) {
-                Ok(()) => app.notify(format!("Wrote current view to {v_trim}"), Severity::Info),
-                Err(e) => app.notify(format!("Failed to write to file: {e}"), Severity::Error),
-            }
+            app.write_view(&v_trim, "Failed to write to file: ");
         }
         "caption_input" => {
             if !v_trim.is_empty() {
