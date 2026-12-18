@@ -511,7 +511,7 @@ fn highlighted(text: &str, q: &str, base: Style, hit: Style) -> Vec<Span<'static
 
 /// Cut `spans` into lines of at most `w` columns, breaking at spaces as Rich
 /// does, the first `first` columns wide.
-fn wrap_spans(spans: Vec<Span<'static>>, w: usize) -> Vec<Vec<Span<'static>>> {
+pub(crate) fn wrap_spans(spans: Vec<Span<'static>>, w: usize) -> Vec<Vec<Span<'static>>> {
     let w = w.max(1);
     // words: runs of non-space chars with their styles, plus the space after
     let mut cells: Vec<(char, Style)> = vec![];
@@ -1077,7 +1077,7 @@ fn draw_lines(buf: &mut Buffer, area: Rect, lines: &[Line], top: usize) {
 }
 
 /// The vertical scrollbar: a `$panel`-dark track and the thumb.
-fn scrollbar(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size: usize, position: usize) {
+pub(crate) fn scrollbar(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size: usize, position: usize) {
     for r in 0..size as u16 {
         for dx in 0..2 {
             let c = &mut buf[(x + dx, y + r)];

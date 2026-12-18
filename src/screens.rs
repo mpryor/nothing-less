@@ -19,6 +19,8 @@ use crate::ui::{Hits, color};
 
 thread_local! {
     static MENU_RECT: Cell<Option<Rect>> = const { Cell::new(None) };
+    static GS_SCROLL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GS_MAX: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static GS_LINKS: std::cell::RefCell<Vec<(u16, u16, u16, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -321,63 +323,79 @@ const LINKS: [(&str, &str); 4] = [
     ("Author", "https://mpryor.dev"),
 ];
 
-pub fn draw_getting_started(f: &mut Frame, app: &App, area: Rect) {
-    if !app.getting_started {
-        return;
-    }
-    let accent = Style::default().fg(color(app, "accent"));
+/// The getting-started screen's rows: (row, x, line), in content coordinates,
+/// laid out as Textual lays out `GettingStartedScreen` in `w` columns of a
+/// `screen_w`-wide screen. Also the link hit ranges and the total height.
+fn getting_started_rows(app: &App, w: u16, screen_w: u16) -> (Vec<(usize, u16, Line<'static>)>, Vec<(usize, u16, u16, &'static str)>, usize) {
+    use crate::textual::{BG, FG};
+    let accent = color(app, "accent");
     let muted = Style::default().fg(color(app, "muted"));
     let brand = Style::default().fg(color(app, "brand"));
-    let code = Style::default().fg(color(app, "highlight"));
-    let w = 101.min(area.width);
-    let h = 23.min(area.height);
-    let r = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
-    f.render_widget(Clear, r);
-    let block = Block::default().borders(Borders::ALL).border_type(BorderType::Thick).border_style(accent);
-    let inner = block.inner(r);
-    f.render_widget(block, r);
-    let iw = inner.width as usize;
-    let center = |s: usize| " ".repeat(iw.saturating_sub(s) / 2);
-    let logo_w = LOGO.iter().map(|l| l.width()).max().unwrap_or(0);
-    let mut lines: Vec<Line> = vec![Line::raw("")];
+    let text = Style::default().fg(FG);
+    let code = Style::default().fg(ratatui::style::Color::Rgb(0xf4, 0xbb, 0x6e)).bg(ratatui::style::Color::Rgb(0x24, 0x1d, 0x13));
+    let mut rows: Vec<(usize, u16, Line<'static>)> = vec![];
+    let center = |avail: u16, used: usize| avail.saturating_sub(used as u16) / 2;
+    // Static("\n"), then the art and version, centered as one block
+    let mut y = 2;
+    let x0 = center(w, 48);
     for l in LOGO {
-        lines.push(Line::from(vec![Span::raw(center(logo_w)), Span::styled(l, accent)]));
+        rows.push((y, x0, Line::styled(l, Style::default().fg(accent))));
+        y += 1;
     }
-    let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
-    lines.push(Line::from(vec![Span::raw(center(ver.width())), Span::styled(ver, muted)]));
-    lines.push(Line::raw(""));
+    rows.push((y, x0, Line::styled(format!("                    v{}", env!("CARGO_PKG_VERSION")), muted)));
+    y += 1;
     // links
-    let link_text: Vec<&str> = LINKS.iter().map(|l| l.0).collect();
-    let lw = link_text.join(" · ").width();
-    let pad = center(lw);
-    let ly = inner.y + lines.len() as u16;
-    let mut x = inner.x + pad.width() as u16;
-    let mut spans = vec![Span::raw(pad)];
+    let lw = LINKS.iter().map(|l| l.0.width()).sum::<usize>() + 3 * (LINKS.len() - 1);
+    let mut x = center(w, lw);
+    let mut spans = vec![];
     let mut hits = vec![];
+    let lx = x;
     for (i, (label, url)) in LINKS.iter().enumerate() {
         if i > 0 {
             spans.push(Span::styled(" · ", muted));
             x += 3;
         }
-        hits.push((ly, x, x + label.width() as u16, *url));
+        hits.push((y, x, x + label.width() as u16, *url));
         x += label.width() as u16;
-        spans.push(Span::styled(*label, muted.add_modifier(Modifier::UNDERLINED)));
+        spans.push(Span::styled(*label, text.add_modifier(Modifier::UNDERLINED)));
     }
-    GS_LINKS.with(|c| *c.borrow_mut() = hits);
-    lines.push(Line::from(spans));
-    lines.push(Line::raw(""));
-    let intro = "Nless is a TUI to explore and analyze data - filter, search, sort, group, and export it!";
-    lines.push(Line::from(vec![Span::raw(center(intro.width())), Span::raw(intro)]));
-    lines.push(Line::raw(""));
-    lines.push(Line::raw("  There are a few ways you can populate nless with data:"));
-    let bullet = |pre: &'static str, c: &'static str, post: &'static str| {
-        Line::from(vec![Span::raw("  • "), Span::raw(pre), Span::styled(c, code), Span::raw(post)])
+    rows.push((y, lx, Line::from(spans)));
+    y += 1;
+    // the dialog: a tall border round two Markdown blocks and the help line
+    let top = y;
+    let iw = w.saturating_sub(2);
+    y += 1;
+    let para = |spans: Vec<Span<'static>>, width: usize| -> Vec<Line<'static>> {
+        crate::help::wrap_spans(spans, width).into_iter().map(Line::from).collect()
     };
-    lines.push(bullet("Pipe data into nless: ", "cat file.txt | nless", ""));
-    lines.push(bullet("Redirect a file into nless: ", "nless < file.txt", ""));
-    lines.push(bullet("Pass a file as an argument: ", "nless file.txt", ""));
-    lines.push(bullet("Use the ", "!", " command to run a shell command and load its output into nless"));
-    lines.push(Line::raw(""));
+    // Markdown is 60 wide with 2 columns of padding each side
+    let mx = 1 + center(iw, 60) + 2;
+    for l in para(vec![Span::styled("Nless is a TUI to explore and analyze data - filter, search, sort, group, and export it!", text)], 56) {
+        rows.push((y, mx, l));
+        y += 1;
+    }
+    y += 1;
+    // the second sits in a 100vw-wide Center
+    let mx = 1 + center(screen_w, 60) + 2;
+    rows.push((y, mx, Line::styled("There are a few ways you can populate nless with data:", text)));
+    y += 2;
+    let bullets: [&[(&'static str, bool)]; 4] = [
+        &[("Pipe data into nless: ", false), ("cat file.txt | nless", true)],
+        &[("Redirect a file into nless: ", false), ("nless < file.txt", true)],
+        &[("Pass a file as an argument: ", false), ("nless file.txt", true)],
+        &[("Use the ", false), ("!", true), (" command to run a shell command and load its output into nless", false)],
+    ];
+    for b in bullets {
+        let spans = b.iter().map(|(t, c)| Span::styled(*t, if *c { code } else { text })).collect();
+        for (i, l) in para(spans, 54).into_iter().enumerate() {
+            if i == 0 {
+                rows.push((y, mx, Line::styled("•", Style::default().fg(ratatui::style::Color::Rgb(0x57, 0xa5, 0xe2)))));
+            }
+            rows.push((y, mx + 2, l));
+            y += 1;
+        }
+    }
+    y += 1;
     let help = [
         ("Help: ", false),
         ("?", true),
@@ -388,16 +406,73 @@ pub fn draw_getting_started(f: &mut Frame, app: &App, area: Rect) {
         (" - dismiss this dialog permanently", false),
     ];
     let hw: usize = help.iter().map(|(s, _)| s.width()).sum();
-    let mut spans = vec![Span::raw(center(hw))];
-    spans.extend(help.iter().map(|(s, b)| if *b { Span::styled(*s, brand) } else { Span::raw(*s) }));
-    lines.push(Line::from(spans));
-    f.render_widget(Paragraph::new(lines), inner);
+    let spans: Vec<Span> = help.iter().map(|(s, b)| Span::styled(*s, if *b { brand } else { text })).collect();
+    rows.push((y, 1 + center(iw, hw), Line::from(spans)));
+    y += 1;
+    // the border, drawn as lines too
+    let side = Style::default().fg(BG).bg(accent);
+    let edge = Style::default().fg(accent);
+    let inner = iw as usize;
+    for r in top..=y {
+        let mid = if r == top { "▔" } else if r == y { "▁" } else { "" };
+        if mid.is_empty() {
+            rows.push((r, 0, Line::styled("▊", side)));
+            rows.push((r, w - 1, Line::styled("▎", edge)));
+        } else {
+            rows.push((r, 0, Line::from(vec![Span::styled("▊", side), Span::styled(mid.repeat(inner), edge), Span::styled("▎", edge)])));
+        }
+    }
+    (rows, hits, y + 1)
+}
+
+pub fn draw_getting_started(f: &mut Frame, app: &App, area: Rect) {
+    if !app.getting_started {
+        return;
+    }
+    let buf = f.buffer_mut();
+    let base = Style::default().fg(crate::textual::FG).bg(crate::textual::BG);
+    for yy in area.top()..area.bottom() {
+        for xx in area.left()..area.right() {
+            buf[(xx, yy)].reset();
+            buf[(xx, yy)].set_style(base);
+        }
+    }
+    let h = area.height as usize;
+    let (_, _, total) = getting_started_rows(app, area.width, area.width);
+    let over = total > h;
+    let w = if over { area.width.saturating_sub(2) } else { area.width };
+    let (rows, hits, total) = getting_started_rows(app, w, area.width);
+    let max = total.saturating_sub(h);
+    let top = GS_SCROLL.with(|c| {
+        let v = c.get().min(max);
+        c.set(v);
+        v
+    });
+    GS_MAX.with(|c| c.set(max));
+    for (r, x, line) in &rows {
+        if *r < top || *r >= top + h || *x >= w {
+            continue;
+        }
+        let y = area.y + (*r - top) as u16;
+        // the inner content is clipped by the dialog's right border
+        let room = if *x == 0 || *x + 1 == w { w - x } else { (w - 1).saturating_sub(*x) };
+        buf.set_line(area.x + x, y, line, room);
+    }
+    if over {
+        crate::help::scrollbar(buf, area.x + w, area.y, h, total, top);
+    }
+    let hits = hits
+        .into_iter()
+        .filter(|(r, ..)| *r >= top && *r < top + h)
+        .map(|(r, a, b, u)| (area.y + (r - top) as u16, area.x + a, area.x + b, u))
+        .collect();
+    GS_LINKS.with(|c| *c.borrow_mut() = hits);
 }
 
 /// Keys on the getting-started dialog. `?` reaches the app's help.
 pub fn getting_started_key(app: &mut App, key: &str) -> bool {
     match key {
-        "q" | "escape" => app.getting_started = false,
+        "q" => app.getting_started = false,
         "ctrl+c" => {
             app.getting_started = false;
             app.config.show_getting_started = false;
@@ -411,6 +486,11 @@ pub fn getting_started_key(app: &mut App, key: &str) -> bool {
 }
 
 pub fn getting_started_mouse(m: &MouseEvent) {
+    match m.kind {
+        MouseEventKind::ScrollDown => GS_SCROLL.with(|c| c.set((c.get() + 1).min(GS_MAX.with(|x| x.get())))),
+        MouseEventKind::ScrollUp => GS_SCROLL.with(|c| c.set(c.get().saturating_sub(1))),
+        _ => {}
+    }
     if !matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
         return;
     }

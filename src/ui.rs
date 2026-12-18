@@ -718,7 +718,10 @@ fn draw_select(f: &mut Frame, app: &App, s: &crate::app::Select, area: Rect) -> 
     let prompt = format!("{} - Type to filter, Enter to select, Up/Down to navigate", s.title);
     let mut lines = vec![Line::from(Span::styled(prompt, muted))];
     for (k, &i) in shown.iter().enumerate() {
-        let mut l = to_line(&s.options[i].0, Style::default());
+        // Rich counts an emoji's U+FE0F as no width and its base as one cell,
+        // as terminals draw it; unicode-width would say two
+        let label = s.options[i].0.replace('\u{fe0f}', "");
+        let mut l = to_line(&label, Style::default());
         if k == s.sel {
             l = l.style(Style::default().add_modifier(Modifier::REVERSED));
         }
