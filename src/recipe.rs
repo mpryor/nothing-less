@@ -995,7 +995,8 @@ fn how(col: &crate::buffer::Column) -> Option<String> {
     })
 }
 
-fn format_window(seconds: f64, rolling: bool) -> String {
+/// `_format_window`: 2592000 is `30d`.
+pub fn format_window(seconds: f64, rolling: bool) -> String {
     if seconds == 0.0 {
         return "off".into();
     }

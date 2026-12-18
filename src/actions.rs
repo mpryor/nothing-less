@@ -710,23 +710,7 @@ fn time_window_prompt(app: &mut App) {
 
 /// `_format_window`.
 pub fn format_window(w: Option<&buffer::Window>) -> String {
-    let Some(w) = w else { return "off".into() };
-    let total = w.seconds as u64;
-    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
-    let mut parts = String::new();
-    if h > 0 {
-        parts.push_str(&format!("{h}h"));
-    }
-    if m > 0 {
-        parts.push_str(&format!("{m}m"));
-    }
-    if parts.is_empty() {
-        parts = format!("{s}s");
-    }
-    if w.rolling {
-        parts.push_str(" (rolling)");
-    }
-    parts
+    w.map_or_else(|| "off".into(), |w| crate::recipe::format_window(w.seconds, w.rolling))
 }
 
 pub fn apply_time_window(app: &mut App, value: &str) {
@@ -798,7 +782,10 @@ pub fn perform_search(app: &mut App, value: &str) {
         t.search = Some(s);
         searched(t);
     });
-    navigate_search(app, 1);
+    // no matches: the status bar says so (0 / 0); only n and p raise a toast
+    if app.cur_tab().and_then(|t| t.search.as_ref()).is_some_and(|s| !s.matches.is_empty()) {
+        navigate_search(app, 1);
+    }
 }
 
 /// Matches in the shown cells, pinned columns left out (as Python's

@@ -272,11 +272,15 @@ fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
 
 /// The group's name, its `⏵` turned `✓` once the stream ends.
 fn group_label(app: &App, g: &crate::app::Group) -> String {
+    icon_label(app, g, &g.name)
+}
+
+/// `name` with the icon it starts with brought up to date with `g`'s input.
+fn icon_label(app: &App, g: &crate::app::Group, name: &str) -> String {
     let done = app.streams.get(g.stream).is_some_and(|s| s.done);
-    let name = if done && g.name.starts_with('⏵') {
-        format!("✓{}", &g.name['⏵'.len_utf8()..])
-    } else {
-        g.name.clone()
+    let name = match name.strip_prefix('⏵') {
+        Some(rest) if done => format!("✓{rest}"),
+        _ => name.to_string(),
     };
     if !crate::app::demo() {
         return name;
@@ -309,10 +313,9 @@ fn draw_caption(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Clear, r);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
-        .border_style(Style::default().fg(color(app, "accent")))
         .padding(ratatui::widgets::Padding::new(3, 3, 1, 1));
     f.render_widget(Paragraph::new(body).block(block), r);
+    crate::textual::tall_border(f.buffer_mut(), r, color(app, "accent"), crate::textual::BG);
 }
 
 fn wrap_plain(text: &str, w: usize) -> Vec<String> {
@@ -379,7 +382,7 @@ fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
     let mut hl = None;
     let mut x = r.x;
     for (i, t) in g.tabs.iter().enumerate() {
-        let name = if i == 0 && app.groups.len() == 1 { group_label(app, g) } else { t.name.clone() };
+        let name = if i == 0 { icon_label(app, g, &t.name) } else { t.name.clone() };
         let num = format!(" {} ", i + 1);
         let label = format!("{name} ");
         let w = (num.width() + label.width()) as u16;
@@ -985,19 +988,30 @@ fn draw_recipe(f: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::styled("y copy · j/k scroll · q close", muted));
     let w = ((area.width as usize * 9 / 10).min(110) as u16).max(10).min(area.width);
     let inner_w = w.saturating_sub(6).max(1) as usize;
-    let text_h: usize = lines.iter().map(|l| l.width().max(1).div_ceil(inner_w)).sum();
+    let height_at = |w: usize| lines.iter().map(|l| l.width().max(1).div_ceil(w.max(1))).sum::<usize>();
     let max_h = (area.height as usize * 85 / 100).max(5);
+    // a panel too short for its text gives 2 columns to the scrollbar
+    let overflow = height_at(inner_w) + 4 > max_h;
+    let bar = if overflow { 2 } else { 0 };
+    let text_h = height_at(inner_w - (bar as usize).min(inner_w - 1));
     let h = (text_h + 4).min(max_h) as u16;
     let a = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
     f.render_widget(Clear, a);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
-        .border_style(accent)
-        .padding(Padding::new(2, 2, 1, 1));
-    let max_scroll = text_h.saturating_sub(h.saturating_sub(4) as usize);
-    let scroll = p.scroll.min(max_scroll) as u16;
-    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }).scroll((scroll, 0)), a);
+    let block = Block::default().borders(Borders::ALL).padding(Padding::new(2, 2 + bar, 1, 1));
+    let view_h = h.saturating_sub(4);
+    let scroll = p.scroll.min(text_h.saturating_sub(view_h as usize));
+    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }).scroll((scroll as u16, 0)), a);
+    let buf = f.buffer_mut();
+    crate::textual::tall_border(buf, a, color(app, "accent"), crate::textual::BG);
+    if overflow && a.width > 8 {
+        let (x, y) = (a.right() - 5, a.y + 2);
+        for dy in 0..view_h {
+            for dx in 0..2 {
+                buf[(x + dx, y + dy)].set_bg(crate::textual::GUTTER);
+            }
+        }
+        crate::textual::scrollbar(buf, x, y, view_h as usize, text_h, scroll);
+    }
 }
 
 // ------------------------------------------------------------------ mouse

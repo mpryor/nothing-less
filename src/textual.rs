@@ -155,6 +155,29 @@ pub fn draw_input(buf: &mut Buffer, area: Rect, text: InputText) {
     }
 }
 
+/// Textual's `border: tall` around `r`, over a panel whose background is `bg`.
+pub fn tall_border(buf: &mut Buffer, r: Rect, edge: Color, bg: Color) {
+    let r = r.intersection(buf.area);
+    if r.width < 2 || r.height < 2 {
+        return;
+    }
+    let (x0, x1, y0, y1) = (r.left(), r.right() - 1, r.top(), r.bottom() - 1);
+    let side = Style::default().fg(edge).bg(BG);
+    let mut put = |x, y, s: &str, st| {
+        let c = &mut buf[(x, y)];
+        c.reset();
+        c.set_symbol(s).set_style(st);
+    };
+    for x in x0 + 1..x1 {
+        put(x, y0, "▔", Style::default().fg(edge).bg(bg));
+        put(x, y1, "▁", Style::default().fg(edge).bg(bg));
+    }
+    for y in y0..=y1 {
+        put(x0, y, "▊", side.add_modifier(Modifier::REVERSED));
+        put(x1, y, "▎", side);
+    }
+}
+
 /// `ScrollBarRender.render_bar`, vertical and 2 wide: a thumb for a
 /// `window` of `virtual_size` lines scrolled to `position`, with eighth-block
 /// glyphs at its ends.
