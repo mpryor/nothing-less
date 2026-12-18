@@ -676,7 +676,7 @@ mod tests {
         nb.rebuild(&d);
         assert_eq!(nb.names()[..3], ["a0", "b0", "c0"]);
         assert_eq!(nb.len(), 9);
-        assert!(n.flash.unwrap().starts_with("Switched delimiter to \\t"));
+        assert!(n.flash.unwrap().starts_with("Switched delimiter to tab"));
     }
 
     #[test]
