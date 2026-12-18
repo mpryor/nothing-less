@@ -24,8 +24,18 @@ pub const DEFAULT_STATUS_FORMAT: &str = concat!(
     "[{cursor_fg}]{behind}[/{cursor_fg}]",
 );
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own config dir, in place of `~/.config/nless`.
+    pub static TEST_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// `~/.config/nless` (XDG_CONFIG_HOME is not consulted, as in Python).
 pub fn config_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(d) = TEST_CONFIG_DIR.with(|d| d.borrow().clone()) {
+        return d;
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     home.join(".config").join("nless")
 }

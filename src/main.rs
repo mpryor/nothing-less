@@ -35,6 +35,8 @@ mod timebucket;
 mod timefmt;
 mod types;
 mod ui;
+#[cfg(test)]
+mod golden;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

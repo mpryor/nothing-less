@@ -1,0 +1,3 @@
+I0115 10:00:01.123456    1234 controller.go:123] Starting controller
+E0115 10:00:02.234567    1234 reconciler.go:45] Failed to reconcile: not found
+W0115 10:00:03.345678    1235 leader.go:77] Lost lease

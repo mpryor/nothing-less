@@ -1,0 +1,5 @@
+{"message": "something went wrong", "level": "error", "extra": {"user_id": 123, "operation": "data_processing", "context": {"function": "add_money"}}, "users": ["matt", "erin"]}
+{"message": "something went wrong", "level": "error", "extra": {"user_id": 123, "operation": "data_processing", "context": {"function": "add_money"}}, "users": ["matt", "erin"]}
+{"message": "something went wrong", "level": "error", "extra": {"user_id": 234, "operation": "get_money", "context": {"function": "add_money"}}, "users": ["matt", "erin"]}
+{"message": "something went wrong", "level": "error", "extra": {"user_id": 234, "operation": "get_money"}, "users": ["matt", "erin"]}
+{"message": "something went wrong", "level": "error", "extra": {"user_id": 234, "operation": "get_money", "context": {"function": "get_that_money"}}, "users": ["jerr"]}

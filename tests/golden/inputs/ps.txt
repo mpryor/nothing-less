@@ -1,0 +1,4 @@
+  PID TTY          TIME CMD
+    1 ?        00:00:03 /sbin/init splash
+  123 pts/0    00:00:00 bash -l
+ 4567 pts/1    00:01:22 python3 -m http.server 8000

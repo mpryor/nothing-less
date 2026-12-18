@@ -1,0 +1,8 @@
+Report generated 2024-01-01
+Source: system
+id,name,value
+1,foo,10
+2,bar,20
+3,baz,-5
+--- stderr: 
+--- exit: 0

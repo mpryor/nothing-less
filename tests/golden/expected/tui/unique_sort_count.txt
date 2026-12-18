@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv  2 1+u:Job Title
+━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+count # ▼   Job Title U
+27          Probation officer
+12          Therapist nutritional
+9           Nurse mental health
+9           Paediatric nurse
+9           Production engineer
+8           Nurse adult
+7           Metallurgist
+7           Therapeutic radiographer
+7           Engineer agricultural
+7           Phytotherapist
+6           Insurance account manager
+6           Dramatherapist
+6           Personnel officer
+6           Engineer structural
+6           Academic librarian
+6           Actuary
+6           Fitness centre manager
+6           Architectural technologist
+6           Social worker
+Sort: count desc | Row: 1/519 Col: 2/2 | Delim: csv  | Unique: Job Title | ✔ Pivoted 1,249 → 519 rows
+--- toasts

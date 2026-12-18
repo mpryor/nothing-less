@@ -1,0 +1,9 @@
+{
+    "show_getting_started": false,
+    "last_seen_version": "",
+    "theme": "dracula",
+    "keymap": "vim",
+    "latest_pypi_version": "0.0.1",
+    "last_update_check": 9999999999.0,
+    "status_format": "[{cursor_fg}]{sort}[/{cursor_fg}] [{muted}]|[/{muted}] [{cursor_fg}]{filter}[/{cursor_fg}] [{muted}]|[/{muted}] [{cursor_fg}]{search}[/{cursor_fg}] [{muted}]|[/{muted}] [{cursor_fg}]{position}[/{cursor_fg}] [{muted}]|[/{muted}] [{cursor_fg}]{delimiter}[/{cursor_fg}] [{muted}]|[/{muted}] [{cursor_fg}]{unique}[/{cursor_fg}][{cursor_fg}]{time_window}[/{cursor_fg}][{cursor_fg}]{skipped}[/{cursor_fg}][{cursor_fg}]{session}[/{cursor_fg}][{cursor_fg}]{pipe}[/{cursor_fg}]{tailing}{loading} [{cursor_fg}]{behind}[/{cursor_fg}]"
+}

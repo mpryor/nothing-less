@@ -1,0 +1,26 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 sortmix.csv
+╸━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+id #   val     ver ▲   when @                 size
+7      1_000   v1.1a   Jan 5 2024             7
+3      -3      v1.2    2023-12-31 23:59:59    3M
+2      9       v1.9    2024-01-01T09:00:00Z   200
+1      10      v1.10   2024-01-02 10:00:00    1.5K
+6      abc     V1.10   2024/01/03             0.5
+4      1e2     v10.0   2024-01-02 09:00:00    10
+
+
+
+
+
+
+
+
+
+
+
+
+
+Sort: ver asc | Row: 1/6 Col: 3/5 | Delim: csv  | Skipped: 1 | ✔ Sorted 6 rows
+--- toasts
+1 rows not matching columns, skipped. Use 'raw' delimiter (press D) to disable parsing.

@@ -1,0 +1,26 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000-with-junk.csv  2 1~unparsed
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+hello   world
+Row: 1/100 Col: 1/2 | Delim: space
+--- toasts
+101 rows not matching columns, skipped. Use 'raw' delimiter (press D) to disable parsing.

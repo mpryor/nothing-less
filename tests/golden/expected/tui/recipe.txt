@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 web.csv  2 1+f:status=a
+━━━━━━━━━━━━━━╸▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎━━━━━━━━━━━━━━━
+time @   host ▲▊                                                                                                            ▎
+               ▊  How this view was built  1+f:status=a                                                                     ▎
+               ▊                                                                                                            ▎
+               ▊  Source                                                                                                    ▎
+▊ <inputs>/web.csv, 17 lines, comma-separated ▎
+               ▊                                                                                                            ▎
+               ▊  Steps                                                                                                     ▎
+               ▊    1. filter status ~ /a/                                                                                  ▎
+               ▊    2. sort by host ▲                                                                                       ▎
+               ▊                                                                                                            ▎
+               ▊  Rows                                                                                                      ▎
+               ▊    17 lines read from the input                                                                            ▎
+               ▊      −1 header  → 16 left                                                                                  ▎
+               ▊      −16 filter status =~ /a/  → 0 left                                                                    ▎
+               ▊    ✓ reconciles: view shows 0 rows                                                                     ▄▄  ▎
+               ▊                                                                                                            ▎
+               ▊  Export                                                                                                    ▎
+               ▊                                                                                                            ▎
+               ▊▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▎
+
+Sort: host asc | Filter: status='a' | Row: 0/0 Col: 3/6 | Delim: csv  | ✔ Filtered 16 → 0 rows
+--- toasts

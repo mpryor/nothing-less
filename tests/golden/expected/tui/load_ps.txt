@@ -1,0 +1,26 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 ps.txt
+╸━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PID TTY      TIME CMD
+4567 pts/1   00:01:22 python3 -m http.server 8000
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Row: 1/1 Col: 1/2 | Delim: space+  | Skipped: 2
+--- toasts
+2 rows not matching columns, skipped. Use 'raw' delimiter (press D) to disable parsing.

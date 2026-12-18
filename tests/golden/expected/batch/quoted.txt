@@ -1,0 +1,7 @@
+name,age,city
+"Smith, John",42,"New ""York"""
+Jane,7,Boston
+"line""",3,X
+Bob,,
+--- stderr: nless: 1 line left out: not 3 columns like the header (first: line 4)
+--- exit: 0

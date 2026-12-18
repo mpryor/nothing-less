@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+First Name    Last Name
+Shelia        Mahoney
+Jo            Rivers
+Sheryl        Lowery
+Whitney       Hooper
+Lindsey       Rice
+Sherry        Caldwell
+Ernest        Hoffman
+Doris         Andersen
+Cheryl        Mays
+Harry         Mitchell
+Casey         Ayala
+Sara          Huff
+Eddie         Barnes
+Ralph         Lowe
+Priscilla     Davis
+Carly         Abbott
+Nicolas       Mckinney
+Natasha       Macias
+Courtney      Jenkins
+Row: 1/1249 Col: 1/2 | Delim: csv
+--- toasts

@@ -1,0 +1,84 @@
+# NAME: STDIN_FILE ARGS...   (see scripts/gen_golden.py)
+people: people-1000.csv
+people_sort_dob: people-1000.csv -s "Date of birth=desc"
+people_sort_cols: people-1000.csv -s "first name=asc" -c "name|sex"
+people_filter_json: people-1000.csv -f "Sex=^fe" -x "any=engineer" -o json
+people_unique_md: people-1000.csv -u Sex -o markdown
+people_unique_tsv: people-1000.csv -u "Job Title" -s Index=desc -o tsv
+people_sort_missing: people-1000.csv -s Nope=asc
+people_html: people-1000.csv -o html -c index
+people_raw: people-1000.csv -o raw
+junk: people-1000-with-junk.csv
+junk_sort_phone: people-1000-with-junk.csv -s Phone=asc
+ps_sort_cpu: ps.txt -s %CPU=desc
+ps_cols: ps.txt -c "pid|command"
+tsv_sort_count: t.tsv -s count=desc
+tsv_sort_when_json: t.tsv -s when=asc -o json
+tsv_epoch: t.tsv -F "when -> epoch"
+tsv_tz: t.tsv -F "when -> UTC>US/Eastern %H:%M %Z"
+jsonl_csv: j.jsonl -o csv
+jsonl_sort: j.jsonl -s a=asc
+dates_sort_ts: dates300.csv -s ts=desc
+dates_filter_sort: dates300.csv -s ms=asc -f level=warn
+dates_iso: dates300.csv -F "ts -> iso" -s host=asc
+dates_fmt_unique2: dates300.csv -F "ts -> %d/%m %H" -u level -u host
+applog: app.log
+just_json: log_with_just_json.txt
+json_and_fields: log_with_json_and_other_fields.txt
+numeric_sort: test_numeric_sort -s 1=asc
+api_json: api-response.json
+api_json_tsv: api-response.json -o tsv
+web: web.csv
+web_unique_host: web.csv -u host -o markdown
+web_delim_raw: web.csv --raw
+web_delim_semicolon: semi.txt -d ";"
+web_delim_pipe: pipe.txt -d "|"
+web_cols: web.csv -c "^(host|latency)$"
+web_exclude: web.csv -x status=200
+web_filter_many: web.csv -f host=a -f status=2
+bom: bom.csv
+crlf: crlf.csv
+quirks: csv_quirks.csv
+quoted: csv_quoted.csv
+ragged: csv_ragged.csv
+dates: dates.csv -s ts=asc
+df: df.txt
+docker: docker_ps.txt -o json
+dup: dup.csv -u y
+emptycol: emptycol.csv
+apache: apache.log
+custom_shape: custom_shape.log
+iso_logs: iso_logs.log
+jarr: jarr.json
+jbig: jbig.jsonl
+jdot: jdot.jsonl -o json
+jfloat: jfloat.jsonl
+jkeys: jkeys.jsonl
+jnan: jnan.jsonl
+jnondict: jnondict.jsonl
+jnum: jnum.jsonl -s x=desc
+jone: jone.json
+jpretty: jpretty.json
+jweird: jweird.json
+klog: k8s_klog.log
+kube: kube.txt -s AGE=asc
+kube_wide: kube_wide.txt
+logfmt: logfmt.log
+logs_mixed: logs_mixed.log
+nginx_err: nginx_err.log
+nginx: nginx.log -u 1
+numlabels: numlabels.csv
+preamble: preamble.csv
+preamble2: preamble2.txt
+pylogs: py_logs.log
+sortmix_asc: sortmix.csv -s val=asc
+sortmix_desc: sortmix.csv -s ver=desc
+spaced_single: spaced_single.txt
+syslog: syslog.log
+tiny: tiny.csv
+tsv: tsv.tsv -o json
+spring: spring.log
+spring_early: spring_early.log
+wide: wide.csv -c "c1|c5"
+narrow_md: narrow.csv -o markdown
+time_window: dates300.csv -w 30d
