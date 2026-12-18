@@ -331,7 +331,7 @@ Each entry requires:
 | `pattern` | Yes | Python regex with at least one named capture group (`(?P<name>...)`) |
 | `priority` | No | Tiebreaker for detection scoring (default: `100`). Higher values are preferred when multiple formats match equally |
 
-Patterns must be valid Python regular expressions. Entries with invalid regex or no named groups are silently skipped.
+Patterns use the syntax of Python regular expressions, lookaround and backreferences included. Entries with invalid regex or no named groups are silently skipped.
 
 ### Built-in formats
 

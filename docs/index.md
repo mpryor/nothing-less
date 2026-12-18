@@ -6,12 +6,11 @@
 
 <p align="center">
   <a href="https://pypi.org/project/nothing-less/"><img src="https://img.shields.io/pypi/v/nothing-less" alt="PyPI"></a>
-  <a href="https://pypi.org/project/nothing-less/"><img src="https://img.shields.io/pypi/pyversions/nothing-less" alt="Python"></a>
   <a href="https://github.com/mpryor/nothing-less/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://github.com/mpryor/nothing-less/actions/workflows/ci.yml"><img src="https://github.com/mpryor/nothing-less/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
 
-**nless** is a TUI paging application (built on [Textual](https://textual.textualize.io/)) with vi-like keybindings and enhanced support for tabular data and real-time streaming.
+**nless** is a TUI paging application with vi-like keybindings and enhanced support for tabular data and real-time streaming.
 
 ## Features
 
@@ -51,7 +50,7 @@ Starting with a search `/`, applying that search `&`, filtering the selected col
 Showcases nless's features for handling streaming input and interacting with unknown delimitation:
 
 - The view stays up-to-date as new log lines arrive on stdin
-- Using a custom Python regex — `{(?P<severity>.*)}\((?P<user>.*)\) - (?P<message>.*)` — to parse raw logs into tabular fields
+- Using a custom regex — `{(?P<severity>.*)}\((?P<user>.*)\) - (?P<message>.*)` — to parse raw logs into tabular fields
 - Sorts, filters, and searches on those fields
 - Flips the delimiter back to raw, sorts, searches, and filters on the raw logs
 

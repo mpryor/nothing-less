@@ -4,89 +4,63 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**nless** is a Python TUI pager for exploring and analyzing tabular data with vi-like keybindings, built on the Textual framework. It reads from stdin, files, or shell command output.
+**nless** is a TUI pager for exploring and analyzing tabular data with vi-like keybindings, written in Rust with ratatui and crossterm. It reads from stdin, files, or shell command output. Until 1.18.0 it was a Python app; that version is on the `python-1.x` branch.
 
 ## Working Style
 
 - When fixing bugs, try the SIMPLEST approach first. If the first fix doesn't work after 2 attempts, stop and ask for guidance.
-- Run `poetry run pytest -m "not perf"` after making changes to verify nothing is broken.
+- Run `cargo test --release` after making changes to verify nothing is broken.
 
 ## Development Commands
 
 ```bash
-# Install dependencies
-poetry install
-
 # Run the app
-poetry run nless < file.csv
-cat file.txt | poetry run nless
-poetry run nless file.txt
-
-# Lint and format (ruff via pre-commit)
-poetry run pre-commit run --all-files
-
-# Install pre-commit hooks
-poetry run pre-commit install
+cargo run --release -- file.csv
+cat file.txt | cargo run --release
 
 # Run tests
-poetry run pytest
+cargo test --release
 
-# Run tests excluding slow perf tests
-poetry run pytest -m "not perf"
+# Run the speed tests (1M-row file, 50k lines/s stream), on an idle machine
+cargo test --release --bin nless perf_tests -- --ignored --nocapture --test-threads=1
 
-# Run only perf tests
-poetry run pytest -m perf
+# Run the large reconciliation run against SQLite (the small one is in the normal suite)
+cargo test --release reconcile -- --ignored
 
-# Run the large reconciliation run against sqlite (the small one is in the normal suite)
-poetry run pytest -m reconcile
-
-# Run performance benchmarks (compare against tests/perf_history.json baselines)
-python -m tests.bench_all --json
+# Build the PyPI wheel
+maturin build --release
 ```
 
-### Performance Bisect Workflow
+There is no `cargo fmt` check: the code is not formatted with rustfmt, so do not run it over whole files.
 
-When investigating performance regressions:
+## Tests
 
-1. **Bench current**: `python -m tests.bench_all --json`
-2. **Compare**: Check results against `tests/perf_history.json` baselines to identify degraded benchmarks
-3. **Bisect**: Use git worktrees with coarse sweeps (~8 evenly spaced commits), then narrow down on suspect ranges
-4. **Profile**: Use cProfile on the hot paths to find root cause
-5. **Fix & verify**: Apply targeted fix, re-bench to confirm improvement
-6. **Update baseline**: Add new entry to `tests/perf_history.json` after significant milestones
-
-Test files cover CLI arg parsing, buffer operations, delimiter inference/splitting, input stream handling, and performance regression detection (`test_perf.py`).
+- **Goldens** (`tests/golden/`): screens (`tui.cases`, run by `src/golden.rs`) and batch output (`batch.cases`, run by `tests/golden_batch.rs`), generated from the Python version by `scripts/gen_golden.py`. `divergences.txt` lists the cases where the Python output was wrong or the behaviour has changed on purpose; their files hold reviewed Rust output, written with `NLESS_GOLDEN_BLESS=name cargo test --release golden`. Blessing a case accepts the new output, so read the diff first.
+- **Reconciliation** (`src/reconcile.rs`): views checked against the same query in SQLite.
+- **Unit tests** are in the modules; `src/live_tests.rs` feeds an app streaming batches.
 
 ## Architecture
 
-### Data Flow
+See `docs/internals.md`. In short:
 
 ```
-Input (stdin/file/command) → StdinLineStream (async, threaded)
-    → NlessApp (manages buffers & UI) → NlessBuffer (state & transforms)
-    → delimiter.split_line() (parse rows) → DataTable or RawPager (render)
+input.rs (one thread per input) → channel → app.rs (UI thread)
+    → store.rs (lines + parsed cells, parsed in parallel) → buffer.rs (one tab's query)
+    → ui.rs (draw)
 ```
 
-### Key Modules
-
-- **app.py** (`NlessApp`) — Main Textual App. Manages multiple buffers (tab-like), keybindings, actions (filter, search, sort, pivot, JSON extraction, shell commands).
-- **buffer.py** (`NlessBuffer`) — Core state for each view: columns, filters, sorting, unique keys, search state, row data. Copy-on-write for history.
-- **delimiter.py** — Delimiter inference and line splitting. Supports CSV, TSV, space-aligned, JSON, regex with named capture groups, and nested delimiters.
-- **input.py** — `StdinLineStream` (non-blocking I/O with `select()`, files/pipes, JSON buffering) and `ShellCommandLineStream`. Publisher pattern with subscribers.
-
-### Patterns
-
-- **Publisher-Subscriber**: LineStream notifies app of new data via callbacks
-- **Copy-on-Write**: Buffers duplicate on mutation to preserve history
-- **Threading**: I/O runs on daemon threads; UI stays responsive on main thread
+- **app.rs** / **actions.rs** — groups, tabs, the event loop, and what the keys do
+- **buffer.rs** — a tab's columns, filters, groups and sort, and bringing its rows up to date
+- **store.rs** — the lines of each input, kept once, and the cells split from them
+- **delimiter.rs** / **logformats.rs** / **ingest.rs** — inference, splitting, headers, skipped lines
+- **batch.rs** — `--no-tui`
+- `spec/` describes the behaviour in detail, taken from the Python version
 
 ## Conventions
 
-- Python 3.13+ required
-- Conventional Commits for commit messages (commitizen enforced)
-- Ruff for linting and formatting
-- Poetry for dependency management
-- Textual CSS in `nless/nless.tcss`
+- Conventional Commits for commit messages
+- The version is in `Cargo.toml`. Each version needs a section in `CHANGELOG.md`, which the app shows as "What's New"
+- Releases are started by hand (see CONTRIBUTING.md); a push to `main` does not release
 
 ## Recording Demos
 
@@ -115,7 +89,7 @@ The script handles: VHS recording (GIF) → `gif2webp` conversion → cleanup of
 ### How it works
 
 - `scripts/fake-kubectl` dispatches to `scripts/fake-k8s-events.py` (simulates streaming K8s events)
-- `scripts/fake-nless` wraps `poetry run nless --demo -t monokai` (shows caption overlays for each action)
+- `scripts/fake-nless` runs `target/release/nless --demo -t monokai`, so build first with `cargo build --release` (shows caption overlays for each action)
 - VHS symlinks in `/tmp/vhs-bin/` let the tape reference `kubectl` and `nless` by name
 - VHS doesn't support WebP natively, so tapes output GIF and `scripts/record-demos.sh` converts to WebP
 

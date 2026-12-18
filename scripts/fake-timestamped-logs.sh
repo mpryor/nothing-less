@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generate fake log lines with timestamps in local time (America/Denver).
 # Dumps ~2 hours of backlog then streams new lines every 1–5 seconds.
-# Usage: ./scripts/fake-timestamped-logs.sh | poetry run nless
+# Usage: ./scripts/fake-timestamped-logs.sh | nless
 
 set -euo pipefail
 

@@ -301,7 +301,7 @@ Writing `(?P<name>...)` for every group is tedious. nless has a built-in regex w
 
 3. After naming all groups, the wizard transforms the regex into the named version and applies it
 
-The wizard validates each name — it must be a valid Python identifier and can't duplicate an existing group name. Press ++escape++ or submit an empty name to cancel.
+The wizard validates each name — it must start with a letter or `_`, contain only letters, digits and `_`, and can't duplicate an existing group name. Press ++escape++ or submit an empty name to cancel.
 
 The wizard also works with column delimiters (`d`), so you can use unnamed groups when splitting a column too.
 
