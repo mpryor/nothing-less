@@ -814,7 +814,6 @@ impl App {
         let t = &mut self.groups[gi].tabs[ti];
         let Some(b) = t.buf.as_mut() else { return };
         let st = &mut self.streams[t.stream];
-        let before = b.len();
         if t.parse.inferred && !t.parse.mismatch_warned {
             let mut notes = Notes::default();
             if let Some(mut nb) = ingest::try_auto_switch(&mut st.data, &mut t.parse, b, &mut notes) {
@@ -838,7 +837,9 @@ impl App {
         let b = t.buf.as_mut().unwrap();
         let st = &self.streams[t.stream];
         b.update(&st.data);
-        if b.len() != before && t.tailing {
+        // `action_scroll_bottom` on every batch, also when a grouped view
+        // only changed counts
+        if t.tailing {
             t.row = b.len().saturating_sub(1);
         }
         if b.grouped() || b.sort.is_some() {

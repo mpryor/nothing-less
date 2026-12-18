@@ -202,12 +202,9 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         "copy" => copy(app),
 
         // ---- tail and unparsed
-        "toggle_tail" => with_tab(app, |t| {
-            t.tailing = !t.tailing;
-            if t.tailing {
-                t.row = t.rows().saturating_sub(1);
-            }
-        }),
+        // `action_toggle_tail` only flips the flag: the cursor follows the
+        // next lines that arrive.
+        "toggle_tail" => with_tab(app, |t| t.tailing = !t.tailing),
         "view_unparsed_logs" => view_unparsed(app),
 
         // ---- appearance

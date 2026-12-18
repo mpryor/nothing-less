@@ -442,10 +442,7 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
         t.row = 0;
     }
     t.col = t.col.min(vis.len().saturating_sub(1));
-    // vertical scroll
-    if t.tailing && n > 0 {
-        t.row = n - 1;
-    }
+    // vertical scroll (tailing moves the cursor as lines arrive)
     if t.row < t.scroll_y {
         t.scroll_y = t.row;
     } else if rows_h > 0 && t.row >= t.scroll_y + rows_h {
@@ -611,9 +608,6 @@ fn draw_raw(f: &mut Frame, app: &mut App, r: Rect) {
     let n = b.len();
     let h = r.height as usize;
     t.row = t.row.min(n.saturating_sub(1));
-    if t.tailing && n > 0 {
-        t.row = n - 1;
-    }
     if t.row < t.scroll_y {
         t.scroll_y = t.row;
     } else if h > 0 && t.row >= t.scroll_y + h {
