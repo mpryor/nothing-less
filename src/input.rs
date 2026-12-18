@@ -335,4 +335,68 @@ mod tests {
         let Event::Lines { lines, .. } = rx.recv().unwrap() else { panic!() };
         assert_eq!(lines, [r#"{"a": 1}"#, r#"{"a": 2}"#]);
     }
+
+    /// Hands out one chunk per read, waiting before each.
+    struct Slow(std::collections::VecDeque<&'static str>, Duration);
+
+    impl Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(s) = self.0.pop_front() else { return Ok(0) };
+            thread::sleep(self.1);
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            Ok(s.len())
+        }
+    }
+
+    fn batches(chunks: &[&'static str], gap_ms: u64, json: Option<bool>) -> Vec<(Vec<String>, f64)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert_eq!(pump(Slow(chunks.iter().copied().collect(), Duration::from_millis(gap_ms)), 3, json, &tx), None);
+        drop(tx);
+        rx.iter()
+            .map(|e| match e {
+                Event::Lines { source: 3, lines, at } => (lines, at),
+                _ => panic!("not lines from source 3"),
+            })
+            .collect()
+    }
+
+    fn all_lines(chunks: &[&'static str], json: Option<bool>) -> Vec<String> {
+        batches(chunks, 0, json).into_iter().flat_map(|b| b.0).collect()
+    }
+
+    #[test]
+    fn each_batch_has_its_own_arrival_time() {
+        let before = now();
+        let b = batches(&["a,b\n", "1,2\n"], 60, None);
+        assert_eq!(b.iter().map(|b| b.0.join("")).collect::<Vec<_>>(), ["a,b", "1,2"]);
+        assert!(b[0].1 >= before + 0.05 && b[1].1 >= b[0].1 + 0.05, "{b:?}");
+    }
+
+    #[test]
+    fn a_line_split_over_reads_is_one_line() {
+        assert_eq!(all_lines(&["hel", "lo\nwor", "ld\nend"], None), ["hello", "world", "end"]);
+    }
+
+    #[test]
+    fn json_is_regrouped_only_when_it_is_json() {
+        assert_eq!(all_lines(&["{\"a\": 1}\n", "{\"a\": 2}\n"], None), [r#"{"a": 1}"#, r#"{"a": 2}"#]);
+        assert_eq!(all_lines(&["{\n\"a\"", ": 1\n}\n"], Some(true)), [r#"{"a": 1}"#]);
+        assert_eq!(all_lines(&["{not json\nplain\n"], None), ["{not json", "plain"]);
+    }
+
+    #[test]
+    fn a_command_is_read_to_its_end() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let child = spawn(Source::Command("echo hello; echo world".into()), 0, None, tx);
+        let mut lines = vec![];
+        for e in rx.iter() {
+            match e {
+                Event::Lines { lines: l, .. } => lines.extend(l),
+                Event::Done { error, .. } => assert_eq!(error, None),
+                _ => {}
+            }
+        }
+        assert_eq!(lines, ["hello", "world"]);
+        child.unwrap().wait().unwrap();
+    }
 }

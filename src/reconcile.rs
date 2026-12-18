@@ -677,7 +677,7 @@ fn check_totals(summary: &str, c: &Connection, column: &str, filtered: bool) -> 
 
 // ── running nless ───────────────────────────────────────────────────
 
-fn options(args: &[&str]) -> crate::cli::Options {
+pub fn options(args: &[&str]) -> crate::cli::Options {
     use clap::Parser;
     let argv = std::iter::once("nless").chain(args.iter().copied());
     crate::cli::validate(crate::cli::Args::parse_from(argv)).map_err(|e| e.0).unwrap()
@@ -883,4 +883,64 @@ fn oracle_rules() {
     assert_eq!(natural("Ops-2", "ops-10"), Ordering::Less);
     assert_eq!(natural("Ops", "ops"), Ordering::Equal);
     assert_eq!(natural("a", "a1"), Ordering::Less);
+}
+
+/// Cells with padding, quotes, tabs, line ends and lines that do not fit:
+/// the TUI and batch output must read them alike and leave out the same.
+#[test]
+fn cell_reading() {
+    const FILLER: usize = 30;
+    let mut text = String::from("\u{feff}label,value,other\n");
+    for i in 0..FILLER {
+        text += &format!("filler{i},x,y\n");
+    }
+    text += "trim,  padded  ,\" in quotes \"\n";
+    text += "tab,\"x\ty\",\tz\n";
+    text += "quotes,\"he said \"\"hi\"\"\",\"a,b\"\n";
+    text += "empty,\"\",\n";
+    text += "crlf,1,2\r\n";
+    text += "short,1\nlong,1,2,3\n";
+    text += "\"line one\nline two\",z,w\n";
+    text += "\"open,1,2\n";
+    text += "\n   \n,,\nlast,1,2";
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reading.csv");
+    std::fs::write(&path, &text).unwrap();
+    let path = path.to_str().unwrap();
+
+    let _home = fresh_config();
+    let mut app = App::new(options(&[path]), false);
+    app.size = SIZE;
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(SIZE.0, SIZE.1)).unwrap();
+    app.open_initial();
+    settle(&mut app, &mut term);
+    let (columns, rows) = shown(&app, 0);
+    assert_eq!(columns, ["label", "value", "other"]);
+    assert_eq!(rows.len(), FILLER + 8);
+    for want in [
+        ["trim", "padded", "in quotes"],
+        ["tab", "x  y", "z"],
+        ["quotes", "he said \"hi\"", "a,b"],
+        ["empty", "", ""],
+        ["crlf", "1", "2"],
+        ["line two\"", "z", "w"],
+        ["", "", ""],
+        ["last", "1", "2"],
+    ] {
+        assert!(rows.iter().any(|r| *r == want), "{want:?} in {:?}", &rows[FILLER..]);
+    }
+    let odd = ["short", "long", "open", "\"open", "line one"];
+    assert!(!rows.iter().any(|r| odd.iter().any(|o| r[0].starts_with(o))), "{:?}", &rows[FILLER..]);
+
+    let acc = crate::stats::account_tab(&app, &app.groups[0].tabs[0]).unwrap();
+    assert_eq!(acc["reconciles"], serde_json::json!(true), "{acc}");
+    let parse = acc["steps"].as_array().unwrap().iter().find(|s| s["step"] == "parse").unwrap();
+    assert_eq!(parse["blank"], 2, "{parse}");
+    assert_eq!(parse["dropped"].as_i64().unwrap() - 2, 4, "{parse}");
+
+    let o = options(&["--no-tui", "-o", "json", path]);
+    let mut out = vec![];
+    crate::batch::run_inner(&o, &crate::batch::read_lines(&o).unwrap(), &mut out).map_err(|e| e.0).unwrap();
+    assert_eq!(json_rows(&columns, std::str::from_utf8(&out).unwrap()).unwrap(), (columns, rows));
 }

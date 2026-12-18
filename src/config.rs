@@ -425,6 +425,76 @@ mod tests {
         assert_eq!(km["mine"].bindings["app.help"], "f1");
         assert_eq!(km["mine"].bindings["buffer.copy"], "alt+w");
     }
+
+    #[test]
+    fn a_config_file_that_is_not_as_expected() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        for text in ["", "{", "not json"] {
+            fs::write(&p, text).unwrap();
+            assert_eq!(Config::load_from(&p), Config::default(), "{text:?}");
+        }
+        fs::write(&p, r#"{"theme": "nord", "keymap": "less", "who": "knows"}"#).unwrap();
+        let c = Config::load_from(&p);
+        assert_eq!((c.theme.as_str(), c.keymap.as_str()), ("nord", "less"));
+        assert_eq!((Config::default().theme.as_str(), Config::default().keymap.as_str()), ("default", "vim"));
+        let deep = d.path().join("a/b/config.json");
+        c.save_to(&deep).unwrap();
+        assert_eq!(Config::load_from(&deep), c);
+    }
+
+    /// A failed write leaves the file as it was, and nothing beside it.
+    #[test]
+    fn a_failed_write_keeps_the_old_file() {
+        let d = tempfile::tempdir().unwrap();
+        // a directory in the way: the rename cannot succeed
+        let p = d.path().join("config.json");
+        fs::create_dir(&p).unwrap();
+        fs::write(p.join("inside"), "kept").unwrap();
+        assert!(write_atomic(&p, "new").is_err());
+        assert_eq!(fs::read_to_string(p.join("inside")).unwrap(), "kept");
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn custom_keymaps() {
+        let all = builtin_keymaps();
+        assert_eq!(all.keys().collect::<Vec<_>>(), ["vim", "less", "emacs"]);
+        assert!(all.iter().all(|(k, m)| *k == m.name));
+        assert!(all["vim"].bindings.is_empty());
+        assert_eq!(all["less"].bindings["table.page_down"], "space,f,ctrl+f");
+        assert_eq!(all["emacs"].bindings["table.cursor_down"], "ctrl+n,down");
+        assert_eq!(all_keymaps_in(Path::new("/nonexistent/keymaps")).len(), 3);
+
+        let d = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| fs::write(d.path().join(name), text).unwrap();
+        let own = r#""bindings": {"app.search": "ctrl+slash"}"#;
+        put("plain.json", &format!(r#"{{"name": "plain", {own}}}"#));
+        put("less.json", &format!(r#"{{"name": "my-less", "extends": "less", {own}}}"#));
+        put("lost.json", &format!(r#"{{"name": "lost", "extends": "nonexistent", {own}}}"#));
+        put("empty.json", r#"{"name": "empty"}"#);
+        put("bad.json", "not valid json {{{");
+        put("noname.json", &format!("{{{own}}}"));
+        put("readme.txt", r#"{"name": "readme"}"#);
+        let all = all_keymaps_in(d.path());
+        assert_eq!(all.len(), 3 + 4);
+        for n in ["plain", "lost"] {
+            assert_eq!(all[n].bindings.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(), [("app.search", "ctrl+slash")]);
+        }
+        assert_eq!(all["my-less"].bindings["app.search"], "ctrl+slash");
+        assert_eq!(all["my-less"].bindings["table.page_down"], "space,f,ctrl+f");
+        assert!(all["empty"].bindings.is_empty());
+    }
+
+    #[test]
+    fn which_keymap_is_used() {
+        let _home = crate::golden::fresh_config();
+        let name = |cli, config| resolve_keymap(cli, config).name;
+        assert_eq!(name(None, "vim"), "vim");
+        assert_eq!(name(Some("less"), "emacs"), "less");
+        assert_eq!(name(None, "emacs"), "emacs");
+        assert_eq!(name(Some("nonexistent"), "vim"), "vim");
+    }
 }
 
 

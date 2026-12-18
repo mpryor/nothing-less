@@ -544,7 +544,9 @@ mod tests {
     #[test]
     fn request_response_over_socket() {
         use clap::Parser;
-        let args = crate::cli::Args::parse_from(["nless", "/home/matt/projects/nothing-less/example_data/people-1000.csv"]);
+        let _home = crate::golden::fresh_config();
+        let people = crate::golden::golden_dir().join("inputs/people-1000.csv");
+        let args = crate::cli::Args::parse_from(["nless", people.to_str().unwrap()]);
         let opts = crate::cli::validate(args).map_err(|e| e.0).unwrap();
         let mut app = App::new(opts, false);
         app.open_initial();
@@ -556,10 +558,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         app.pump();
-        let dir = std::env::temp_dir().join(format!("nless-test-{}", std::process::id()));
-        let _ = std::fs::create_dir(&dir);
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.join("1.sock").to_string_lossy().into_owned();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("nless.sock").to_string_lossy().into_owned();
         let server = start(app.tx.clone(), Some(path.clone())).unwrap();
         let client = std::thread::spawn(move || {
             let mut s = UnixStream::connect(&path).unwrap();
@@ -603,6 +604,5 @@ mod tests {
         );
         assert_eq!(app.groups[0].tabs[1].name, "✦ +u:Sex");
         drop(server);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -549,6 +549,19 @@ impl App {
         }
     }
 
+    /// A tab on an input the test feeds by hand through `tx`.
+    #[cfg(test)]
+    pub fn open_hand_fed(&mut self, label: &str) -> usize {
+        let s = self.new_stream(false);
+        let si = self.streams[s].data.lines.source_index(label);
+        self.inputs.push((s, si));
+        self.input_paths.push(None);
+        self.input_commands.push(None);
+        self.streams[s].open += 1;
+        self.add_group(label.into(), s, true);
+        self.inputs.len() - 1
+    }
+
     /// Open the sources the command line names (`app.py` start-up).
     pub fn open_initial(&mut self) {
         let o = self.opts.clone();

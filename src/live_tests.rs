@@ -1,0 +1,816 @@
+//! Tests that feed an app by hand: batches arriving over time, requests
+//! from an agent, saved state applied to an open tab.
+
+use crate::app::{App, Tab};
+use crate::delimiter::Delimiter;
+use crate::golden::fresh_config;
+use crate::input::{Event, now};
+use crate::reconcile::options;
+
+/// An app on one input that the test feeds.
+pub struct Live {
+    pub app: App,
+    pub source: usize,
+    pub _home: tempfile::TempDir,
+}
+
+pub fn live(args: &[&str]) -> Live {
+    let home = fresh_config();
+    let mut app = App::new(options(args), false);
+    app.size = crate::golden::SIZE;
+    let source = app.open_hand_fed("events");
+    Live { app, source, _home: home }
+}
+
+impl Live {
+    pub fn send<S: AsRef<str>>(&self, lines: &[S], at: f64) {
+        let lines = lines.iter().map(|l| l.as_ref().to_string()).collect();
+        self.app.tx.send(Event::Lines { source: self.source, lines, at }).unwrap();
+    }
+
+    pub fn turn(&mut self) {
+        self.app.pump();
+        self.app.settle();
+    }
+
+    /// One batch, old enough that a first one is not held back for more.
+    pub fn feed<S: AsRef<str>>(&mut self, lines: &[S]) {
+        self.send(lines, now() - 1.0);
+        self.turn();
+    }
+
+    /// One batch from just now.
+    pub fn feed_now<S: AsRef<str>>(&mut self, lines: &[S]) {
+        self.send(lines, now());
+        self.turn();
+    }
+
+    pub fn finish(&mut self) {
+        self.app.tx.send(Event::Done { source: self.source, error: None }).unwrap();
+        self.turn();
+    }
+
+    pub fn tab(&self, i: usize) -> &Tab {
+        &self.app.groups[0].tabs[i]
+    }
+
+    pub fn columns(&self, i: usize) -> Vec<String> {
+        self.app.view_rows(self.tab(i)).0
+    }
+
+    pub fn rows(&self, i: usize) -> Vec<Vec<String>> {
+        self.app.view_rows(self.tab(i)).1
+    }
+
+    fn delimiter(&self) -> &Delimiter {
+        self.tab(0).parse.delimiter().expect("a delimiter")
+    }
+
+    fn skipped(&self) -> usize {
+        crate::ingest::skipped(self.app.data_of(self.tab(0)), self.tab(0).buf.as_ref().unwrap().table).0
+    }
+
+    fn header(&self) -> &str {
+        self.app.data_of(self.tab(0)).lines.get(self.tab(0).parse.header.unwrap() as usize)
+    }
+
+    fn notices(&self) -> Vec<String> {
+        self.app.toasts.iter().map(|t| t.text.clone()).collect()
+    }
+}
+
+fn v(cells: &[&str]) -> Vec<String> {
+    cells.iter().map(|c| c.to_string()).collect()
+}
+
+// ── batches over time ───────────────────────────────────────────────
+
+mod streaming {
+    use super::*;
+
+    const K8S: [&str; 7] = [
+        "NAMESPACE      LAST SEEN   TYPE      REASON",
+        "payments       40s         Warning   BackOff",
+        "auth           12s         Normal    Pulled",
+        "payments       39s         Normal    Started",
+        "argocd         45s         Normal    Pulled",
+        "auth           11s         Warning   BackOff",
+        "payments       38s         Normal    Pulled",
+    ];
+
+    const QUOTED: [&str; 6] = [
+        "id,name,city,description,status",
+        r#"1,"Smith, John","New York City","Works in finance dept",active"#,
+        r#"2,"Doe, Jane","San Francisco","Leads the engineering team here",active"#,
+        r#"3,"Brown, Bob","Los Angeles","Senior VP of operations dept",inactive"#,
+        r#"4,"Wilson, Carol","Chicago","Managing director for sales",active"#,
+        r#"5,"Davis, Eve","Seattle","Principal engineer in platform",active"#,
+    ];
+
+    fn is(d: &Delimiter, s: &str) -> bool {
+        matches!(d, Delimiter::Str(x) if x == s)
+    }
+
+    #[test]
+    fn rows_add_up_over_batches() {
+        let mut l = live(&[]);
+        l.feed(&["name,age", "Alice,30"]);
+        assert!(is(l.delimiter(), ","));
+        assert_eq!(l.rows(0).len(), 1);
+        l.feed(&["Bob,25", "Cy,41"]);
+        assert_eq!(l.rows(0), [v(&["Alice", "30"]), v(&["Bob", "25"]), v(&["Cy", "41"])]);
+        for i in 0..10 {
+            l.feed_now(&[format!("n{i},{i}")]);
+            assert_eq!(l.columns(0), ["name", "age"]);
+            assert_eq!(l.rows(0).len(), 4 + i);
+        }
+        assert_eq!(l.rows(0)[12], ["n9", "9"]);
+        assert_eq!(l.skipped(), 0);
+    }
+
+    #[test]
+    fn each_delimiter_streams() {
+        for (d, lines) in [("\t", ["a\tb", "1\t2", "3\t4"]), ("|", ["a|b", "1|2", "3|4"]), (",", ["a,b", "1,2", "3,4"])] {
+            let mut l = live(&[]);
+            l.feed(&lines[..2]);
+            l.feed(&lines[2..]);
+            assert!(is(l.delimiter(), d), "{d:?}: {:?}", l.delimiter());
+            assert_eq!(l.rows(0), [v(&["1", "2"]), v(&["3", "4"])]);
+        }
+        let mut l = live(&["-d", ","]);
+        l.feed(&["a b,c d", "1 1,2 2"]);
+        assert_eq!(l.columns(0), ["a b", "c d"]);
+        let mut l = live(&["-d", "json"]);
+        l.feed(&[r#"{"a": 1, "b": "x"}"#]);
+        l.feed(&[r#"{"a": 2, "b": "y"}"#]);
+        assert_eq!(l.columns(0), ["a", "b"]);
+        assert_eq!(l.rows(0), [v(&["1", "x"]), v(&["2", "y"])]);
+        let mut l = live(&["--raw"]);
+        l.feed(&["one", "two"]);
+        l.feed(&["three, four"]);
+        assert_eq!(l.tab(0).rows(), 3);
+        assert!(l.tab(0).raw());
+    }
+
+    #[test]
+    fn a_large_batch_is_complete() {
+        let mut l = live(&[]);
+        let lines: Vec<String> = std::iter::once("id,name".to_string()).chain((0..60_000).map(|i| format!("{i},n{i}"))).collect();
+        l.feed(&lines);
+        let rows = l.rows(0);
+        assert_eq!(rows.len(), 60_000);
+        assert_eq!(rows[59_999], ["59999", "n59999"]);
+    }
+
+    #[test]
+    fn a_column_is_as_wide_as_its_widest_cell() {
+        let mut l = live(&[]);
+        l.feed(&["name,age", "Al,1"]);
+        l.app.ensure_widths();
+        l.feed(&["Bartholomew,2"]);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 24)).unwrap();
+        l.finish();
+        crate::golden::settle(&mut l.app, &mut term);
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Bartholomew"));
+    }
+
+    #[test]
+    fn a_row_that_does_not_fit_is_left_out() {
+        let mut l = live(&[]);
+        l.feed(&["a,b,c", "1,2,3", "4,5,6"]);
+        l.feed(&["only,two"]);
+        assert_eq!(l.rows(0).len(), 2);
+        assert_eq!(l.skipped(), 1);
+    }
+
+    /// Quoted text full of spaces must not read as space-aligned columns,
+    /// however few lines the first batch has.
+    #[test]
+    fn comma_wins_over_spaces_in_quoted_cells() {
+        for first in 1..=QUOTED.len() {
+            let mut l = live(&[]);
+            l.feed(&QUOTED[..first]);
+            for line in &QUOTED[first..] {
+                l.feed_now(&[line]);
+            }
+            l.finish();
+            assert!(is(l.delimiter(), ","), "first batch of {first}: {:?}", l.delimiter());
+            assert_eq!(l.rows(0).len(), 5, "first batch of {first}");
+            assert_eq!(l.rows(0)[0][1], "Smith, John");
+        }
+        // one line at a time, all fresh: held back until there is enough
+        let mut l = live(&[]);
+        for line in QUOTED {
+            l.feed_now(&[line]);
+        }
+        l.finish();
+        assert!(is(l.delimiter(), ","));
+        assert_eq!(l.rows(0).len(), 5);
+    }
+
+    #[test]
+    fn grouped_from_the_start() {
+        let mut l = live(&["-u", "NAMESPACE"]);
+        l.send(&K8S[..3], now() - 1.0);
+        l.send(&K8S[3..], now());
+        l.turn();
+        assert!(matches!(l.delimiter(), Delimiter::DoubleSpace));
+        assert_eq!(l.header(), K8S[0]);
+        assert_eq!(l.skipped(), 0);
+        let mut counts: Vec<Vec<String>> = l.rows(0).iter().map(|r| r[..2].to_vec()).collect();
+        counts.sort();
+        assert_eq!(counts, [v(&["1", "argocd"]), v(&["2", "auth"]), v(&["3", "payments"])]);
+    }
+
+    /// The share of odd lines is of the lines, not of the groups.
+    #[test]
+    fn a_few_odd_lines_among_few_groups_keep_the_layout() {
+        let mut l = live(&["-u", "NAMESPACE"]);
+        let mut lines = K8S.to_vec();
+        for _ in 0..5 {
+            lines.extend(&K8S[1..]);
+        }
+        l.feed(&lines);
+        l.feed_now(&["payments 1s Normal Pulled"; 3]);
+        assert!(matches!(l.delimiter(), Delimiter::DoubleSpace));
+        assert_eq!(l.header(), K8S[0]);
+    }
+
+    #[test]
+    fn command_line_names_ignore_case() {
+        let mut l = live(&["-u", "namespace", "-f", "type=Normal", "-s", "Namespace=asc"]);
+        l.feed(&K8S);
+        let b = l.tab(0).buf.as_ref().unwrap();
+        assert_eq!(b.unique, ["NAMESPACE"]);
+        assert_eq!(b.sort, Some(("NAMESPACE".into(), false)));
+        let rows: Vec<Vec<String>> = l.rows(0).iter().map(|r| r[..2].to_vec()).collect();
+        assert_eq!(rows, [v(&["1", "argocd"]), v(&["1", "auth"]), v(&["2", "payments"])]);
+        assert_eq!(l.notices(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_exact_name_wins_and_a_tie_is_refused() {
+        let mut l = live(&["-u", "ID", "-u", "team"]);
+        l.feed(&["id,ID,Team,TEAM", "1,x,a,p", "2,x,a,q"]);
+        assert_eq!(l.tab(0).buf.as_ref().unwrap().unique, ["ID"]);
+        assert_eq!(l.rows(0).len(), 1);
+        let n = l.notices();
+        assert!(n.len() == 1 && n[0].contains("'team'"), "{n:?}");
+    }
+
+    #[test]
+    fn unknown_names_are_reported() {
+        let mut l = live(&["-u", "nope", "-s", "nada=asc"]);
+        l.feed(&K8S);
+        let b = l.tab(0).buf.as_ref().unwrap();
+        assert!(b.unique.is_empty() && b.sort.is_none());
+        assert_eq!(l.rows(0).len(), 6);
+        assert_eq!(l.skipped(), 0);
+        let text = l.notices().join(" ");
+        assert!(text.contains("'nope'") && text.contains("'nada'") && text.contains("NAMESPACE"), "{text}");
+
+        let mut l = live(&["-f", "nope=x"]);
+        l.feed(&K8S);
+        assert!(l.rows(0).is_empty());
+        assert!(l.notices().iter().any(|n| n.contains("'nope'")));
+    }
+
+    /// A stack trace early on must not replace a detected log format.
+    #[test]
+    fn a_log_format_survives_an_early_stack_trace() {
+        let log = |s: u32, level: &str, cls: &str, msg: &str| {
+            format!("2026-12-17 09:57:{s:02}.338 {level:>5} 1 --- [7891-399] {cls:<45} : {msg}")
+        };
+        let logs = [
+            log(0, "INFO", "c.a.p.OrderService", "Order #848752 status updated to CONFIRMED"),
+            log(1, "INFO", "o.s.w.s.DispatcherServlet", "GET /metrics 200 56ms"),
+            log(2, "INFO", "c.a.p.CacheManager", "Cache MISS for key=inventory:26011 - fetching"),
+            log(3, "INFO", "c.a.p.AuthFilter", "JWT token validated for session 81f2"),
+            log(4, "INFO", "c.a.p.RateLimiter", "Request allowed for 10.30.210.49 [72/100]"),
+            log(5, "INFO", "o.a.c.h.Http11Processor", "Connection accepted from 10.0.0.7:4431"),
+        ];
+        let trace = [
+            log(7, "ERROR", "c.a.p.DatabaseConnectionPool", "Failed to connect"),
+            "org.springframework.dao.DataAccessResourceFailureException: Failed to acquire connection from pool".into(),
+            "    at org.springframework.jdbc.datasource.DataSourceUtils.getConnection(DataSourceUtils.java:82)".into(),
+            "    at com.acme.payments.OrderService.processOrder(OrderService.java:89)".into(),
+            "    at com.acme.payments.PaymentController.submitPayment(PaymentController.java:54)".into(),
+            "Caused by: java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available".into(),
+            "    at com.zaxxer.hikari.pool.HikariPool.createTimeoutException(HikariPool.java:696)".into(),
+            "    at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:197)".into(),
+        ];
+        let mut l = live(&[]);
+        l.feed(&logs);
+        let spring = |l: &Live| {
+            matches!(l.delimiter(), Delimiter::Regex { .. }) && l.tab(0).parse.name.as_deref().is_some_and(|n| n.contains("Spring"))
+        };
+        assert!(spring(&l));
+        assert!(!l.tab(0).parse.initial_load_done);
+        l.feed_now(&trace);
+        assert!(spring(&l));
+        assert_eq!(l.rows(0).len(), 7);
+    }
+}
+
+// ── an agent's requests ─────────────────────────────────────────────
+
+mod control {
+    use super::*;
+    use serde_json::{Value as J, json};
+
+    const EVENTS: [&str; 6] =
+        ["namespace,pod,reason", "prod,api-1,BackOff", "prod,api-1,BackOff", "prod,api-2,Pulled", "dev,web-1,BackOff", "dev,web-1,Killing"];
+
+    fn events() -> Live {
+        let mut l = live(&[]);
+        l.feed(&EVENTS);
+        l
+    }
+
+    impl Live {
+        fn ask(&mut self, method: &str, params: J) -> Result<J, String> {
+            let line = json!({"id": 1, "method": method, "params": params}).to_string();
+            let r: J = serde_json::from_str(&self.app.handle_control(line.as_bytes())).unwrap();
+            assert_eq!(r["id"], 1);
+            match r["error"]["message"].as_str() {
+                Some(e) => Err(e.to_string()),
+                None => Ok(r["result"].clone()),
+            }
+        }
+
+        fn ok(&mut self, method: &str, params: J) -> J {
+            self.ask(method, params).unwrap()
+        }
+
+        #[track_caller]
+        fn refused(&mut self, method: &str, params: J, why: &str) {
+            let e = self.ask(method, params.clone()).expect_err(&format!("{method} {params}"));
+            assert!(e.contains(why), "{method} {params}: {e}");
+        }
+
+        fn names(&self) -> Vec<String> {
+            self.app.groups[0].tabs.iter().map(|t| t.name.clone()).collect()
+        }
+    }
+
+    #[test]
+    fn a_view_leaves_its_source_alone() {
+        let mut l = events();
+        let view = l.ok(
+            "create_view",
+            json!({"spec": {"filters": [{"column": "reason", "pattern": "backoff"}], "unique": ["namespace", "pod"]}}),
+        );
+        assert_eq!(view["warnings"], json!([]));
+        let b = l.tab(1).buf.as_ref().unwrap();
+        assert_eq!(b.sort, Some(("count".into(), true)));
+        assert_eq!(b.filters.len(), 1);
+        let src = l.tab(0).buf.as_ref().unwrap();
+        assert!(src.filters.is_empty() && src.unique.is_empty() && src.sort.is_none());
+        assert_eq!(l.rows(0).len(), 5);
+        assert_eq!(l.rows(1), [v(&["2", "prod", "api-1"]), v(&["1", "dev", "web-1"])]);
+    }
+
+    #[test]
+    fn what_cannot_be_applied_is_a_warning() {
+        let mut l = events();
+        let view = l.ok(
+            "create_view",
+            json!({"spec": {"filters": [{"column": "nope", "pattern": "x"}], "unique": ["count", "missing"],
+                "sort": "ghost", "columns": ["pod", "phantom"]}}),
+        );
+        assert_eq!(
+            view["warnings"],
+            json!([
+                "filter skipped: no column 'nope'",
+                "unique skipped: 'count' cannot be a unique key",
+                "unique skipped: no column 'missing'",
+                "sort skipped: no column 'ghost'",
+                "column 'phantom' not found"
+            ])
+        );
+        assert!(l.tab(1).buf.as_ref().unwrap().filters.is_empty());
+        assert_eq!(l.columns(1), ["pod"]);
+    }
+
+    #[test]
+    fn composite_key_columns() {
+        let mut l = live(&[]);
+        l.feed(&["id,dept,region,qty", "1,ops,east,5", "2,ops,west,6"]);
+        l.ok("create_view", json!({"spec": {"unique": ["dept", "region"]}}));
+        let b = l.tab(1).buf.as_ref().unwrap();
+        let mut cols: Vec<_> = b.columns.iter().collect();
+        cols.sort_by_key(|c| c.render);
+        assert_eq!(cols.iter().map(|c| c.render).collect::<Vec<_>>(), (0..cols.len()).collect::<Vec<_>>());
+        assert_eq!(cols[..3].iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["count", "dept", "region"]);
+        let pinned: Vec<_> = cols.iter().filter(|c| c.pinned).map(|c| c.name.as_str()).collect();
+        assert_eq!(pinned, ["count", "dept", "region"]);
+        let marked: Vec<_> = cols.iter().filter(|c| c.labels.iter().any(|l| l == "U")).map(|c| c.name.as_str()).collect();
+        assert_eq!(marked, ["dept", "region"]);
+    }
+
+    /// A two-key view keeps counting right while rows stream in.
+    #[test]
+    fn a_grouped_view_follows_the_stream() {
+        let row = |i: usize| format!("{i},{},{},{i}", ["ops", "sales", "r&d"][i % 3], ["east", "west", "", "east"][i % 4 % 3]);
+        let mut l = live(&[]);
+        let mut lines = vec!["id,dept,region,qty".to_string()];
+        lines.extend((0..20).map(row));
+        l.feed(&lines);
+        l.ok("create_view", json!({"spec": {"unique": ["dept", "region"]}}));
+        for start in (20..120).step_by(5) {
+            l.feed_now(&(start..start + 5).map(row).collect::<Vec<_>>());
+        }
+        let mut want = std::collections::BTreeMap::new();
+        for i in 0..120 {
+            let r = row(i);
+            let c: Vec<&str> = r.split(',').collect();
+            *want.entry((c[1].to_string(), c[2].to_string())).or_insert(0) += 1;
+        }
+        let got: std::collections::BTreeMap<_, i32> =
+            l.rows(1).iter().map(|r| ((r[1].clone(), r[2].clone()), r[0].parse().unwrap())).collect();
+        assert_eq!(l.rows(1).len(), want.len());
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn describe_and_rows() {
+        let mut l = events();
+        let d = l.ok("get_view", json!({"tab": 0}));
+        assert_eq!(d["row_count"], 5);
+        assert_eq!(d["filters"], json!([]));
+        let names: Vec<&str> = d["columns"].as_array().unwrap().iter().filter(|c| c["hidden"] != json!(true)).map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["namespace", "pod", "reason"]);
+        let r = l.ok("get_rows", json!({"tab": 0, "offset": 1, "limit": 2, "columns": ["pod"]}));
+        assert_eq!(r, json!({"columns": ["pod"], "rows": [["api-1"], ["api-2"]], "offset": 1, "total": 5, "truncated": true}));
+        l.refused("get_rows", json!({"tab": 0, "columns": ["nope"]}), "not visible");
+    }
+
+    #[test]
+    fn a_session_of_requests() {
+        let mut l = events();
+        assert_eq!(l.ok("ping", json!({}))["pid"], std::process::id());
+        let tabs = l.ok("list_tabs", json!({}));
+        assert_eq!(tabs["groups"][0]["tabs"].as_array().unwrap().len(), 1);
+        let view = l.ok("create_view", json!({"spec": {"filters": [{"column": "reason", "pattern": "backoff"}], "unique": "pod"}}));
+        assert_eq!(view["tab"], 1);
+        assert_eq!(view["unique"], json!(["pod"]));
+        assert_eq!(view["preview"]["columns"][0], "count");
+        assert_eq!(view["preview"]["rows"][0].as_array().unwrap()[..2], [json!("2"), json!("api-1")]);
+        assert_eq!((l.app.groups[0].tabs.len(), l.app.groups[0].cur), (2, 1));
+        assert!(l.tab(1).name.starts_with('✦'));
+        assert_eq!(l.ok("get_rows", json!({"tab": 1, "limit": 10}))["total"], 2);
+        l.ok("focus_tab", json!({"tab": 0}));
+        assert_eq!(l.app.groups[0].cur, 0);
+    }
+
+    #[test]
+    fn extract_then_group() {
+        let mut l = live(&[]);
+        l.feed(&["user,email", "a,a@x.com", "b,b@y.org", "c,c@x.com", "d,d@X.com"]);
+        let pattern = ".*@(?P<domain>.+)";
+        let view = l.ok(
+            "create_view",
+            json!({"spec": {"extract": [{"column": "email", "pattern": pattern}],
+                "filters": [{"column": "domain", "pattern": "^x"}], "unique": "domain"}}),
+        );
+        assert_eq!(view["preview"]["columns"], json!(["count", "domain"]));
+        let mut rows = l.rows(1);
+        rows.sort();
+        assert_eq!(rows, [v(&["1", "X.com"]), v(&["2", "x.com"])]);
+        assert_eq!(l.columns(0), ["user", "email"]);
+        let d = l.ok("get_view", json!({"tab": 1}));
+        let c = d["columns"].as_array().unwrap().iter().find(|c| c["name"] == "domain").unwrap();
+        assert_eq!(c["derived_from"], json!({"source": "email", "via": "regex", "pattern": pattern}));
+        assert_eq!(
+            l.tab(1).agent_recipe.clone().unwrap(),
+            ["extract domain from email via /.*@(?P<domain>.+)/", "filter domain ~ /^x/", "group by domain", "sort by count ▼"]
+        );
+    }
+
+    fn two_views(l: &mut Live, names: [&str; 2]) {
+        for n in names {
+            l.ok("create_view", json!({"source_tab": 0, "spec": {"name": n, "unique": "pod"}}));
+        }
+    }
+
+    #[test]
+    fn close_tab() {
+        let mut l = events();
+        two_views(&mut l, ["a", "b"]);
+        assert_eq!((l.app.groups[0].tabs.len(), l.app.groups[0].cur), (3, 2));
+        assert_eq!(l.app.groups[0].tabs.iter().map(|t| t.agent_created).collect::<Vec<_>>(), [false, true, true]);
+        l.refused("close_tab", json!({"tab": 0}), "created by an agent");
+        l.refused("close_tab", json!({}), "required");
+        let viewed = l.tab(2).pane_id;
+        assert_eq!(l.ok("close_tab", json!({"tab": 1}))["closed"], 1);
+        assert_eq!(l.app.cur_tab().unwrap().pane_id, viewed);
+        assert!(l.tab(1).name.ends_with('b'));
+        l.ok("close_tab", json!({"tab": 1}));
+        assert_eq!((l.app.groups[0].tabs.len(), l.app.groups[0].cur), (1, 0));
+    }
+
+    #[test]
+    fn rename_tab() {
+        let mut l = events();
+        two_views(&mut l, ["a", "[error] by pod"]);
+        assert_eq!(l.tab(2).name, "✦ [error] by pod");
+        assert_eq!(
+            l.ok("rename_tab", json!({"tab": 1, "name": "x [/b] \n a[0-9]"})),
+            json!({"tab": 1, "name": "✦ x [/b] a[0-9]", "previous_name": "✦ a"})
+        );
+        // the mark is only for tabs an agent made
+        assert_eq!(l.ok("rename_tab", json!({"tab": 0, "name": "✦ events"}))["name"], "events");
+        l.ok("close_tab", json!({"tab": 1}));
+        assert_eq!(l.names(), ["events", "✦ [error] by pod"]);
+        l.refused("rename_tab", json!({"name": "x"}), "'tab' is required");
+        l.refused("rename_tab", json!({"tab": 0}), "'name' is required");
+        l.refused("rename_tab", json!({"tab": 0, "name": " ✦ "}), "must not be empty");
+        l.refused("rename_tab", json!({"tab": 9, "name": "x"}), "tab index");
+    }
+
+    /// The pods of the rows `h` colours in tab 0.
+    fn coloured(l: &Live) -> Vec<String> {
+        let t = l.tab(0);
+        let (names, rows) = l.app.view_rows(t);
+        let h = &t.highlights[0];
+        let re = fancy_regex::Regex::new(&format!("(?i){}", h.pattern)).unwrap();
+        rows.iter().filter(|r| crate::control::highlight_matches(h, &re, r, &names)).map(|r| r[1].clone()).collect()
+    }
+
+    #[test]
+    fn highlight() {
+        let mut l = events();
+        let r = l.ok("highlight", json!({"tab": 0, "pattern": "backoff", "column": "Reason"}));
+        let one = json!([{"pattern": "backoff", "column": "reason", "color": "red", "scope": "row"}]);
+        assert_eq!(r["highlights"], one);
+        assert_eq!((&r["rows_highlighted"], &r["rows_shown"]), (&json!(3), &json!(5)));
+        assert_eq!(coloured(&l), ["api-1", "api-1", "web-1"]);
+        assert!(l.tab(0).search.is_none());
+        assert_eq!(l.app.groups[0].tabs.len(), 1);
+        assert_eq!(l.ok("get_view", json!({"tab": 0}))["highlights"], one);
+
+        l.feed_now(&["prod,new-1,BackOff", "prod,new-2,Pulled"]);
+        assert_eq!(coloured(&l), ["api-1", "api-1", "web-1", "new-1"]);
+
+        let r = l.ok("highlight", json!({"tab": 0, "pattern": "backoff", "column": "reason", "color": "cyan", "scope": "match"}));
+        assert_eq!(r["highlights"], json!([{"pattern": "backoff", "column": "reason", "color": "cyan", "scope": "match"}]));
+
+        l.refused("highlight", json!({}), "'pattern' is required");
+        l.refused("highlight", json!({"pattern": "("}), "invalid regex");
+        l.refused("highlight", json!({"pattern": "x", "column": "nope"}), "no column 'nope'");
+        l.refused("highlight", json!({"pattern": "x", "color": "mauve"}), "'color' must be one of");
+        l.refused("highlight", json!({"pattern": "x", "scope": "page"}), "'scope' must be");
+        l.refused("highlight", json!({"pattern": "x", "remove": true}), "no such highlight");
+        let r = l.ok("highlight", json!({"tab": 0, "pattern": "backoff", "column": "reason", "remove": true}));
+        assert_eq!(r["highlights"], json!([]));
+    }
+
+    #[test]
+    fn errors_are_reported() {
+        let mut l = events();
+        l.refused("nope", json!({}), "unknown method");
+        l.refused("get_view", json!({"tab": 7}), "tab index");
+        l.refused("create_view", json!({"spec": {"filters": [{"pattern": "("}]}}), "invalid regex");
+        l.refused("get_rows", json!({"limit": "many"}), "integers");
+        assert_eq!(l.app.groups[0].tabs.len(), 1);
+        for (line, why) in [("{nope", "invalid JSON"), ("[1]", "JSON object")] {
+            let r = l.app.handle_control(line.as_bytes());
+            assert!(r.contains(why), "{r}");
+        }
+    }
+
+    #[test]
+    fn the_socket() {
+        use std::os::unix::fs::PermissionsExt;
+        let l = events();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("made/1.sock");
+        let path = sock.to_string_lossy().into_owned();
+        let server = crate::control_server::start(l.app.tx.clone(), Some(path.clone())).unwrap();
+        assert_eq!((mode(&sock), mode(sock.parent().unwrap())), (0o600, 0o700));
+        drop(server);
+        assert!(!sock.exists());
+
+        std::fs::set_permissions(sock.parent().unwrap(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = crate::control_server::start(l.app.tx.clone(), Some(path)).err().expect("refused");
+        assert!(e.contains("0700"), "{e}");
+    }
+
+    #[test]
+    fn only_dead_sessions_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dead, mine) = (format!("{}.sock", (1 << 22) + 7), format!("{}.sock", std::process::id()));
+        for n in [dead.as_str(), mine.as_str(), "notapid.sock"] {
+            std::fs::write(dir.path().join(n), "").unwrap();
+        }
+        crate::control_server::sweep_stale_sockets(dir.path().to_str().unwrap());
+        assert!(!dir.path().join(dead).exists());
+        assert!(dir.path().join(mine).exists() && dir.path().join("notapid.sock").exists());
+    }
+
+    // ── the MCP bridge ──
+
+    fn tool(name: &str, args: J) -> J {
+        let msg = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        crate::mcp::handle_message(msg.as_object().unwrap()).unwrap()["result"].clone()
+    }
+
+    fn text(r: &J) -> &str {
+        r["content"][0]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn mcp_drives_a_live_app() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut l = events();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sock = dir.path().join(format!("{}.sock", std::process::id())).to_string_lossy().into_owned();
+        let _server = crate::control_server::start(l.app.tx.clone(), Some(sock)).unwrap();
+        let d = dir.path().to_string_lossy().into_owned();
+        let client = std::thread::spawn(move || {
+            crate::mcp::TEST_SOCKET_DIR.with(|t| *t.borrow_mut() = Some(d));
+            tool("nless_create_view", json!({"name": "by ns", "unique": ["namespace"], "focus": false}))
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !client.is_finished() {
+            assert!(std::time::Instant::now() < end, "no reply");
+            l.turn();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let r = client.join().unwrap();
+        assert_eq!(r["isError"], json!(false), "{r}");
+        let view: J = serde_json::from_str(text(&r)).unwrap();
+        assert_eq!(view["unique"], json!(["namespace"]));
+        assert_eq!(view["row_count"], 2);
+        assert_eq!(l.app.groups[0].cur, 0);
+        assert!(l.tab(1).name.ends_with("by ns"));
+    }
+
+    #[test]
+    fn mcp_without_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        // a file that is no live socket, whatever runs under that pid
+        std::fs::write(dir.path().join("4194311.sock"), "").unwrap();
+        crate::mcp::TEST_SOCKET_DIR.with(|t| *t.borrow_mut() = Some(dir.path().to_string_lossy().into_owned()));
+        assert!(crate::mcp::discover().is_empty());
+        let r = tool("nless_get_view", json!({}));
+        assert_eq!(r["isError"], json!(true));
+        assert!(text(&r).contains("nless --listen"), "{r}");
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let tools = crate::mcp::handle_message(msg.as_object().unwrap()).unwrap();
+        for t in tools["result"]["tools"].as_array().unwrap() {
+            assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
+        }
+    }
+}
+
+// ── saved state applied to an open tab ──────────────────────────────
+
+mod sessions {
+    use super::*;
+    use crate::sessions::*;
+
+    const PEOPLE: [&str; 3] = ["name,age,city", "Alice,30,NYC", "Bob,25,LA"];
+
+    fn people() -> Live {
+        let mut l = live(&[]);
+        l.feed(&PEOPLE);
+        l
+    }
+
+    fn capture(l: &Live) -> BufferState {
+        capture_tab(l.tab(0), l.app.data_of(l.tab(0)), false)
+    }
+
+    fn apply(l: &mut Live, s: &BufferState) -> Vec<String> {
+        let (t, d) = l.app.tab_and_data().unwrap();
+        apply_state(t, d, s, &mut crate::ingest::Notes::default())
+    }
+
+    /// Change a tab, capture it, apply that to a new one, capture again.
+    fn round_trip(change: impl Fn(&mut Live)) -> Live {
+        let mut a = people();
+        change(&mut a);
+        let s = capture(&a);
+        let mut b = people();
+        assert_eq!(apply(&mut b, &s), Vec::<String>::new());
+        assert_eq!(capture(&b), s);
+        assert_eq!(b.rows(0), a.rows(0));
+        assert_eq!(b.columns(0), a.columns(0));
+        b
+    }
+
+    fn filter(column: &str, pattern: &str) -> SessionFilter {
+        SessionFilter { column: Some(column.into()), pattern: pattern.into(), exclude: false, flags: 2, expr: None }
+    }
+
+    fn computed(name: &str, from: &str) -> SessionComputedColumn {
+        SessionComputedColumn {
+            name: name.into(),
+            col_ref: from.into(),
+            delimiter_regex: Some(r"(\w)\w+".into()),
+            delimiter_regex_flags: 2,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn round_trips() {
+        let l = round_trip(|_| ());
+        assert_eq!(capture(&l).delimiter.as_deref(), Some(","));
+        assert_eq!(l.columns(0).len(), 3);
+
+        let l = round_trip(|l| {
+            let (t, d) = l.app.tab_and_data().unwrap();
+            let b = t.buf.as_mut().unwrap();
+            crate::actions::set_sort(b, Some(("name".into(), true)));
+            b.rebuild(d);
+        });
+        assert_eq!(l.rows(0)[0][0], "Bob");
+
+        let l = round_trip(|l| {
+            let s = BufferState { filters: vec![filter("name", "aLICE")], ..capture(l) };
+            assert!(apply(l, &s).is_empty());
+        });
+        assert_eq!(l.rows(0), [v(&["Alice", "30", "NYC"])]);
+        assert_ne!(capture(&l).filters[0].flags & 2, 0);
+
+        let l = round_trip(|l| {
+            l.app.tab_and_data().unwrap().0.highlights.push(crate::app::Highlight {
+                pattern: "Alice".into(),
+                color: "#ff0000".into(),
+                column: None,
+                whole_row: false,
+            })
+        });
+        let h = &l.tab(0).highlights[0];
+        assert_eq!((h.pattern.as_str(), h.color.as_str()), ("Alice", "#ff0000"));
+    }
+
+    #[test]
+    fn what_is_missing_is_reported() {
+        let base = capture(&people());
+        let cases: Vec<(BufferState, &str)> = vec![
+            (BufferState { filters: vec![filter("nonexistent", "foo")], ..base.clone() }, "nonexistent"),
+            (BufferState { sort_column: Some("nonexistent".into()), sort_reverse: true, ..base.clone() }, "nonexistent"),
+            (BufferState { unique_column_names: vec!["nonexistent".into()], ..base.clone() }, "nonexistent"),
+            (BufferState { computed_columns: vec![computed("cc1", "nonexistent")], ..base.clone() }, "nonexistent"),
+            (
+                BufferState { columns: vec![SessionColumn { name: "gone".into(), hidden: true, ..Default::default() }], ..base.clone() },
+                "column setting",
+            ),
+        ];
+        for (s, why) in &cases {
+            let mut l = people();
+            let skipped = apply(&mut l, s);
+            assert!(skipped.len() == 1 && skipped[0].contains(why), "{skipped:?}");
+            let b = l.tab(0).buf.as_ref().unwrap();
+            // a filter stays: its column might appear later
+            assert_eq!(b.filters.len(), s.filters.len());
+            assert!(b.sort.is_none());
+        }
+        let all = BufferState {
+            filters: cases[0].0.filters.clone(),
+            sort_column: Some("nonexistent".into()),
+            columns: cases[4].0.columns.clone(),
+            ..base
+        };
+        assert_eq!(apply(&mut people(), &all).len(), 3);
+    }
+
+    #[test]
+    fn a_computed_column_keeps_its_flags() {
+        let mut l = people();
+        let s = BufferState { computed_columns: vec![computed("cc1", "name")], ..capture(&l) };
+        assert_eq!(apply(&mut l, &s), Vec::<String>::new());
+        let back = capture(&l);
+        let c = back.computed_columns.iter().find(|c| c.name == "cc1").unwrap();
+        assert_eq!(c.delimiter_regex.as_deref(), Some(r"(\w)\w+"));
+        assert_ne!(c.delimiter_regex_flags & 2, 0);
+        assert_eq!(l.rows(0)[0].last().unwrap(), "A");
+    }
+
+    /// The row accounting matches with the pattern's flags too.
+    #[test]
+    fn rows_an_extract_missed_are_counted_with_its_flags() {
+        let mut c = computed("cc1", "name");
+        c.delimiter_regex = Some("([a-z])[a-z]+".into());
+        let missed = |l: &Live| crate::stats::account_tab(&l.app, l.tab(0)).unwrap().to_string().contains("did not match");
+        for (flags, expect) in [(34, false), (32, true)] {
+            c.delimiter_regex_flags = flags;
+            let s = BufferState { computed_columns: vec![c.clone()], ..capture(&people()) };
+            let mut l = people();
+            assert_eq!(apply(&mut l, &s), Vec::<String>::new());
+            assert_eq!(missed(&l), expect, "flags {flags}");
+        }
+    }
+
+    #[test]
+    fn an_old_file_gets_the_defaults() {
+        let s = state_from_value(&serde_json::json!({"delimiter": ",", "raw_mode": false, "filters": [], "columns": []})).unwrap();
+        assert_eq!(s, BufferState { delimiter: Some(",".into()), ..Default::default() });
+    }
+}

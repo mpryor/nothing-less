@@ -47,7 +47,17 @@ unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own socket dir, so it never sees the user's sessions.
+    pub static TEST_SOCKET_DIR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 fn socket_dir() -> String {
+    #[cfg(test)]
+    if let Some(d) = TEST_SOCKET_DIR.with(|d| d.borrow().clone()) {
+        return d;
+    }
     let tmp = std::env::temp_dir().to_string_lossy().trim_end_matches('/').to_string();
     let tmp = if tmp.is_empty() { "/".to_string() } else { tmp };
     let base = std::env::var("XDG_RUNTIME_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| tmp.clone());
@@ -135,7 +145,7 @@ impl ControlClient {
 }
 
 /// Live nless instances: [{path, ...ping info}].  Drops stale sockets.
-fn discover() -> Vec<Map<String, J>> {
+pub fn discover() -> Vec<Map<String, J>> {
     let dir = socket_dir();
     sweep_stale_sockets(&dir);
     let mut paths: Vec<String> = std::fs::read_dir(&dir)
@@ -263,7 +273,7 @@ fn call_tool(name: &str, args: &Map<String, J>) -> Result<J, String> {
 }
 
 /// Handle one JSON-RPC message; None for notifications.
-fn handle_message(msg: &Map<String, J>) -> Option<J> {
+pub fn handle_message(msg: &Map<String, J>) -> Option<J> {
     let method = msg.get("method");
     let id = msg.get("id").cloned().unwrap_or(J::Null);
     if id.is_null() {

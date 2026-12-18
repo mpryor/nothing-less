@@ -38,6 +38,15 @@ mod ui;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]
+mod live_tests;
+#[cfg(test)]
+mod perf_tests;
+/// The MCP bridge, so a test can run it against a live app.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "bin/nless-mcp.rs"]
+mod mcp;
+#[cfg(test)]
 mod reconcile;
 
 #[global_allocator]

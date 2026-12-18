@@ -158,3 +158,78 @@ impl Options {
         self.args.no_tui || (!stdout_tty && has_transforms && !self.args.tui)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reconcile::options;
+
+    fn refused(args: &[&str]) -> (String, bool, i32) {
+        validate(Args::parse_from(std::iter::once("nless").chain(args.iter().copied()))).err().expect("refused")
+    }
+
+    #[test]
+    fn nothing_given() {
+        let o = options(&[]);
+        assert!(o.filters.is_empty() && o.unique_keys.is_empty() && o.filenames.is_empty());
+        assert!(o.delimiter.is_none() && o.sort_by.is_none() && o.filename.is_none());
+        let a = &o.args;
+        assert!(a.theme.is_none() && a.keymap.is_none() && a.time_window.is_none() && a.columns.is_none() && a.format_timestamp.is_none());
+        assert!(!a.tail && !a.tui && !a.no_tui);
+        assert_eq!(a.output_format, "csv");
+    }
+
+    #[test]
+    fn short_and_long_flags_agree() {
+        type Get = fn(&Options) -> Option<String>;
+        let cases: &[(&str, &str, &str, Get)] = &[
+            ("-d", "--delimiter", ",", |o| o.delimiter.clone()),
+            ("-d", "--delimiter", "\t", |o| o.delimiter.clone()),
+            ("-t", "--theme", "nord", |o| o.args.theme.clone()),
+            ("-k", "--keymap", "emacs", |o| o.args.keymap.clone()),
+            ("-w", "--time-window", "5m+", |o| o.args.time_window.clone()),
+            ("-c", "--columns", "name|status", |o| o.args.columns.clone()),
+            ("-F", "--format-timestamp", "ts -> epoch", |o| o.args.format_timestamp.clone()),
+            ("-o", "--output-format", "tsv", |o| Some(o.args.output_format.clone())),
+            ("-o", "--output-format", "json", |o| Some(o.args.output_format.clone())),
+            ("-o", "--output-format", "raw", |o| Some(o.args.output_format.clone())),
+            ("-o", "--output-format", "markdown", |o| Some(o.args.output_format.clone())),
+            ("-o", "--output-format", "html", |o| Some(o.args.output_format.clone())),
+        ];
+        for (short, long, value, get) in cases {
+            for flag in [short, long] {
+                assert_eq!(get(&options(&[flag, value])).as_deref(), Some(*value), "{flag} {value}");
+            }
+        }
+        assert!(options(&["--tail"]).args.tail && options(&["--tui"]).args.tui && options(&["--no-tui"]).args.no_tui);
+        assert_eq!(options(&["myfile.csv"]).filename.as_deref(), Some("myfile.csv"));
+        // a set in Python, so in no order there; sorted here
+        assert_eq!(options(&["-u", "name", "-u", "city"]).unique_keys, ["city", "name"]);
+        assert_eq!(options(&["-s", "name=asc"]).sort_by, Some(("name".into(), false)));
+        assert_eq!(options(&["--sort-by", "name=desc"]).sort_by, Some(("name".into(), true)));
+    }
+
+    #[test]
+    fn filters() {
+        // -f filters come first, wherever they stand
+        let o = options(&["-x", "city=NYC", "-f", "name=Alice", "-x", "any=error", "-f", "any=x"]);
+        let got: Vec<_> = o.filters.iter().map(|f| (f.column.as_deref(), f.pattern.as_str(), f.exclude)).collect();
+        assert_eq!(got, [(Some("name"), "Alice", false), (None, "x", false), (Some("city"), "NYC", true), (None, "error", true)]);
+    }
+
+    #[test]
+    fn what_does_not_parse_is_refused() {
+        for (args, why) in [
+            (["-f", "bad-filter-no-equals"], "Invalid filter format"),
+            (["-x", "bad-filter-no-equals"], "Invalid exclude filter format"),
+            (["-f", "a=("], "Invalid regex in filter"),
+            (["-s", "bad_format"], "Invalid sort-by format"),
+            (["-F", "no-arrow-here"], "Invalid --format-timestamp format"),
+            (["-m", "one.csv"], "requires at least 2 files"),
+        ] {
+            let (msg, _, code) = refused(&args);
+            assert!(msg.contains(why) && code != 0, "{args:?}: {msg} ({code})");
+        }
+        assert!(Args::try_parse_from(["nless", "-o", "xml"]).is_err());
+    }
+}

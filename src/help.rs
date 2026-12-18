@@ -1537,4 +1537,17 @@ mod tests {
         draw_lines(&mut b, Rect::new(0, 0, 20, 2), &l, 0);
         assert_eq!(b[(2, 0)].fg, Color::Red);
     }
+
+    #[test]
+    fn keys_shown_are_the_keymaps_own() {
+        let key = |keymap: &str, id: Option<&str>, default: &str| {
+            let l = crate::live_tests::live(&["-k", keymap]);
+            resolve_key(&l.app, id, default)
+        };
+        assert_eq!(key("vim", Some("app.search"), "/"), "/");
+        assert_eq!(key("less", Some("table.page_down"), "ctrl+d"), "space / f / ctrl+f");
+        assert_eq!(key("emacs", Some("table.cursor_down"), "j"), "ctrl+n / down");
+        assert_eq!(key("emacs", None, "1-9"), "1-9");
+        assert_eq!(key("emacs", Some("buffer.sort"), "s"), "s");
+    }
 }
