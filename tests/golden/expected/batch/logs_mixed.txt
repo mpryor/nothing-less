@@ -1,0 +1,7 @@
+2024-01-15 10:00:01 INFO [main] Starting server on port 8080
+2024-01-15 10:00:02 WARN [db] Connection slow: 1500ms
+2024-01-15 10:00:03 ERROR [api] Request failed: timeout
+2024-01-15 10:00:04 INFO [main] Ready
+2024-01-15 10:00:05 DEBUG [cache] hit ratio 0.93
+--- stderr: 
+--- exit: 0

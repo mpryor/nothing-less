@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Index #   User Id           First Name    Last Name     Sex      Email                            Phone                    Date of birth @
+213       A7aBc39Ee9dC1bd   Perry         Rollins       Male     hebertmike@example.org           001-568-534-7273x8143    1975-04-14
+214       AbcE3CcC947cbBD   Makayla       York          Female   xolson@example.net               772.561.6125             1945-01-30
+215       4C5Db5BFDBF60eb   Jo            Olsen         Female   kbraun@example.org               782.372.6746x2582        2019-11-05
+216       E03EbCFDDcE1f1f   Christian     Mosley        Male     anthonyalexa@example.net         +1-294-763-6641x9199     1945-11-20
+217       aBa137daedc833c   Nancy         Arias         Male     melody43@example.net             (500)343-9851x714        2009-08-15
+218       4B4D0AD9abE41f0   Cheryl        Friedman      Female   mdavies@example.net              +1-449-563-8394          1966-09-07
+219       Efa5aa3e87ed1D7   Helen         Maynard       Male     bthornton@example.com            671.841.5883x575         1944-06-15
+0         998C3Fda97EfAff   Shelby        Cole          Male     kaneaudrey@example.org           663-280-5834             1975-08-18
+0         998C3Fda97EfAff   Shelby        Cole          Male     kaneaudrey@example.org           663-280-5834             1975-08-18
+5         998C3Fda97EfAff   Shelby        Cole          Male     kaneaudrey@example.org           663-280-5834             1975-08-18
+90        998C3Fda97EfAff   Shelby        Cole          Male     kaneaudrey@example.org           663-280-5834             1975-08-18
+0         998C3Fda97EfAff   Shelby        Cole          Male     kaneaudrey@example.org           663-280-5834             1975-08-18
+0         998C3Fda97EfAff   Shelby        Cole          Male     kaneaudrey@example.org           663-280-5834             1975-08-18
+0         998C3Fda97EfAff   Shelby        Cole          Male     kaneaudrey@example.org           663-280-5834             1975-08-18
+0         998C3Fda97EfAff   Shelby        Cole          Male     kaneaudrey@example.org           663-280-5834             1975-08-18
+2         8717bbf45cCDbEe   Shelia        Mahoney       Male     pwarner@example.org              857.139.8239             2014-01-27
+2         8717bbf45cCDbEe   Shelia        Mahoney       Male     pwarner@example.org              857.139.8239             2014-01-27
+3         8717bbf45cCDbEe   Shelia        Mahoney       Male     pwarner@example.org              857.139.8239             2014-01-27
+                                                                                              ▍
+Row: 1249/1249 Col: 1/9 | Delim: csv
+--- toasts

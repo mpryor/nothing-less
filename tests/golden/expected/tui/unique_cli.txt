@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+count   Sex U    Index   User Id           First Name   Last Name   Email                 Phone             Date of birth   Job Title
+657     Male     3       8717bbf45cCDbEe   Shelia       Mahoney     pwarner@example.org   857.139.8239      2014-01-27      Probation office
+592     Female   218     4B4D0AD9abE41f0   Cheryl       Friedman    mdavies@example.net   +1-449-563-8394   1966-09-07      Illustrator
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                                        ▏
+Row: 1/2 Col: 1/10 | Delim: csv  | Unique: Sex
+--- toasts

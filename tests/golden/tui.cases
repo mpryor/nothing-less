@@ -1,0 +1,115 @@
+# NAME: ARGS... -- KEYS...   (see scripts/gen_golden.py)
+# --- load and move
+load_people: people-1000.csv
+load_web: web.csv
+load_tsv: t.tsv
+load_jsonl: j.jsonl
+load_json_pretty: jpretty.json
+load_ps: ps.txt
+load_kube: kube.txt
+load_syslog: syslog.log
+load_apache: apache.log
+load_spring: spring.log
+load_spring_early: spring_early.log
+load_nginx: nginx.log
+load_junk: people-1000-with-junk.csv
+load_preamble: preamble.csv
+load_wide: wide.csv
+load_empty_rows: tiny.csv
+nav_down: people-1000.csv -- j j j
+nav_bottom: people-1000.csv -- G
+nav_bottom_top: people-1000.csv -- G g
+nav_page: people-1000.csv -- ctrl+d ctrl+d ctrl+u
+nav_right: wide.csv -- l l l l l l l l l l
+nav_end: wide.csv -- $
+nav_end_begin: wide.csv -- $ 0
+# --- sort
+sort_asc: web.csv -- l s
+sort_desc: web.csv -- l s s
+sort_clear: web.csv -- l s s s
+sort_numeric: web.csv -- l l l s
+sort_numeric_desc: web.csv -- l l l s s
+sort_dates: dates300.csv -- s
+sort_people_dob: people-1000.csv -- l l l l l l l s s
+sort_mixed: sortmix.csv -- l l s
+sort_cli: people-1000.csv -s "Last Name=asc"
+# --- filter
+filter_col: web.csv -- l f =a enter
+filter_regex: web.csv -- l l f =^5 enter
+filter_any: web.csv -- | =/y enter
+filter_none: web.csv -- l f =zzz enter
+filter_word: web.csv -- l j F
+exclude_col: web.csv -- l l e =200 enter
+exclude_word: web.csv -- l l E
+filter_then_sort: people-1000.csv -- l l l l f =^M enter l s
+filter_cli: people-1000.csv -f "Sex=^fe" -x "Job Title=engineer"
+filter_two_tabs: web.csv -- l f =a enter L
+# --- search
+search: people-1000.csv -- / =engineer enter
+search_next: people-1000.csv -- / =engineer enter n n
+search_prev: people-1000.csv -- / =engineer enter n n p
+search_word: web.csv -- l *
+search_to_filter: people-1000.csv -- / =engineer enter &
+search_none: people-1000.csv -- / =zzzzqq enter
+# --- unique / group
+unique_host: web.csv -- l U
+unique_two: dates300.csv -- l U l l l U
+unique_people_sex: people-1000.csv -- l l l l l U
+unique_then_back: web.csv -- l U H
+unique_cli: people-1000.csv -u Sex
+unique_sort_count: people-1000.csv -- l l l l l l l l U
+# --- columns
+move_right: web.csv -- >
+move_left: web.csv -- l l <
+move_boundary: web.csv -- <
+pin: wide.csv -- l m l l l l l l l l l l l
+pin_two: wide.csv -- m l m l l l l l l l l l
+unpin: wide.csv -- l m m
+hide: web.csv -- l X
+hide_undo: web.csv -- l X u
+jump_columns: wide.csv -- c =col25 enter
+filter_columns: people-1000.csv -- C =name enter
+columns_cli: people-1000.csv -c "name|sex"
+# --- delimiters
+delim_tab: t.tsv -- D =tab enter
+delim_raw: web.csv -- D =raw enter
+delim_raw_back: web.csv -- D =raw enter D =, enter
+delim_json: log_with_just_json.txt -- D =json enter
+delim_space: ps.txt -- D =space enter
+delim_regex: nginx.log -- D "=(?P<ip>\S+) \S+ \S+ \[(?P<ts>[^\]]+)\] \"(?P<req>[^\"]*)\" (?P<status>\d+)" enter escape
+delim_cli_pipe: pipe.txt -d "|"
+coldelim_json: log_with_json_and_other_fields.txt -- $ d =json enter
+coldelim_split: web.csv -- $ d =/ enter
+json_header: j.jsonl -- l l J enter
+raw_cli: web.csv --raw
+raw_nav: people-1000.csv --raw -- j j G
+# --- views and panels
+aggregations: web.csv -- l l l a
+accounting: people-1000-with-junk.csv -- =
+recipe: web.csv -- l s l f =a enter V
+view_unparsed: people-1000-with-junk.csv -- ~
+help: people-1000.csv -- ?
+help_tab2: people-1000.csv -- ? l
+help_tab3: people-1000.csv -- ? l l
+theme_select: web.csv -- T
+keymap_select: web.csv -- K
+view_menu: web.csv -- v
+session_menu: web.csv -- S
+time_window: dates300.csv -- @ =30d enter
+highlight: web.csv -- l plus =b enter
+highlight_reset: web.csv -- l plus =b enter x
+detect_format: syslog.log -- P
+rename_tab: web.csv -- r =mine enter
+add_buffer: web.csv -- N
+add_close: web.csv -- N q
+# --- ex mode
+ex_sort: web.csv -- : "=sort latency desc" enter
+ex_filter: web.csv -- : "=filter host a" enter
+ex_goto: people-1000.csv -- : =500 enter
+ex_goto_pct: people-1000.csv -- : =50% enter
+ex_let: web.csv -- : "=let y = latency * 2" enter
+ex_type: web.csv -- : "=type bytes numeric" enter
+ex_cols: web.csv -- : =cols enter
+ex_subst: web.csv -- : "=s/x/zz/" enter
+ex_unknown: web.csv -- : =bogus enter
+ex_history: web.csv -- : "=sort latency desc" enter : up

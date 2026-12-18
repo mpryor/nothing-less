@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv  2 1+u:Email
+━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+count # ▼   Email U
+24          pwarner@example.org
+10          kaneaudrey@example.org
+2           fergusonkatherine@example.net
+2           fhoward@example.org
+2           zjohnston@example.com
+2           elin@example.net
+2           kaitlin13@example.net
+2           jeffharvey@example.com
+2           alicia33@example.org
+2           jake50@example.com
+2           lanechristina@example.net
+2           ncantu@example.com
+2           kristy41@example.net
+2           brandy23@example.com
+2           dleon@example.org
+2           latasha46@example.org
+2           stricklandomar@example.org
+2           twilkinson@example.com
+2           dorothymeza@example.com
+Sort: count desc | Row: 1/1000 Col: 2/2 | Delim: csv  | Unique: Email | ✔ Pivoted 1,249 → 1,000 rows
+--- toasts

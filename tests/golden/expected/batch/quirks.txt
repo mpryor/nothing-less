@@ -1,0 +1,7 @@
+a,b,c
+x y,2,3
+lead,5,6
+unclosed,8,9
+,,
+--- stderr: nless: 1 line left out: not 3 columns like the header (first: line 5)
+--- exit: 0

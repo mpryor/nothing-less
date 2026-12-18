@@ -1,11 +1,15 @@
-.aider*
-__pycache__
-example_data
-dist/
-site/
+/target
+/dist/
+/site/
+/example_data/*
+!/example_data/api-response.json
+!/example_data/app.log
 .claude/
+.venv/
+__pycache__
+.aider*
 
 # Generated demo data files
-api-response.json
-app.log
-people-1000.csv
+/api-response.json
+/app.log
+/people-1000.csv

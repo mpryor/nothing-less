@@ -1,0 +1,32 @@
+# Cases where the Python original is wrong.  Their expected files hold
+# reviewed Rust output (NLESS_GOLDEN_BLESS=name), and gen_golden.py leaves
+# them alone.  NAME: why
+jarr: Python's batch mode crashes on a JSON array file (JSONDecodeError)
+jone: Python's batch mode prints a pretty-printed JSON object as raw lines
+jpretty: Python's batch mode prints pretty-printed JSON objects as raw lines
+load_people: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+load_junk: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+nav_down: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+nav_bottom: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+nav_page: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+nav_bottom_top: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+filter_cli: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+search: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+search_to_filter: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+accounting: Python widens a header for its type mark without widening its scroll range, so the last column's end is cut off and the scrollbar is too long
+load_tsv: Python's TUI skips every row of a .tsv whose batch output is right
+delim_tab: as load_tsv: Python says all 5 rows were skipped
+load_json_pretty: Python's TUI shows concatenated pretty-printed JSON as raw lines
+sort_asc: Python lags a rebuild behind when a sort arrow widens a header, so headers and cells do not line up
+sort_people_dob: Python lags a rebuild behind when a sort arrow widens a header, so headers and cells do not line up
+sort_clear: Python keeps the width the sort arrow needed after the arrow is gone
+sort_cli: Python shows no arrow on a column sorted with -s
+filter_none: Python says Row: 1/0 on an empty view
+recipe: Python says Row: 1/0 on an empty view
+delim_json: Python drops the first line when the second is the same (taken for a repeated header)
+delim_space: Python keeps the old column positions, leaving several columns in one
+delim_regex: Python does not count skipped lines after a delimiter switch
+json_header: the JSON parser's own error text
+ex_goto: :N scrolls in Python while the prompt still covers 3 rows, so the cursor lands 3 rows above the bottom; same cursor row
+ex_goto_pct: :N scrolls in Python while the prompt still covers 3 rows, so the cursor lands 3 rows above the bottom; same cursor row
+ex_cols: Python lists type marks as part of the column names

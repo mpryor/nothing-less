@@ -1,0 +1,5 @@
+2024/01/15,10:00:01,"[error] 1234#0: *5 open() ""/var/www/favicon.ico"" failed (2: No such file or directory), client: 1.2.3.4"
+2024/01/15,10:00:02,[warn] 1234#0: *6 an upstream response is buffered to a temporary file
+2024/01/15,10:00:03,[error] 1235#0: *7 connect() failed (111: Connection refused) while connecting to upstream
+--- stderr: 
+--- exit: 0

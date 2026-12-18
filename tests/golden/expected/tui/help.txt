@@ -1,0 +1,25 @@
+ Keybindings  Ex Mode  Config  What's New
+╸━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ x
+  keymap: vim
+              Buffers                                     Pivoting
+         1-9  Switch to buffer                         U  Mark column as key
+           L  Next buffer                          enter  Drill into pivot
+           H  Previous buffer
+           q  Close buffer or quit                        Filtering
+           Q  Quit (pipe output if piped)              f  Filter column
+           N  New buffer                               F  Filter by cursor word                                                        ▇▇
+           r  Rename buffer                            e  Exclude from column
+           M  Merge with another buffer                E  Exclude by cursor word
+                                                       |  Filter all columns
+              Groups                                   &  Search to filter
+           }  Next group                               @  Time window / timestamp conversion
+           {  Previous group
+           R  Rename group                                Searching & Highlighting
+           O  Open file                                /  Search
+                                                       *  Search cursor word
+              Navigation                               n  Next match
+   h / b / B  Left                                     p  Previous match
+       l / w  Right                                    +  Pin search as highlight (clears all if no search)
+           j  Down                                     -  Navigate, recolor, or remove pinned highlights
+ q to close · h/l to switch tabs · / to search
+--- toasts

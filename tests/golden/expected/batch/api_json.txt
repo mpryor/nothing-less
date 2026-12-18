@@ -1,0 +1,18 @@
+id,status,method,path,latency_ms,response_code,user_agent
+1,completed,GET,/api/users,12,200,Mozilla/5.0
+2,completed,POST,/api/orders,89,201,curl/8.1
+3,error,GET,/api/payments,5023,500,Mozilla/5.0
+4,completed,GET,/api/users/42,8,200,Python/3.13
+5,completed,DELETE,/api/sessions/99,15,204,curl/8.1
+6,error,POST,/api/payments,30000,504,Mozilla/5.0
+7,completed,GET,/api/inventory,34,200,Python/3.13
+8,completed,PUT,/api/users/42,22,200,curl/8.1
+9,error,GET,/api/orders/101,4500,503,Mozilla/5.0
+10,completed,GET,/api/health,2,200,kube-probe/1.28
+11,completed,POST,/api/orders,67,201,Python/3.13
+12,error,POST,/api/payments,30000,504,curl/8.1
+13,completed,GET,/api/users,11,200,Mozilla/5.0
+14,completed,GET,/api/inventory/55,18,200,Python/3.13
+15,error,DELETE,/api/users/7,8900,500,curl/8.1
+--- stderr: 
+--- exit: 0

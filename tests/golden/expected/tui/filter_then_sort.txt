@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv  2 1+f:Sex=^M
+━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Index #   User Id           First Name    Last Name     Sex    Email ▲                          Phone                    Date of birth @
+875       8ABEFBfec676eAE   Leroy         Ramsey        Male   aaronhatfield@example.net        092.985.5153             1990-06-28
+583       Aca5354F4cFDE1f   Jake          Shannon       Male   abautista@example.com            +1-816-761-2844          1934-04-18
+990       1Dba7B14a3E44EE   Omar          Kent          Male   adam69@example.com               353-282-1442x0941        1953-08-03
+377       204C8436FE7f0cf   Marie         Taylor        Male   adrian94@example.org             (193)251-1665x457        1972-05-29
+527       4d6fB4FFdF963Ae   Don           Melton        Male   aguilaralfred@example.net        740-835-9000             1955-03-24
+464       751Bf40CDdCeB6D   Marcia        Wilcox        Male   aguilarjenna@example.com         883-178-9162x8349        1996-07-27
+372       a77Eca88d9a36C5   Brittney      Norris        Male   albert29@example.com             771-157-8817x42260       1926-12-02
+797       3fEA9f572A3af9D   Tony          Holmes        Male   alecblake@example.org            +1-238-082-1116x730      1949-07-01
+582       8034D6C38d32ceB   Shannon       Marquez       Male   alex20@example.net               (996)003-4293x083        1950-10-25
+159       aDCb1F0eA108aa7   Denise        Hahn          Male   alexagraves@example.com          580-805-3548x8579        1915-04-05
+159       aDCb1F0eA108aa7   Denise        Hahn          Male   alexagraves@example.com          580-805-3548x8579        1915-04-05
+665       edf83d698CAcdD2   Joanne        Moody         Male   alexandersantiago@example.net    4008095210               1939-06-30
+983       af0D77BeEF7A6c8   Damon         Colon         Male   alexisvasquez@example.com        +1-383-643-2061          1995-09-27
+773       5DACBefF884DffE   Bobby         Patterson     Male   alicejoyce@example.net           335-405-4928x873         1963-03-25
+8         fb1BF3FED57E9d7   Doris         Andersen      Male   alicia33@example.org             4709522945               2016-12-02
+8         fb1BF3FED57E9d7   Doris         Andersen      Male   alicia33@example.org             4709522945               2016-12-02
+766       faCaD334e8Eef84   Pam           Jennings      Male   alisha35@example.com             (756)056-8238x253        1912-10-20
+575       1Ce2abB79CA6b40   Perry         Camacho       Male   allentamara@example.net          +1-483-988-6667          1976-06-13
+                                                                                               ▎
+Sort: Email asc | Filter: Sex='^M' | Row: 1/657 Col: 6/9 | Delim: csv  | ✔ Sorted 657 rows
+--- toasts

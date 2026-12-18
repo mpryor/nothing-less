@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 people-1000.csv
+╸━━━━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Index #   User Id           First Name    Last Name     Sex      Email                            Phone                    Date of birth @
+608       CDeF8A60Fb7A1Cc   Meagan        Roth          Female   wilkinsalicia@example.org        (498)760-9791            1955-07-31
+609       E3f1FCb09027344   Lisa          Roy           Male     schroedereileen@example.com      001-843-757-8991x4644    1913-06-22
+610       Ce4A51f46CD8379   Marie         Bautista      Female   smithluis@example.org            945-623-0355             1974-07-01
+611       EF07DC6caA5D31F   Rita          Walsh         Male     udonaldson@example.org           4732944522               1975-07-13
+612       0CfCCfc4617b8fd   Howard        Sosa          Female   joshuawhitehead@example.net      574.033.2464x8931        1929-01-06
+613       EAebe71E9B4F8ca   Kenneth       Middleton     Male     leonard98@example.com            +1-042-341-7882          2019-10-18
+614       59F389BC8b480eC   Katelyn       Burns         Male     johnswesley@example.net          +1-166-938-8350x666      1936-01-08
+615       5f4B1F99D8EfDf1   Douglas       Ellis         Male     zoeknight@example.com            001-296-660-8835x393     1952-09-14     ▁▁
+616       35b3eD70Ba7bfF9   Rickey        Sims          Female   yolanda29@example.net            405-736-1929x0513        1914-12-11     ▁▁
+617       44bCffc462bAA63   Tammy         Delacruz      Female   dwaynemay@example.net            064.875.1370x536         1997-07-22
+618       20E292e52B978EA   Mallory       Warner        Male     migueljordan@example.net         001-035-079-7971         2004-03-15
+619       936CC4d80a9960F   Charlene      Abbott        Female   morganoscar@example.net          381.196.5445x1259        1929-05-22
+620       5E5dbe677C8Da1D   Bailey        Bonilla       Male     bishopdesiree@example.net        888-083-4857x55487       1965-11-29
+621       15AB971997BFF3b   Jody          Carlson       Female   olivia64@example.net             792-307-0981             2017-03-19
+622       BD4D1Ce1cE4daA3   Theresa       Zavala        Female   gallagheraimee@example.net       511-014-2837             1932-11-28
+623       eCD633518f1E6ed   Darlene       Underwood     Female   geoffrey78@example.org           (944)679-9958            1949-01-23
+624       73d4A6193AAEcCC   Amanda        Glover        Female   alexis67@example.org             130-025-6925x8679        1958-12-17
+625       FE85af8035F58c4   Vickie        Mcgee         Female   sierrapearson@example.com        (715)294-1184            2016-03-20
+                                                                                              ▍
+Row: 625/1249 Col: 1/9 | Delim: csv
+--- toasts

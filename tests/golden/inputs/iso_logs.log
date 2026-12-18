@@ -1,0 +1,4 @@
+2024-01-15T10:00:01.123Z INFO  user-service  Login ok user=alice
+2024-01-15T10:00:02.456Z ERROR user-service  Login failed user=bob reason=bad_password
+2024-01-15T10:00:03.789Z INFO  order-service Created order id=42
+2024-01-15T10:00:04.000Z WARN  order-service Slow query ms=900

@@ -1,0 +1,25 @@
+ nless   File  View  Data  Search                                                                                                     ? help
+ 1 📄 wide.csv
+╸━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+       col1         col2         col3         col4         col5         col6         col7         col8         col9         col10
+_0     value0_1     value0_2     value0_3     value0_4     value0_5     value0_6     value0_7     value0_8     value0_9     value0_10     ▁▁
+_0     value1_1     value1_2     value1_3     value1_4     value1_5     value1_6     value1_7     value1_8     value1_9     value1_10
+_0     value2_1     value2_2     value2_3     value2_4     value2_5     value2_6     value2_7     value2_8     value2_9     value2_10
+_0     value3_1     value3_2     value3_3     value3_4     value3_5     value3_6     value3_7     value3_8     value3_9     value3_10
+_0     value4_1     value4_2     value4_3     value4_4     value4_5     value4_6     value4_7     value4_8     value4_9     value4_10
+_0     value5_1     value5_2     value5_3     value5_4     value5_5     value5_6     value5_7     value5_8     value5_9     value5_10
+_0     value6_1     value6_2     value6_3     value6_4     value6_5     value6_6     value6_7     value6_8     value6_9     value6_10
+_0     value7_1     value7_2     value7_3     value7_4     value7_5     value7_6     value7_7     value7_8     value7_9     value7_10
+_0     value8_1     value8_2     value8_3     value8_4     value8_5     value8_6     value8_7     value8_8     value8_9     value8_10
+_0     value9_1     value9_2     value9_3     value9_4     value9_5     value9_6     value9_7     value9_8     value9_9     value9_10
+0_0    value10_1    value10_2    value10_3    value10_4    value10_5    value10_6    value10_7    value10_8    value10_9    value10_10
+1_0    value11_1    value11_2    value11_3    value11_4    value11_5    value11_6    value11_7    value11_8    value11_9    value11_10
+2_0    value12_1    value12_2    value12_3    value12_4    value12_5    value12_6    value12_7    value12_8    value12_9    value12_10
+3_0    value13_1    value13_2    value13_3    value13_4    value13_5    value13_6    value13_7    value13_8    value13_9    value13_10
+4_0    value14_1    value14_2    value14_3    value14_4    value14_5    value14_6    value14_7    value14_8    value14_9    value14_10
+5_0    value15_1    value15_2    value15_3    value15_4    value15_5    value15_6    value15_7    value15_8    value15_9    value15_10
+6_0    value16_1    value16_2    value16_3    value16_4    value16_5    value16_6    value16_7    value16_8    value16_9    value16_10
+7_0    value17_1    value17_2    value17_3    value17_4    value17_5    value17_6    value17_7    value17_8    value17_9    value17_10
+                                                ▌
+Row: 1/200 Col: 11/30 | Delim: csv
+--- toasts

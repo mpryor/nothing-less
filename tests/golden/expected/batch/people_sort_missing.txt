@@ -1,0 +1,2 @@
+--- stderr: nless: no column named 'Nope' (columns: Index, User Id, First Name, Last Name, Sex, Email, Phone, Date of birth, Job Title)
+--- exit: 1

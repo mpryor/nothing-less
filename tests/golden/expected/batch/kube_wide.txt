@@ -1,0 +1,6 @@
+NAME,READY,STATUS,RESTARTS,AGE,IP,NODE
+web-1,1/1,Running,0,5d,10.0.0.1,node-a
+web-2,1/1,Running,0,5d,10.0.0.2,node-b
+batch-job-xyz,0/1,Completed,0,1h,<none>,node-a
+--- stderr: 
+--- exit: 0
