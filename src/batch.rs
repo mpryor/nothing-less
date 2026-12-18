@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
 use fancy_regex::Regex;
+use rayon::prelude::*;
 
 use crate::cli::Options;
 use crate::delimiter::{
@@ -153,19 +154,28 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 }
                 None => 0,
             };
-            let (mut rows, mut left_out, mut first) = (vec![], 0usize, 0usize);
-            for (i, l) in lines.iter().enumerate().skip(start) {
-                if py_strip(l).is_empty() {
-                    continue;
-                }
-                match sp.split(l) {
-                    Some(c) if c.len() == names.len() => {
-                        rows.push(c.into_iter().map(Cow::into_owned).collect())
+            let parsed: Vec<Result<Option<Vec<String>>, usize>> = lines[start.min(lines.len())..]
+                .par_iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    if py_strip(l).is_empty() {
+                        return Ok(None);
                     }
-                    _ => {
+                    match sp.split(l) {
+                        Some(c) if c.len() == names.len() => Ok(Some(c.into_iter().map(Cow::into_owned).collect())),
+                        _ => Err(start + i + 1),
+                    }
+                })
+                .collect();
+            let (mut rows, mut left_out, mut first) = (Vec::with_capacity(parsed.len()), 0usize, 0usize);
+            for p in parsed {
+                match p {
+                    Ok(Some(r)) => rows.push(r),
+                    Ok(None) => {}
+                    Err(line) => {
                         left_out += 1;
                         if first == 0 {
-                            first = i + 1;
+                            first = line;
                         }
                     }
                 }
@@ -235,7 +245,7 @@ fn transform(opts: &Options, names: &[String], mut rows: Vec<Vec<String>>) -> Re
     let sort = opts.sort_by.as_ref().map(|(n, d)| col(n).map(|i| (i, *d))).transpose()?;
 
     if !filters.is_empty() {
-        rows.retain(|r| {
+        let keep: Vec<bool> = rows.par_iter().map(|r| {
             filters.iter().all(|(idx, re, exclude)| {
                 let hit = |c: &String| re.is_match(c).unwrap_or(false);
                 let m = match idx {
@@ -244,7 +254,9 @@ fn transform(opts: &Options, names: &[String], mut rows: Vec<Vec<String>>) -> Re
                 };
                 m != *exclude
             })
-        });
+        }).collect();
+        let mut it = keep.into_iter();
+        rows.retain(|_| it.next().unwrap_or(false));
     }
     if !keys.is_empty() {
         let mut seen = ahash::AHashSet::new();
@@ -258,14 +270,14 @@ fn transform(opts: &Options, names: &[String], mut rows: Vec<Vec<String>>) -> Re
         let ty = infer_column_type(&sample, 0.8);
         let hint = if ty == ColumnType::Datetime { detect_datetime_format(&sample, 0.7) } else { None };
         let mut keyed: Vec<_> = rows
-            .into_iter()
+            .into_par_iter()
             .map(|r| (sort_key(r.get(i).map(String::as_str).unwrap_or(""), Some(ty), hint.as_ref()), r))
             .collect();
         // sorted(reverse=True) keeps equal keys in their first order.
         if desc {
-            keyed.sort_by(|a, b| b.0.cmp(&a.0));
+            keyed.par_sort_by(|a, b| b.0.cmp(&a.0));
         } else {
-            keyed.sort_by(|a, b| a.0.cmp(&b.0));
+            keyed.par_sort_by(|a, b| a.0.cmp(&b.0));
         }
         rows = keyed.into_iter().map(|(_, r)| r).collect();
     }

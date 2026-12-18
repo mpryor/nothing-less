@@ -28,6 +28,9 @@ mod timefmt;
 mod types;
 mod ui;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::io::IsTerminal;
 
 use clap::Parser;
