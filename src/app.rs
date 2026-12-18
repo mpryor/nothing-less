@@ -774,7 +774,19 @@ impl App {
             TermEvent::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
             TermEvent::Mouse(m) => self.on_mouse(m),
             TermEvent::Resize(w, h) => self.size = (w, h),
+            TermEvent::Paste(text) => self.on_paste(&text),
             _ => {}
+        }
+    }
+
+    /// Bracketed paste: into the prompt, or the select popup's filter; the
+    /// first line only, as Textual's Input takes it.
+    fn on_paste(&mut self, text: &str) {
+        if let Some(p) = self.prompt.as_mut() {
+            p.input.paste(text);
+        } else if let Some(s) = self.select.as_mut() {
+            s.filter.push_str(text.split(['\r', '\n']).next().unwrap_or(""));
+            s.sel = 0;
         }
     }
 

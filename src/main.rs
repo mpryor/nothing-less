@@ -88,15 +88,15 @@ fn run_tui(app: &mut app::App, stdout_tty: bool) -> std::io::Result<()> {
         Box::new(std::fs::OpenOptions::new().write(true).open("/dev/tty")?)
     };
     let mut term = ratatui::Terminal::new(CrosstermBackend::new(out))?;
-    execute!(term.backend_mut(), terminal::EnterAlternateScreen, event::EnableMouseCapture)?;
+    execute!(term.backend_mut(), terminal::EnterAlternateScreen, event::EnableMouseCapture, event::EnableBracketedPaste)?;
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = terminal::disable_raw_mode();
-        let _ = execute!(std::io::stderr(), terminal::LeaveAlternateScreen, event::DisableMouseCapture);
+        let _ = execute!(std::io::stderr(), terminal::LeaveAlternateScreen, event::DisableMouseCapture, event::DisableBracketedPaste);
         prev(info);
     }));
     let r = app.run_loop(&mut term);
-    let _ = execute!(term.backend_mut(), event::DisableMouseCapture, terminal::LeaveAlternateScreen);
+    let _ = execute!(term.backend_mut(), event::DisableBracketedPaste, event::DisableMouseCapture, terminal::LeaveAlternateScreen);
     let _ = terminal::disable_raw_mode();
     let _ = term.show_cursor();
     r
