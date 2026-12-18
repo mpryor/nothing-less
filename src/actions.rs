@@ -770,21 +770,27 @@ pub fn perform_search(app: &mut App, value: &str) {
     let Some(t) = app.cur_tab() else { return };
     let Some(b) = t.buf.as_ref() else { return };
     let d = app.data_of(t);
-    let matches = find_matches(b, d, &re);
-    let s = Search { pattern: value.to_string(), re, matches, idx: None };
+    let s = Search::new(value, re, b, d);
     with_tab(app, |t| t.search = Some(s));
     navigate_search(app, 1);
 }
 
+/// Matches in the shown cells, pinned columns left out (as Python's
+/// `fixed_columns`).
 pub fn find_matches(b: &Buffer, d: &Data, re: &fancy_regex::Regex) -> Vec<(usize, usize)> {
+    find_matches_from(b, d, re, 0)
+}
+
+pub fn find_matches_from(b: &Buffer, d: &Data, re: &fancy_regex::Regex, from: usize) -> Vec<(usize, usize)> {
     let vis = b.visible();
-    (0..b.len())
+    let fixed = vis.iter().take_while(|&&c| b.columns[c].pinned).count();
+    (from.min(b.len())..b.len())
         .into_par_iter()
         .with_min_len(4096)
         .flat_map_iter(|i| {
             vis.iter()
                 .enumerate()
-                .filter(|(_, c)| re.is_match(b.cell(d, i, **c).as_ref()).unwrap_or(false))
+                .filter(|(k, c)| *k >= fixed && re.is_match(b.cell(d, i, **c).as_ref()).unwrap_or(false))
                 .map(|(k, _)| (i, k))
                 .collect::<Vec<_>>()
         })
@@ -792,6 +798,10 @@ pub fn find_matches(b: &Buffer, d: &Data, re: &fancy_regex::Regex) -> Vec<(usize
 }
 
 fn navigate_search(app: &mut App, dir: isize) {
+    let (gi, ti) = (app.cur_group, app.groups[app.cur_group].cur);
+    if let Some(t) = app.groups[gi].tabs.get_mut(ti) {
+        t.refresh_search(&app.streams[t.stream].data, true);
+    }
     let Some(t) = app.cur_tab_mut() else { return };
     let Some(s) = t.search.as_mut() else {
         app.notify("No search results.", Severity::Warning);

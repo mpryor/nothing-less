@@ -322,6 +322,10 @@ pub struct Buffer {
     pub seen: usize,
     /// Rows parsed and kept (before filters), for the status bar.
     pub skipped_by_window: usize,
+    /// Bumped whenever the view may have changed (search matches follow it).
+    pub version: u64,
+    /// Bumped by every full rebuild (a search starts over from the top).
+    pub generation: u64,
 }
 
 impl Buffer {
@@ -1206,6 +1210,8 @@ impl Buffer {
 
     /// Python's full rebuild, from every parsed row.
     pub fn rebuild(&mut self, d: &Data) {
+        self.version += 1;
+        self.generation += 1;
         self.extend_caches(d);
         let n = d.tables[self.table].rows();
         let rows = self.filter_rows(d, 0, n);
@@ -1265,6 +1271,7 @@ impl Buffer {
         if n == self.seen {
             return;
         }
+        self.version += 1;
         if self.window.is_some() || n < self.seen {
             // a window moves with the clock or the newest row
             return self.rebuild(d);

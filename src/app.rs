@@ -60,6 +60,56 @@ pub struct Search {
     /// (shown row, visible column index)
     pub matches: Vec<(usize, usize)>,
     pub idx: Option<usize>,
+    /// The view the matches were found in: buffer version, visible columns.
+    pub sig: (u64, Vec<usize>),
+    pub generation: u64,
+    /// Rows the view had when the matches were found.
+    pub rows: usize,
+    pub at: Instant,
+}
+
+impl Search {
+    pub fn new(pattern: &str, re: fancy_regex::Regex, b: &Buffer, d: &Data) -> Search {
+        let matches = crate::actions::find_matches(b, d, &re);
+        Search {
+            pattern: pattern.to_string(),
+            re,
+            matches,
+            idx: None,
+            sig: (b.version, b.visible()),
+            generation: b.generation,
+            rows: b.len(),
+            at: Instant::now(),
+        }
+    }
+
+    pub fn stale(&self, b: &Buffer) -> bool {
+        self.sig.0 != b.version || self.sig.1 != b.visible()
+    }
+
+    /// Find the matches again in the view as it is now.
+    pub fn refresh(&mut self, b: &Buffer, d: &Data) {
+        // rows only appended (no sort, no groups, same rebuild): look at the new ones
+        let appended = self.generation == b.generation
+            && self.sig.1 == b.visible()
+            && b.sort.is_none()
+            && b.view.groups.is_none()
+            && b.len() >= self.rows;
+        if appended {
+            let more = crate::actions::find_matches_from(b, d, &self.re, self.rows);
+            self.matches.extend(more);
+        } else {
+            self.matches = crate::actions::find_matches(b, d, &self.re);
+        }
+        self.rows = b.len();
+        self.sig = (b.version, b.visible());
+        self.at = Instant::now();
+        if std::mem::replace(&mut self.generation, b.generation) != b.generation
+            || self.idx.is_some_and(|i| i >= self.matches.len())
+        {
+            self.idx = None;
+        }
+    }
 }
 
 pub struct Tab {
@@ -144,7 +194,26 @@ impl Tab {
         t.tailing = self.tailing;
         t.fresh_since = self.fresh_since;
         t.column_history = self.column_history.clone();
+        t.search = self.search.clone().map(|mut s| {
+            s.sig.0 = u64::MAX;
+            s.generation = u64::MAX;
+            s
+        });
         t
+    }
+
+    /// Bring the search matches up to date with the view; while data
+    /// streams in, at most four times a second.  Returns whether it waited.
+    pub fn refresh_search(&mut self, d: &Data, force: bool) -> bool {
+        let (Some(s), Some(b)) = (self.search.as_mut(), self.buf.as_ref()) else { return false };
+        if !s.stale(b) {
+            return false;
+        }
+        if !force && s.at.elapsed() < Duration::from_millis(250) {
+            return true;
+        }
+        s.refresh(b, d);
+        false
     }
 
     pub fn flash(&mut self, msg: impl Into<String>) {
@@ -1068,6 +1137,7 @@ impl App {
             self.size = (s.width, s.height);
         }
         let mut last_draw = Instant::now() - Duration::from_secs(1);
+        let mut search_wait = false;
         let mut last_spin = Instant::now();
         let mut last_roll = Instant::now();
         while !self.quit {
@@ -1105,9 +1175,18 @@ impl App {
             }
             if self.dirty && last_draw.elapsed() >= Duration::from_millis(16) {
                 self.ensure_widths();
+                let (gi, ti) = (self.cur_group, self.groups[self.cur_group].cur);
+                if let Some(t) = self.groups[gi].tabs.get_mut(ti) {
+                    if t.refresh_search(&self.streams[t.stream].data, false) {
+                        search_wait = true;
+                    }
+                }
                 term.draw(|f| crate::ui::draw(f, self)).map_err(|e| std::io::Error::other(e.to_string()))?;
                 self.dirty = false;
                 last_draw = Instant::now();
+                if std::mem::take(&mut search_wait) {
+                    self.dirty = true;
+                }
             }
         }
         for s in self.streams.iter_mut() {

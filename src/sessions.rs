@@ -1123,8 +1123,7 @@ pub fn apply_state(t: &mut Tab, d: &mut Data, s: &BufferState, notes: &mut Notes
     t.widths_valid = false;
     if let Some(p) = s.search_term.as_deref().filter(|p| !p.is_empty()) {
         if let Ok(re) = FRegex::new(&format!("(?i){}", py_regex(p))) {
-            let matches = crate::actions::find_matches(b, d, &re);
-            t.search = Some(Search { pattern: p.to_string(), re, matches, idx: None });
+            t.search = Some(Search::new(p, re, b, d));
         }
     }
     if s.cursor_row != 0 || s.cursor_column != 0 {
