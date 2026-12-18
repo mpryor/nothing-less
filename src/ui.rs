@@ -152,8 +152,16 @@ fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
             spans.push(Span::raw("   "));
             x += 3;
         }
-        let name = group_label(app, g);
-        let (text, style) = if i == app.cur_group {
+        let mut name = group_label(app, g);
+        // `_tick_group_bar`: the current group's ⏵ blinks every 0.8 s
+        // while it streams, a figure space in its off beat.
+        if i == app.cur_group && app.groups.len() > 1 && (app.frame / 8) % 2 == 1 {
+            if let Some(r) = name.strip_prefix('⏵') {
+                name = format!("\u{2007}{r}");
+            }
+        }
+        let current = i == app.cur_group;
+        let (text, style) = if current {
             (format!("[{name}]"), Style::default().fg(accent).add_modifier(Modifier::BOLD))
         } else {
             (name, Style::default().fg(muted))
@@ -161,7 +169,7 @@ fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
         let w = text.width() as u16;
         hits.groups.push((x, x + w, i));
         let hovered = HOVER.with(|h| h.get()).is_some_and(|(hx, hy)| hy == inner.y && hx >= x && hx < x + w);
-        let style = if hovered { style.add_modifier(Modifier::REVERSED) } else { style };
+        let style = if hovered && !current { style.add_modifier(Modifier::REVERSED) } else { style };
         x += w;
         spans.push(Span::styled(text, style));
     }

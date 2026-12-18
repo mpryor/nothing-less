@@ -1448,7 +1448,12 @@ impl App {
                     self.caption = None;
                     self.dirty = true;
                 }
-                if before != self.toasts.len()
+                let blink = self.frame % 8 == 0
+                    && self.groups.len() > 1
+                    && self.groups[self.cur_group].name.starts_with('⏵')
+                    && self.streams.get(self.groups[self.cur_group].stream).is_some_and(|s| !s.done);
+                if blink
+                    || before != self.toasts.len()
                     || self.cur_tab().is_some_and(|t| t.flash.is_some() || t.buf.is_none())
                 {
                     self.dirty = true;
