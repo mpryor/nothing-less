@@ -44,6 +44,14 @@ fn main() {
             std::process::exit(code);
         }
     };
+    // Python opens the files before anything else and exits on the first
+    // that cannot be read.
+    for f in opts.filename.iter().chain(&opts.filenames) {
+        if let Err(m) = check_readable(f) {
+            eprintln!("nless: {m}");
+            std::process::exit(1);
+        }
+    }
     if opts.batch(std::io::stdout().is_terminal()) {
         if let Err(batch::Fatal(m)) = batch::run(&opts) {
             eprintln!("{m}");
@@ -92,4 +100,28 @@ fn run_tui(app: &mut app::App, stdout_tty: bool) -> std::io::Result<()> {
     let _ = terminal::disable_raw_mode();
     let _ = term.show_cursor();
     r
+}
+
+/// The `OSError` Python's `open()` would raise, as `str()` shows it.
+fn check_readable(path: &str) -> Result<(), String> {
+    let expanded = if let Some(rest) = path.strip_prefix("~/") {
+        format!("{}/{rest}", std::env::var("HOME").unwrap_or_default())
+    } else {
+        path.to_string()
+    };
+    let err = |code: i32, msg: &str| Err(format!("[Errno {code}] {msg}: {}", batch::py_repr(path)));
+    match std::fs::File::open(&expanded) {
+        Ok(f) => {
+            if f.metadata().is_ok_and(|m| m.is_dir()) {
+                return err(21, "Is a directory");
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let code = e.raw_os_error().unwrap_or(0);
+            let text = e.to_string();
+            let msg = text.split(" (os error").next().unwrap_or(&text).to_string();
+            err(code, &msg)
+        }
+    }
 }
