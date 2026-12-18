@@ -3,6 +3,8 @@
 //!
 //! The preview is a tab of its own over a copy of the first lines, drawn in
 //! place of the current tab. The tab itself is not touched until Enter.
+//! The `d` prompt has the same for splitting a column, over the rows around
+//! the cursor.
 
 use std::collections::HashMap;
 
@@ -214,8 +216,84 @@ pub fn chosen(app: &mut App, v: &str) {
     }
 }
 
+/// What the `d` prompt would split the column by on Enter, and whether it
+/// is a highlighted suggestion.  While the groups of a regex are being
+/// named, the regex with the names so far.
+fn column_value(app: &App) -> Option<(String, bool)> {
+    let p = app.prompt.as_ref()?;
+    if p.id == "regex_wizard_name_input" {
+        let w = app.wizard.as_ref().filter(|w| w.context == "column_delimiter")?;
+        return Some((crate::screens::inject_group_names(&w.original, &w.names), false));
+    }
+    if p.id != "column_delimiter_input" {
+        return None;
+    }
+    if let Some(item) = p.input.highlight().and_then(|i| p.input.items().get(i)) {
+        return Some((item.clone(), true));
+    }
+    let v = p.input.text();
+    // Letters are the start of a format's name more often than a delimiter:
+    // do not split on the `h` of `haproxy`.
+    let word = v.chars().any(char::is_alphanumeric) && v.chars().all(|c| c.is_alphanumeric() || c == ' ');
+    let known = || lf::is_delimiter_word(v) || lf::by_name(v.trim()).is_some();
+    (!v.is_empty() && (!word || known())).then(|| (v.to_string(), false))
+}
+
+/// Show the column split that the `d` prompt would make.
+fn refresh_column(app: &mut App, value: String, highlighted: bool) {
+    let Some(t) = app.cur_tab() else { return };
+    let n = t.buf.as_ref().map_or(0, |b| b.len()).min(PREVIEW);
+    let key = (t.pane_id, format!("\u{1}{value}"), n);
+    if app.preview.as_ref().is_some_and(|p| p.key == key) {
+        return;
+    }
+    let shown = match build_column(app, &value) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            // half a regex is no news to who is typing it
+            if let Some(e) = e.filter(|_| highlighted) {
+                app.cur_tab_mut().unwrap().flash(e);
+            }
+            None
+        }
+    };
+    app.preview = Some(Preview { key, shown });
+}
+
+/// The split on a copy of the rows around the cursor, or why there is none.
+fn build_column(app: &App, value: &str) -> Result<(Tab, Data), Option<String>> {
+    let cols = crate::actions::column_split(app, value)?;
+    let t = app.cur_tab().ok_or(None)?;
+    let buf = t.buf.as_ref().ok_or(None)?;
+    let total = buf.len();
+    let from = t.row.saturating_sub(PREVIEW / 2).min(total.saturating_sub(PREVIEW));
+    let to = total.min(from + PREVIEW);
+    let (b, d) = buf.excerpt(app.data_of(t), from, to).ok_or(None)?;
+
+    let mut tab = Tab::new_pub(t.pane_id, t.name.clone(), t.stream, 0, t.parse.merged);
+    tab.parse = t.parse.clone();
+    tab.buf = Some(b);
+    (tab.row, tab.col) = (t.row.saturating_sub(from), t.col);
+    (tab.scroll_y, tab.scroll_x) = (t.scroll_y.saturating_sub(from), t.scroll_x);
+    tab.highlights = t.highlights.clone();
+    tab.agent_created = t.agent_created;
+    let names = crate::actions::insert_derived(&mut tab, cols)?;
+    let b = tab.buf.as_mut().unwrap();
+    b.columns_added(&d);
+    let new: Vec<usize> = names.iter().filter_map(|n| b.col_index(n)).collect();
+    if !(0..b.len()).any(|i| new.iter().any(|&c| !b.cell(&d, i, c).is_empty())) {
+        return Err(Some("It matches none of the rows around the cursor".into()));
+    }
+    let what = if new.len() == 1 { "1 new column".to_string() } else { format!("{} new columns", new.len()) };
+    tab.flash(if total > PREVIEW { format!("Preview of {PREVIEW} rows: {what}") } else { format!("Preview: {what}") });
+    Ok((tab, d))
+}
+
 /// Bring the preview in line with the highlighted option.
 pub fn refresh(app: &mut App) {
+    if let Some((value, highlighted)) = column_value(app) {
+        return refresh_column(app, value, highlighted);
+    }
     let value = app.select.as_ref().filter(|s| s.id == SELECT).and_then(|s| {
         let i = *s.shown().get(s.sel)?;
         (!s.is_sep(i)).then(|| s.options[i].1.clone())

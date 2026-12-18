@@ -610,7 +610,9 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
     if let Some(cc) = cur_c.filter(|_| !t.free_scroll) {
         if let Some(k) = scroll.iter().position(|&c| c == cc) {
             let (x0, x1) = (xs[k], xs[k] + width_of(cc) + SEP);
-            if x0 < t.scroll_x {
+            if std::mem::take(&mut t.show_from_cursor) {
+                t.scroll_x = x0.min(acc.saturating_sub(avail));
+            } else if x0 < t.scroll_x {
                 t.scroll_x = x0;
             } else if x1 > t.scroll_x + avail {
                 t.scroll_x = x1.saturating_sub(avail).min(x0);

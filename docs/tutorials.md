@@ -354,6 +354,8 @@ Tools such as `stern` put the pod and container in front of each log line. Split
 2. Move to `message` and press `d`. The log formats that match its values come first, with a confidence
 3. Choose one, such as **HAProxy HTTP**, or type its name. Your saved formats are there too
 
+As you move through the suggestions, or type a delimiter or regex, the table shows the rows around the cursor the way it would split them. Nothing changes until you press ++enter++.
+
 `message` stays, so lines the format does not match are still there, with the new columns empty. A new column whose name is taken gets the split column's name in front, such as `message.status`.
 
 ---

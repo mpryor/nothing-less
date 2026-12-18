@@ -487,6 +487,89 @@ mod streaming {
         assert_eq!((l.columns(0), l.tab(0).row), (before, 300));
     }
 
+    /// The `d` prompt shows the split it would make, on the rows in view.
+    #[test]
+    fn the_column_prompt_previews() {
+        let mut l = live(&["-d", ","]);
+        let mut lines = vec!["id,team,path".to_string()];
+        lines.extend((0..1000).map(|i| format!("{i},{},/p{i}/q r", if i % 2 == 0 { "red" } else { "blue" })));
+        l.feed(&lines);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        let typed = |l: &mut Live, s: &str| {
+            l.app.on_event(crossterm::event::Event::Paste(s.to_string()));
+            crate::layout::refresh(&mut l.app);
+        };
+        // the names after the first three, and the cursor row
+        let shown = |l: &Live| {
+            let (t, d) = l.app.preview.as_ref()?.shown.as_ref()?;
+            let b = t.buf.as_ref().unwrap();
+            let vis = b.visible();
+            Some((
+                vis[3..].iter().map(|&c| b.columns[c].name.clone()).collect::<Vec<_>>(),
+                vis.iter().map(|&c| b.cell(d, t.row, c).into_owned()).collect::<Vec<_>>(),
+                b.len(),
+            ))
+        };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let before = l.columns(0);
+        l.app.cur_tab_mut().unwrap().row = 700;
+        key(&mut l, "$");
+        key(&mut l, "d");
+        assert_eq!(shown(&l), None, "opening the prompt changes nothing");
+        // half a regex, then a whole one
+        typed(&mut l, r"/(\w+");
+        assert_eq!(shown(&l), None);
+        typed(&mut l, r")/(?P<rest>.*)");
+        let split = s(&["700", "red", "/p700/q r", "p700", "q r"]);
+        assert_eq!(shown(&l), Some((s(&["path-1", "rest"]), split.clone(), 200)));
+        assert_eq!((l.columns(0), l.rows(0).len()), (before.clone(), 1000));
+        // naming its group keeps the preview
+        key(&mut l, "enter");
+        assert_eq!(shown(&l).unwrap().1, split);
+        key(&mut l, "escape");
+        key(&mut l, "escape");
+        assert!(l.app.preview.is_none());
+        assert_eq!((l.columns(0), l.tab(0).row), (before, 700));
+        // matches nothing; the start of a name; a delimiter
+        for (v, parts) in [(r"(\d+)zzz", None), ("q", None), ("/", Some(s(&["path-1", "path-2", "path-3"])))] {
+            key(&mut l, "d");
+            typed(&mut l, v);
+            assert_eq!(shown(&l).map(|s| s.0), parts, "{v}");
+            key(&mut l, "escape");
+            key(&mut l, "escape");
+        }
+        // a highlighted suggestion, without typing
+        key(&mut l, "d");
+        let at = l.app.prompt.as_ref().unwrap().input.items().iter().position(|i| i == "space").unwrap();
+        for _ in 0..=at {
+            key(&mut l, "down");
+        }
+        assert_eq!(shown(&l).unwrap().1[3..], s(&["/p700/q", "r"]));
+        key(&mut l, "escape");
+        key(&mut l, "escape");
+        // a sorted and grouped view keeps its order, counts and aggregates
+        l.app.in_place(|t, _| {
+            let b = t.buf.as_mut().unwrap();
+            b.toggle_unique("team");
+            b.sort = Some(("team".into(), false));
+        });
+        let rows = l.rows(0);
+        l.app.cur_tab_mut().unwrap().row = 1;
+        key(&mut l, "$");
+        key(&mut l, "d");
+        typed(&mut l, r"(?P<a>\w)(?P<b>.*)");
+        let got = shown(&l).unwrap();
+        assert_eq!(rows[1], ["500", "red"]);
+        assert_eq!((got.1, got.2), (s(&["500", "red", "r", "ed"]), 2));
+        key(&mut l, "enter");
+        l.turn();
+        assert!(l.app.preview.is_none());
+        assert_eq!(l.columns(0).iter().filter(|c| *c == "a" || *c == "b").count(), 2);
+    }
+
     /// A stack trace early on must not replace a detected log format.
     #[test]
     fn a_log_format_survives_an_early_stack_trace() {

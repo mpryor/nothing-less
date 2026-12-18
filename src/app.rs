@@ -162,6 +162,9 @@ pub struct Tab {
     pub col: usize,
     pub scroll_y: usize,
     pub scroll_x: usize,
+    /// Columns were added: scroll so that the cursor column, the first of
+    /// them, is as far left as it goes.
+    pub show_from_cursor: bool,
     /// Raw view: (rows measured, widest line), for the horizontal scrollbar.
     pub raw_w: (usize, usize),
     /// The view was scrolled away from the cursor (a scrollbar click); the next key brings it back.
@@ -217,6 +220,7 @@ impl Tab {
             col: 0,
             scroll_y: 0,
             scroll_x: 0,
+            show_from_cursor: false,
             raw_w: (0, 0),
             free_scroll: false,
             tailing: false,

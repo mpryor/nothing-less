@@ -924,31 +924,40 @@ fn add_derived_columns(app: &mut App, cols: Vec<(String, Derive)>) -> Result<Vec
         return Err("No column selected for delimiting".into());
     }
     let saved = t.buf.as_ref().unwrap().columns.clone();
+    let mut added = Ok(vec![]);
+    app.in_place(|t, _| {
+        t.column_history.push(saved);
+        added = insert_derived(t, cols);
+    });
+    added
+}
+
+/// Put derived columns after the others and the cursor on the first, up to
+/// one that cannot be added.  Their cells are left to be worked out.
+pub fn insert_derived(t: &mut Tab, cols: Vec<(String, Derive)>) -> Result<Vec<String>, String> {
     let mut names = vec![];
     let mut err = None;
     let mut first = None;
-    app.in_place(|t, _| {
-        t.column_history.push(saved);
-        let b = t.buf.as_mut().unwrap();
-        // new columns go at the end, before the arrival column (as Python does)
-        let mut at = b.columns.iter().map(|c| c.render).filter(|&r| r != FAR_RIGHT).max().map_or(0, |r| r + 1);
-        for (name, der) in cols {
-            match b.add_derived(&name, der, at) {
-                Ok(i) => {
-                    names.push(b.columns[i].name.clone());
-                    first.get_or_insert(at);
-                }
-                Err(e) => {
-                    err = Some(e);
-                    break;
-                }
+    let b = t.buf.as_mut().unwrap();
+    // new columns go at the end, before the arrival column (as Python does)
+    let mut at = b.columns.iter().map(|c| c.render).filter(|&r| r != FAR_RIGHT).max().map_or(0, |r| r + 1);
+    for (name, der) in cols {
+        match b.add_derived(&name, der, at) {
+            Ok(i) => {
+                names.push(b.columns[i].name.clone());
+                first.get_or_insert(at);
             }
-            at += 1;
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
         }
-        if let Some(f) = first {
-            t.col = b.visible().iter().position(|&c| b.columns[c].render == f).unwrap_or(t.col);
-        }
-    });
+        at += 1;
+    }
+    if let Some(f) = first {
+        t.col = b.visible().iter().position(|&c| b.columns[c].render == f).unwrap_or(t.col);
+        t.show_from_cursor = true;
+    }
     match err {
         Some(e) => Err(e),
         None => Ok(names),
@@ -970,23 +979,28 @@ static KV_RE: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new
     fancy_regex::Regex::new(r#"(\w[\w.-]*)=([^,|;\s]+|"[^"]*"|'[^']*')"#).unwrap()
 });
 
-/// Split the cursor column with a log format. Values it does not match keep
-/// their own column and leave the new ones empty.
-fn apply_column_format(app: &mut App, f: &crate::logformats::LogFormat) {
-    let Some(col) = cursor_name(app) else {
-        app.notify("No column selected for delimiting", Severity::Error);
-        return;
-    };
+/// The columns a split makes, and for a plain delimiter the parts of the
+/// cell under the cursor.
+type Split = (Vec<(String, Derive)>, Vec<String>);
+
+const NO_COLUMN: &str = "No column selected for delimiting";
+
+/// The columns `v`, as typed at the `d` prompt, would add.
+pub fn column_split(app: &App, v: &str) -> Result<Vec<(String, Derive)>, String> {
+    match crate::logformats::by_name(v.trim()) {
+        Some(f) => format_split(app, &f),
+        None => delimiter_split(app, v).map(|s| s.0),
+    }
+}
+
+/// The columns a log format makes of the cursor column. Values it does not
+/// match keep their own column and leave the new ones empty.
+fn format_split(app: &App, f: &crate::logformats::LogFormat) -> Result<Vec<(String, Derive)>, String> {
+    let col = cursor_name(app).ok_or(NO_COLUMN)?;
     // a format matches from the start of the value, as it does for lines
     let pattern = format!("^(?:{})", f.pattern);
-    let re = match fancy_regex::Regex::new(&crate::delimiter::to_rust_regex(&pattern)) {
-        Ok(re) => Arc::new(re),
-        Err(e) => {
-            app.notify(format!("Regex error: {e}"), Severity::Error);
-            return;
-        }
-    };
-    let matches = crate::layout::matches_column(app, f);
+    let re = fancy_regex::Regex::new(&crate::delimiter::to_rust_regex(&pattern)).map_err(|e| format!("Regex error: {e}"))?;
+    let re = Arc::new(re);
     let b = app.cur_tab().unwrap().buf.as_ref().unwrap();
     let mut cols: Vec<(String, Derive)> = vec![];
     for (i, n) in re.capture_names().enumerate().skip(1) {
@@ -1002,8 +1016,15 @@ fn apply_column_format(app: &mut App, f: &crate::logformats::LogFormat) {
         }
         cols.push((name, Derive::Regex { column: col.clone(), re: re.clone(), group: i, pattern: pattern.clone() }));
     }
-    let n = cols.len();
-    match add_derived_columns(app, cols) {
+    Ok(cols)
+}
+
+fn apply_column_format(app: &mut App, f: &crate::logformats::LogFormat) {
+    let col = cursor_name(app).unwrap_or_default();
+    let matches = crate::layout::matches_column(app, f);
+    let cols = format_split(app, f);
+    let n = cols.as_ref().map_or(0, |c| c.len());
+    match cols.and_then(|c| add_derived_columns(app, c)) {
         Err(e) => app.notify(e, Severity::Error),
         Ok(_) if !matches => {
             app.notify(format!("\"{}\" matched none of the values looked at in \"{col}\"", f.name), Severity::Warning)
@@ -1012,11 +1033,8 @@ fn apply_column_format(app: &mut App, f: &crate::logformats::LogFormat) {
     }
 }
 
-pub fn apply_column_delimiter(app: &mut App, v: &str) {
-    let Some(col) = cursor_name(app) else {
-        app.notify("No column selected for delimiting", Severity::Error);
-        return;
-    };
+fn delimiter_split(app: &App, v: &str) -> Result<Split, String> {
+    let col = cursor_name(app).ok_or(NO_COLUMN)?;
     let cell = app.cell_at_cursor().unwrap_or_default();
     let mut literal: Vec<String> = vec![];
     let cols: Vec<(String, Derive)> = if v == "json" {
@@ -1024,10 +1042,7 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
         let keys: Vec<String> = match &parsed {
             Some(serde_json::Value::Object(m)) => m.keys().cloned().collect(),
             Some(serde_json::Value::Array(a)) => (0..a.len()).map(|i| i.to_string()).collect(),
-            _ => {
-                app.notify("Selected cell does not contain a JSON object or array", Severity::Error);
-                return;
-            }
+            _ => return Err("Selected cell does not contain a JSON object or array".into()),
         };
         keys.into_iter()
             .map(|k| (format!("{col}.{k}"), Derive::Json { column: col.clone(), path: vec![k] }))
@@ -1039,18 +1054,11 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
             .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
             .collect();
         if keys.len() < 2 {
-            app.notify("Cell does not contain key=value pairs", Severity::Error);
-            return;
+            return Err("Cell does not contain key=value pairs".into());
         }
         keys.into_iter().map(|k| (k.clone(), Derive::Kv { column: col.clone(), key: k })).collect()
     } else if let Some(re) = regex_with_groups(v) {
-        let re = match re {
-            Ok(r) => r,
-            Err(e) => {
-                app.notify(format!("Regex error: {e}"), Severity::Error);
-                return;
-            }
-        };
+        let re = re.map_err(|e| format!("Regex error: {e}"))?;
         let names: Vec<Option<String>> = re.capture_names().skip(1).map(|n| n.map(str::to_string)).collect();
         let re = Arc::new(re);
         names
@@ -1061,24 +1069,29 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
             })
             .collect()
     } else {
-        let d = match crate::ingest::parse_delimiter_input(v) {
-            Ok(d) => d,
-            Err(e) => {
-                app.notify(format!("Error splitting cell: {e}"), Severity::Error);
-                return;
-            }
-        };
+        let d = crate::ingest::parse_delimiter_input(v).map_err(|e| format!("Error splitting cell: {e}"))?;
         let sp = Splitter::new(d);
         let parts = sp.split(&cell).map_or(0, |p| p.len());
         if parts < 2 {
-            app.notify("Delimiter did not split cell into multiple parts", Severity::Error);
-            return;
+            return Err("Delimiter did not split cell into multiple parts".into());
         }
         literal = sp.split(&cell).map(|p| p.into_iter().map(|c| c.to_string()).collect()).unwrap_or_default();
         let sp = Arc::new(sp);
         (0..parts)
             .map(|i| (format!("{col}-{}", i + 1), Derive::Split { column: col.clone(), splitter: sp.clone(), index: i }))
             .collect()
+    };
+    Ok((cols, literal))
+}
+
+pub fn apply_column_delimiter(app: &mut App, v: &str) {
+    let col = cursor_name(app).unwrap_or_default();
+    let (cols, literal) = match delimiter_split(app, v) {
+        Ok(s) => s,
+        Err(e) => {
+            app.notify(e, Severity::Error);
+            return;
+        }
     };
     match add_derived_columns(app, cols) {
         Err(e) => app.notify(e, Severity::Error),

@@ -14,6 +14,7 @@ sessions, views and recipes are the same as before.
 - choose any saved format, built-in format or delimiter from one list with `P`, sorted by confidence, with a live preview of the highlighted one
 - offer the prefixes of stern, kubectl, docker compose and CRI logs with `P`, alone and combined with each log format that matches the rest of the line
 - split a single column by a saved or built-in log format with `d`
+- preview the new columns while choosing or typing what to split a column by with `d`, and scroll to them
 - rename the columns of an auto-detected format when saving it
 - detect HAProxy HTTP, HTTPS and TCP logs
 

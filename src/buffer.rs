@@ -147,6 +147,20 @@ impl Column {
         }
     }
 
+    fn without_cells(&self) -> Column {
+        Column {
+            labels: self.labels.clone(),
+            hidden: self.hidden,
+            pinned: self.pinned,
+            detected: self.detected,
+            type_override: self.type_override,
+            hint: self.hint.clone(),
+            substitution: self.substitution.clone(),
+            display_fmt: self.display_fmt.clone(),
+            ..Column::new(self.name.clone(), self.src.clone(), self.render)
+        }
+    }
+
     pub fn effective_type(&self) -> Option<ColumnType> {
         self.type_override.or(self.detected)
     }
@@ -1465,6 +1479,60 @@ impl Buffer {
         }
         self.view.order = order;
         self.view.keys = Some(out_keys);
+    }
+
+    /// Shown rows `from..to` as a buffer over a copy of just their lines,
+    /// for a preview.  It stays as it is: `rebuild` would apply the query
+    /// to these rows alone.
+    pub fn excerpt(&self, d: &Data, from: usize, to: usize) -> Option<(Buffer, Data)> {
+        let t = &d.tables[self.table];
+        let mut lines = Lines::default();
+        lines.sources = d.lines.sources.clone();
+        for i in from..to {
+            let l = t.row_line[self.row_of(i) as usize] as usize;
+            lines.push(d.lines.get(l), d.lines.arrival[l], d.lines.source[l]);
+        }
+        let n = to - from;
+        let plan = (0..n as u32).collect();
+        let mut copy = Data { tables: vec![Table::with_plan(t.splitter.clone(), t.width, plan, n)], lines };
+        copy.catch_up();
+        if copy.tables[0].rows() != n {
+            return None;
+        }
+        let mut b = Buffer {
+            table: 0,
+            columns: self.columns.iter().map(Column::without_cells).collect(),
+            filters: self.filters.clone(),
+            unique: self.unique.clone(),
+            sort: self.sort.clone(),
+            window: self.window.clone(),
+            pivot_hidden: self.pivot_hidden.clone(),
+            view: View { order: (0..n as u32).collect(), groups: None, keys: None, fresh_from: n as u32 },
+            seen: n,
+            ..Default::default()
+        };
+        if let Some(g) = &self.view.groups {
+            let mut few = b.new_groups();
+            few.list = (from..to)
+                .enumerate()
+                .map(|(k, i)| Group { last: k as u32, ..g.list[self.view.order[i] as usize].clone() })
+                .collect();
+            b.view.groups = Some(few);
+        }
+        b.columns_added(&copy);
+        Some((b, copy))
+    }
+
+    /// Work out the cells and types of columns added to an `excerpt`.
+    pub fn columns_added(&mut self, d: &Data) {
+        self.version += 1;
+        self.extend_caches(d);
+        // aggregates are found by their place among the columns
+        let g = self.new_groups();
+        if let Some(old) = &mut self.view.groups {
+            (old.key_cols, old.plan, old.targets) = (g.key_cols, g.plan, g.targets);
+        }
+        self.infer_types(d);
     }
 
     /// A copy for a derived tab: same columns and query, its own view.
