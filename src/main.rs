@@ -37,6 +37,8 @@ mod types;
 mod ui;
 #[cfg(test)]
 mod golden;
+#[cfg(test)]
+mod reconcile;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

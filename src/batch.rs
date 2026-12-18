@@ -33,7 +33,7 @@ pub fn dedup_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 /// Read everything as Python's `readlines()` does (newline left off), BOM dropped.
-fn read_lines(opts: &Options) -> io::Result<Vec<String>> {
+pub(crate) fn read_lines(opts: &Options) -> io::Result<Vec<String>> {
     let mut data = Vec::new();
     match &opts.filename {
         Some(f) if f != "-" => {

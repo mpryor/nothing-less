@@ -13,9 +13,9 @@ use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const SIZE: (u16, u16) = (140, 24);
+pub const SIZE: (u16, u16) = (140, 24);
 
-fn golden_dir() -> PathBuf {
+pub fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("golden")
 }
 
@@ -83,7 +83,7 @@ pub fn read_cases(file: &str) -> Vec<(String, Vec<String>)> {
 }
 
 /// A key token as Textual names it (`enter`, `ctrl+d`, `plus`, `j`, ...).
-fn key_event(tok: &str) -> KeyEvent {
+pub fn key_event(tok: &str) -> KeyEvent {
     let (mods, base) = match tok.strip_prefix("ctrl+") {
         Some(b) => (KeyModifiers::CONTROL, b),
         None => (KeyModifiers::NONE, tok),
@@ -113,11 +113,11 @@ fn key_event(tok: &str) -> KeyEvent {
     KeyEvent::new(code, mods)
 }
 
-type Term = ratatui::Terminal<ratatui::backend::TestBackend>;
+pub type Term = ratatui::Terminal<ratatui::backend::TestBackend>;
 
 /// Bring every view up to date: read until the inputs are done, take in
 /// what came, and draw (drawing is where views scroll to their cursor).
-fn settle(app: &mut App, term: &mut Term) {
+pub fn settle(app: &mut App, term: &mut Term) {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         app.pump();
@@ -214,7 +214,7 @@ fn run_case(toks: &[String]) -> String {
 }
 
 /// A fresh config dir for one case, as the generator gives Python.
-fn fresh_config() -> tempfile::TempDir {
+pub fn fresh_config() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::copy(golden_dir().join("config.json"), d.path().join("config.json")).unwrap();
     crate::config::TEST_CONFIG_DIR.with(|c| *c.borrow_mut() = Some(d.path().to_path_buf()));

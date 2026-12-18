@@ -35,3 +35,5 @@ num-traits = "0.2.19"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+rusqlite = { version = "0.37", features = ["bundled", "functions", "collation"] }
+num-rational = { version = "0.4", default-features = false }
