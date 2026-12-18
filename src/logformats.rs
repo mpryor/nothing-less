@@ -450,6 +450,19 @@ pub fn detect_with_inferred<S: AsRef<str>>(sample: &[S], inferred_min_ratio: f64
     detect_with_inferred_from(&load_custom_formats(), sample, inferred_min_ratio)
 }
 
+/// What the `d` prompt reads as a delimiter, even if a format has that name.
+pub fn is_delimiter_word(s: &str) -> bool {
+    matches!(s, "json" | "kv") || crate::suggest::DELIMITER_OPTIONS.contains(&s)
+}
+
+/// The saved or built-in format called `name`.
+pub fn by_name(name: &str) -> Option<LogFormat> {
+    if is_delimiter_word(name) {
+        return None;
+    }
+    load_custom_formats().iter().chain(LOG_FORMATS.iter()).find(|f| f.name.eq_ignore_ascii_case(name)).cloned()
+}
+
 /// The share of the non-blank lines that `fmt` matches.
 pub fn matched<S: AsRef<str>>(fmt: &LogFormat, sample: &[S]) -> f64 {
     let lines: Vec<&str> = sample.iter().map(|s| s.as_ref()).filter(|l| !py_strip(l).is_empty()).collect();

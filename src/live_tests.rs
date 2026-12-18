@@ -333,6 +333,42 @@ mod streaming {
         assert!(options[1].0.starts_with(" 94%  n ("), "{}", options[1].0);
     }
 
+    /// `d` takes a log format by name, for a log behind a prefix.
+    #[test]
+    fn a_column_is_split_by_a_log_format() {
+        let hap = |i: usize| {
+            format!(
+                "192.0.2.{i}:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 \"GET /p/{i} HTTP/1.1\""
+            )
+        };
+        let line = |i: usize, s: &str| format!("pod-{i} haproxy {s}");
+        let mut l = live(&["-d", r"(?P<pod>\S+) (?P<status>\S+) (?P<message>.*)"]);
+        let notice = "[NOTICE]   (1) : see 192.0.2.1:1 [x]";
+        l.feed(&[line(0, notice), line(1, &hap(1)), line(2, &hap(2))]);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            l.turn();
+        };
+        key(&mut l, "$");
+        key(&mut l, "d");
+        let (formats, matching) = crate::layout::column_formats(&l.app);
+        assert_eq!((formats[0].0.as_str(), matching), ("HAProxy HTTP", 1));
+        for c in "haproxy http".chars() {
+            key(&mut l, if c == ' ' { "space".to_string() } else { c.to_string() }.as_str());
+        }
+        key(&mut l, "enter");
+        let at = |l: &Live, c: &str| l.columns(0).iter().position(|n| n == c).unwrap_or_else(|| panic!("{c} in {:?}", l.columns(0)));
+        // the name in use gets the column's name in front
+        let (path, status, message) = (at(&l, "path"), at(&l, "message.status"), at(&l, "message"));
+        let rows = l.rows(0);
+        assert_eq!((rows[0][path].as_str(), rows[0][message].as_str()), ("", notice));
+        assert_eq!((rows[2][path].as_str(), rows[2][status].as_str()), ("/p/2", "200"));
+        l.feed(&[line(3, &hap(3)), line(4, notice)]);
+        let rows = l.rows(0);
+        assert_eq!(rows.iter().map(|r| r[path].as_str()).collect::<Vec<_>>(), ["", "/p/1", "/p/2", "/p/3", ""]);
+        assert_eq!(rows[3][at(&l, "client_ip")], "192.0.2.3");
+    }
+
     /// A guessed format is saved under the names the user gives its columns.
     #[test]
     fn a_guessed_format_is_saved_with_new_names() {

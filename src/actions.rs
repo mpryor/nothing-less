@@ -182,11 +182,12 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         "column_delimiter" => {
             let h = history(app, "column_delimiter_input");
             let cell = app.cell_at_cursor().unwrap_or_default();
+            let (formats, matching) = crate::layout::column_formats(app);
             app.open_prompt_with(
                 "column_delimiter_input",
-                "Type column delimiter (e.g. , or \\t or 'space' or 'raw')",
+                "Type column delimiter (e.g. , or \\t or 'space' or 'raw') or a log format",
                 None,
-                Some(Box::new(suggest::ColumnDelimiterProvider::new(&cell, &h))),
+                Some(Box::new(suggest::ColumnDelimiterProvider::new(&cell, &h).with_formats(formats, matching))),
             )
         }
         "json_header" => json_header(app),
@@ -969,6 +970,48 @@ static KV_RE: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new
     fancy_regex::Regex::new(r#"(\w[\w.-]*)=([^,|;\s]+|"[^"]*"|'[^']*')"#).unwrap()
 });
 
+/// Split the cursor column with a log format. Values it does not match keep
+/// their own column and leave the new ones empty.
+fn apply_column_format(app: &mut App, f: &crate::logformats::LogFormat) {
+    let Some(col) = cursor_name(app) else {
+        app.notify("No column selected for delimiting", Severity::Error);
+        return;
+    };
+    // a format matches from the start of the value, as it does for lines
+    let pattern = format!("^(?:{})", f.pattern);
+    let re = match fancy_regex::Regex::new(&crate::delimiter::to_rust_regex(&pattern)) {
+        Ok(re) => Arc::new(re),
+        Err(e) => {
+            app.notify(format!("Regex error: {e}"), Severity::Error);
+            return;
+        }
+    };
+    let matches = crate::layout::matches_column(app, f);
+    let b = app.cur_tab().unwrap().buf.as_ref().unwrap();
+    let mut cols: Vec<(String, Derive)> = vec![];
+    for (i, n) in re.capture_names().enumerate().skip(1) {
+        let mut name = n.map_or_else(|| format!("{col}-{i}"), str::to_string);
+        let taken = |n: &str| b.col_index(n).is_some() || cols.iter().any(|c| c.0 == n);
+        if taken(&name) {
+            name = format!("{col}.{name}");
+        }
+        let (base, mut k) = (name.clone(), 2);
+        while taken(&name) {
+            name = format!("{base}_{k}");
+            k += 1;
+        }
+        cols.push((name, Derive::Regex { column: col.clone(), re: re.clone(), group: i, pattern: pattern.clone() }));
+    }
+    let n = cols.len();
+    match add_derived_columns(app, cols) {
+        Err(e) => app.notify(e, Severity::Error),
+        Ok(_) if !matches => {
+            app.notify(format!("\"{}\" matched none of the values looked at in \"{col}\"", f.name), Severity::Warning)
+        }
+        Ok(_) => app.notify(format!("Split \"{col}\" as {} → {n} columns", f.name), Severity::Info),
+    }
+}
+
 pub fn apply_column_delimiter(app: &mut App, v: &str) {
     let Some(col) = cursor_name(app) else {
         app.notify("No column selected for delimiting", Severity::Error);
@@ -1354,7 +1397,9 @@ pub fn prompt_submitted(app: &mut App, p: Ask, v: String) {
             }
         }
         "column_delimiter_input" => {
-            if !v.is_empty()
+            if let Some(f) = crate::logformats::by_name(&v_trim) {
+                apply_column_format(app, &f)
+            } else if !v.is_empty()
                 && (matches!(v.as_str(), "json" | "kv" | "\\t" | "space" | "space+")
                     || !crate::screens::maybe_start_wizard(app, &v, "column_delimiter"))
             {

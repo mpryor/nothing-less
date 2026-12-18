@@ -85,6 +85,51 @@ fn delimiter_confidence(d: &Delimiter, lines: &[&str], inferred: &Delimiter) -> 
     share * kind
 }
 
+/// Up to `SAMPLE` values of column `c` of the current view.
+fn column_sample(t: &Tab, d: &Data, c: usize) -> Vec<String> {
+    let Some(b) = t.buf.as_ref() else { return vec![] };
+    let n = b.view.order.len();
+    let k = n.min(SAMPLE);
+    (0..k).map(|i| b.cell(d, i * n / k, c).into_owned()).collect()
+}
+
+/// The log formats for the `d` prompt as (name, description), rated on the
+/// values of the cursor column, and how many of them match any.
+pub fn column_formats(app: &App) -> (Vec<(String, String)>, usize) {
+    let Some(t) = app.cur_tab() else { return (vec![], 0) };
+    let Some(c) = t.cursor_column() else { return (vec![], 0) };
+    let values = column_sample(t, app.data_of(t), c);
+    let lines: Vec<&str> = values.iter().map(|s| s.as_str()).collect();
+    let inferred = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
+    let saved = lf::load_custom_formats();
+    let mut all: Vec<(f64, usize, String, String)> = vec![];
+    for (f, is_saved) in saved.iter().map(|f| (f, true)).chain(lf::LOG_FORMATS.iter().map(|f| (f, false))) {
+        if lf::is_delimiter_word(&f.name) || all.iter().any(|a| a.2.eq_ignore_ascii_case(&f.name)) {
+            continue;
+        }
+        let names = f.column_names();
+        let conf = format_confidence(f, is_saved, &lines, &inferred);
+        all.push((conf, names.len(), f.name.clone(), format!("{:.0}%: {}", conf * 100.0, short_list(&names))));
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+    let matching = all.iter().filter(|a| a.0 >= 0.005).count();
+    (all.into_iter().map(|a| (a.2, a.3)).collect(), matching)
+}
+
+/// Whether `f` matches any of the sampled values of the cursor column.
+pub fn matches_column(app: &App, f: &lf::LogFormat) -> bool {
+    let Some(t) = app.cur_tab() else { return false };
+    t.cursor_column().is_some_and(|c| lf::matched(f, &column_sample(t, app.data_of(t), c)) > 0.0)
+}
+
+fn short_list(names: &[String]) -> String {
+    let mut s = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > 5 {
+        s.push_str(&format!(" +{}", names.len() - 5));
+    }
+    s
+}
+
 /// `P`: every way to split the lines, sorted by confidence.
 pub fn choose(app: &mut App) {
     let Some(t) = app.cur_tab() else { return };
@@ -105,10 +150,7 @@ pub fn choose(app: &mut App) {
     let formats = saved.iter().map(|f| (f, true)).chain(lf::LOG_FORMATS.iter().chain(&auto).map(|f| (f, false)));
     for (f, is_saved) in formats {
         let names = f.column_names();
-        let mut cols = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
-        if names.len() > 5 {
-            cols.push_str(&format!(" +{}", names.len() - 5));
-        }
+        let cols = short_list(&names);
         let label = crate::markup::escape(&format!("{} ({cols})", f.name));
         let value = format!("{}\u{0}{}", f.name, f.pattern);
         all.push((format_confidence(f, is_saved, &lines, &inferred), names.len(), label, f.pattern.clone(), value));

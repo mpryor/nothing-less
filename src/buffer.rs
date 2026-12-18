@@ -457,6 +457,9 @@ impl Buffer {
     fn extend_caches(&mut self, d: &Data) {
         let n = d.tables[self.table].rows();
         for j in 0..self.columns.len() {
+            if self.extend_regex_group(d, j, n) {
+                continue;
+            }
             if let Src::Derived(der) = &self.columns[j].src {
                 let have = self.columns[j].derived.as_ref().map_or(0, |v| v.len());
                 if have < n {
@@ -488,6 +491,55 @@ impl Buffer {
                 Arc::make_mut(v).extend(new);
             }
         }
+    }
+
+    /// Work out column `j` together with the later ones that read other groups
+    /// of the same match, so that the regex runs once per row and not once per
+    /// column. False when there is nothing to share.
+    fn extend_regex_group(&mut self, d: &Data, j: usize, n: usize) -> bool {
+        let info = |i: usize| match &self.columns[i].src {
+            Src::Derived(Derive::Regex { column, re, group, .. }) => {
+                let have = self.columns[i].derived.as_ref().map_or(0, |v| v.len());
+                Some((self.ref_column(i, column), re, *group, have))
+            }
+            _ => None,
+        };
+        let Some((Some(src), re, _, have)) = info(j) else { return false };
+        if have >= n {
+            return false;
+        }
+        let same: Vec<(usize, usize)> = (j..self.columns.len())
+            .filter_map(|i| {
+                let (s, r, g, h) = info(i)?;
+                (s == Some(src) && h == have && r.as_str() == re.as_str()).then_some((i, g))
+            })
+            .collect();
+        if same.len() < 2 {
+            return false;
+        }
+        const CHUNK: usize = 4096;
+        let chunks: Vec<Vec<Vec<Box<str>>>> = (have..n)
+            .into_par_iter()
+            .step_by(CHUNK)
+            .map(|from| {
+                let to = (from + CHUNK).min(n);
+                let mut out: Vec<Vec<Box<str>>> = same.iter().map(|_| Vec::with_capacity(to - from)).collect();
+                for r in from..to {
+                    let cell = self.raw_cell(d, r, src);
+                    let caps = re.captures(cell.as_ref()).ok().flatten();
+                    for (v, &(_, g)) in out.iter_mut().zip(&same) {
+                        v.push(caps.as_ref().map_or_else(String::new, |c| group_text(c, g)).into_boxed_str());
+                    }
+                }
+                out
+            })
+            .collect();
+        for chunk in chunks {
+            for (new, &(i, _)) in chunk.into_iter().zip(&same) {
+                Arc::make_mut(self.columns[i].derived.get_or_insert_with(Default::default)).extend(new);
+            }
+        }
+        true
     }
 
     /// The column a derived column `j` reads by `name`: an earlier derived
@@ -569,6 +621,11 @@ impl Buffer {
     }
 }
 
+/// The cell a regex group makes.
+fn group_text(c: &fancy_regex::Captures<str>, group: usize) -> String {
+    c.get(group).map(|m| m.as_str().replace('\t', "  ")).unwrap_or_default()
+}
+
 fn derive_with<'a>(der: &Derive, n: usize, cell: &dyn Fn(usize) -> Option<Cow<'a, str>>) -> String {
         match der {
             Derive::Expr(e) => {
@@ -584,12 +641,7 @@ fn derive_with<'a>(der: &Derive, n: usize, cell: &dyn Fn(usize) -> Option<Cow<'a
             Derive::Regex { re, group, .. } => {
                 let Some(s) = cell(0) else { return String::new() };
                 match re.captures(s.as_ref()) {
-                    Ok(Some(c)) => c
-                        .get(*group)
-                        .map(|m| m.as_str())
-                        .filter(|m| !m.is_empty())
-                        .map(|m| m.replace('\t', "  "))
-                        .unwrap_or_default(),
+                    Ok(Some(c)) => group_text(&c, *group),
                     _ => String::new(),
                 }
             }

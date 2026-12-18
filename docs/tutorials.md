@@ -346,6 +346,16 @@ The `request` column is now split into `method`, `path`, and `query` columns.
 2. Press `d`, type `&`, press ++enter++
 3. Each query parameter is split into its own column
 
+**Split a column with a log format:**
+
+Tools such as `stern` put the pod and container in front of each log line. Split those off first, then let a log format read the rest:
+
+1. Press `D` and enter `(\S+) (\S+) (.*)`. Name the columns `pod`, `container` and `message`
+2. Move to `message` and press `d`. The log formats that match its values come first, with a confidence
+3. Choose one, such as **HAProxy HTTP**, or type its name. Your saved formats are there too
+
+`message` stays, so lines the format does not match are still there, with the new columns empty. A new column whose name is taken gets the split column's name in front, such as `message.status`.
+
 ---
 
 ## 7. Kubectl and Aligned Output
