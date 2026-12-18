@@ -178,6 +178,12 @@ impl Tab {
     pub fn raw(&self) -> bool {
         self.parse.raw_mode()
     }
+
+    /// Drawn as the raw pager: raw mode without a `_source` column
+    /// (Python mounts a table when there is one).
+    pub fn pager(&self) -> bool {
+        self.raw() && !self.buf.as_ref().is_some_and(|b| b.col_index(crate::buffer::SOURCE).is_some())
+    }
 }
 
 pub struct Group {
@@ -333,6 +339,27 @@ impl App {
     pub fn open_initial(&mut self) {
         let o = self.opts.clone();
         if o.merge {
+            // Files that infer different delimiters merge as raw lines, so
+            // every line shows with its _source (cli.py's pre-flight).
+            if o.delimiter.is_none() {
+                use std::io::BufRead;
+                let mut seen = std::collections::HashSet::new();
+                for f in &o.filenames {
+                    let Ok(fh) = std::fs::File::open(f) else { continue };
+                    let sample: Vec<String> = std::io::BufReader::new(fh)
+                        .split(b'\n')
+                        .take(15)
+                        .filter_map(Result::ok)
+                        .map(|l| String::from_utf8_lossy(&l).into_owned())
+                        .filter(|l| !crate::pyfmt::py_strip(l).is_empty())
+                        .collect();
+                    let refs: Vec<&str> = sample.iter().map(String::as_str).collect();
+                    seen.insert(format!("{:?}", crate::delimiter::infer_delimiter(&refs)));
+                }
+                if seen.len() > 1 {
+                    self.opts.delimiter = Some("raw".to_string());
+                }
+            }
             let s = self.new_stream(true);
             for f in &o.filenames {
                 self.start_input(s, Source::File(f.clone()), &basename(f));

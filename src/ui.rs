@@ -75,7 +75,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.groups.is_empty() {
         return;
     }
-    let raw = app.cur_tab().is_some_and(|t| t.raw());
+    let raw = app.cur_tab().is_some_and(|t| t.pager());
     if app.cur_tab().is_some_and(|t| t.buf.is_none() && app.streams[t.stream].done && app.streams[t.stream].data.lines.len() == 0) {
         // empty input: nothing to show
     } else if app.cur_tab().is_some_and(|t| t.buf.is_none()) {
@@ -656,7 +656,7 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
             if !(y >= v.y && y < v.bottom()) {
                 return;
             }
-            let raw = app.cur_tab().is_some_and(|t| t.raw());
+            let raw = app.cur_tab().is_some_and(|t| t.pager());
             let line = (y - v.y) as usize;
             let col = hits.cols.iter().find(|(a, b, _)| x >= *a && x < *b).map(|c| c.2);
             if !raw && line == 0 {
