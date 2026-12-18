@@ -27,6 +27,7 @@ pub struct Hits {
     pub tabs: Vec<(u16, u16, usize)>,
     pub tab_row: u16,
     pub groups: Vec<(u16, u16, usize)>,
+    /// the group bar's text row; its border rows above and below click the same
     pub group_row: Option<u16>,
     /// x ranges of visible columns on the header line: (x0, x1, visible index)
     pub cols: Vec<(u16, u16, usize)>,
@@ -234,7 +235,7 @@ fn draw_title(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
 fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
     let accent = color(app, "accent");
     let muted = color(app, "muted");
-    let block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::default().fg(color(app, "border")));
+    let block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::default().fg(muted));
     let inner = block.inner(r);
     f.render_widget(block, r);
     let mut spans = vec![Span::raw(" ")];
@@ -260,7 +261,7 @@ fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
         };
         let w = text.width() as u16;
         hits.groups.push((x, x + w, i));
-        let hovered = HOVER.with(|h| h.get()).is_some_and(|(hx, hy)| hy == inner.y && hx >= x && hx < x + w);
+        let hovered = HOVER.with(|h| h.get()).is_some_and(|(hx, hy)| hy + 1 >= inner.y && hy <= inner.y + 1 && hx >= x && hx < x + w);
         let style = if hovered && !current { style.add_modifier(Modifier::REVERSED) } else { style };
         x += w;
         spans.push(Span::styled(text, style));
@@ -1042,7 +1043,7 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
                 }
                 return;
             }
-            if Some(y) == hits.group_row {
+            if hits.group_row.is_some_and(|g| y + 1 >= g && y <= g + 1) {
                 if let Some(&(_, _, i)) = hits.groups.iter().find(|(a, b, _)| x >= *a && x < *b) {
                     app.cur_group = i;
                 }

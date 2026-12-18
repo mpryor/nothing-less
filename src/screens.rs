@@ -34,6 +34,8 @@ pub struct Menu {
     pub y: u16,
     /// The menu-bar label this dropdown belongs to.
     pub bar: Option<&'static str>,
+    /// A right-clicked group: picking an item switches to it first.
+    pub group: Option<usize>,
 }
 
 pub fn bar_items(name: &str) -> Vec<(&'static str, &'static str)> {
@@ -103,7 +105,7 @@ pub fn open_menu(app: &mut App, items: Vec<(&'static str, &'static str)>, x: u16
     if items.is_empty() {
         return;
     }
-    app.menu = Some(Menu { items, sel: 0, x, y, bar });
+    app.menu = Some(Menu { items, sel: 0, x, y, bar, group: None });
 }
 
 fn menu_size(m: &Menu) -> (u16, u16) {
@@ -179,7 +181,11 @@ pub fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
 
 /// Run a menu item's action.
 pub fn choose(app: &mut App, action: &str) {
-    app.menu = None;
+    if let Some(g) = app.menu.take().and_then(|m| m.group) {
+        if g < app.groups.len() {
+            app.cur_group = g;
+        }
+    }
     match action {
         "close_current_group" => app.close_group(),
         a => app.run(&format!("app.{a}")),
@@ -259,10 +265,12 @@ pub fn bar_click(app: &mut App, hits: &Hits, x: u16) -> bool {
 
 /// Right-click menus (§9.3).
 pub fn right_click(app: &mut App, hits: &Hits, x: u16, y: u16) {
-    if Some(y) == hits.group_row {
+    if hits.group_row.is_some_and(|g| y + 1 >= g && y <= g + 1) {
         if let Some(&(_, _, i)) = hits.groups.iter().find(|(a, b, _)| x >= *a && x < *b) {
-            app.cur_group = i;
             open_menu(app, vec![("Rename group", "rename_group"), ("Close group", "close_current_group")], x, y + 1, None);
+            if let Some(m) = app.menu.as_mut() {
+                m.group = Some(i);
+            }
         }
         return;
     }
