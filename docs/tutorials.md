@@ -874,7 +874,7 @@ nless syslog.log
 
 Press `P` to see every way nless can split the lines: the delimiters, your saved formats and the built-in ones, in one list sorted by confidence.
 
-The confidence comes from a sample of lines from across the data. It is the share of lines that fit, lowered when the match could be an accident. For example, a delimiter scores higher when there is a header row, and a format nless made up from the data scores lower than a built-in one.
+The confidence comes from a sample of lines from across the data. It is the share of lines that fit, lowered when the match could be an accident. For example, a delimiter scores higher when there is a header row, and a format nless made up from the data scores lower than a built-in one. Of two saved formats that both match, the one with more columns scores higher.
 
 As you move through the list with ++up++ and ++down++, the table shows the first 200 lines the way the highlighted one would split them. Nothing changes until you press ++enter++, which applies it and clears the filters and sort; ++escape++ goes back to the view you had.
 

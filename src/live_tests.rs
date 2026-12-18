@@ -319,6 +319,20 @@ mod streaming {
         assert!(percent[at("space")] >= 60 && at("space") < at("tab"));
     }
 
+    /// Two saved formats that both match: the one with more columns is surer.
+    #[test]
+    fn more_columns_make_a_saved_format_surer() {
+        let mut l = live(&[]);
+        crate::logformats::save_custom_format("n", "(?P<msg>.*),(?P<msg2>.*)").unwrap();
+        crate::logformats::save_custom_format("m", "(?P<msg1>.*),(?P<msg2>.*),(?P<msg3>.*),(?P<msg4>.*)").unwrap();
+        l.feed(&["this, is, a, test", "this, is, a, vest", "I, say, this, injest", "lol, hello, my, chest"]);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("m"));
+        crate::actions::run(&mut l.app, "detect_log_format");
+        let options = &l.app.select.as_ref().unwrap().options;
+        assert!(options[0].0.starts_with(" 97%  m ("), "{}", options[0].0);
+        assert!(options[1].0.starts_with(" 94%  n ("), "{}", options[1].0);
+    }
+
     /// A guessed format is saved under the names the user gives its columns.
     #[test]
     fn a_guessed_format_is_saved_with_new_names() {

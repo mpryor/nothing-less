@@ -52,7 +52,9 @@ fn format_confidence(f: &lf::LogFormat, saved: bool, lines: &[&str], inferred: &
     let kind = if f.name == lf::AUTO_DETECTED {
         0.75
     } else if saved {
-        0.96
+        // of two that match, the one that takes the lines further apart
+        // says more: `(.*),(.*)` also matches a line with four fields
+        1.0 - 0.12 / f.group_count().max(1) as f64
     } else {
         0.85 + f.priority.clamp(0.0, 10.0) / 100.0
     };
