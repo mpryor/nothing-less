@@ -1235,45 +1235,68 @@ fn view_unparsed(app: &mut App) {
     for t in &g.tabs {
         let (Some(b), Some(h)) = (t.buf.as_ref(), t.parse.header) else {
             if let Some(b) = t.buf.as_ref() {
-                mark_shown(b, d, &mut shown);
+                mark_shown(b, d, 0, &mut shown);
             }
             continue;
         };
         shown[h as usize] = true;
-        mark_shown(b, d, &mut shown);
+        mark_shown(b, d, 0, &mut shown);
     }
     let plan: Vec<u32> = (start..d.lines.len()).filter(|&i| !shown[i]).map(|i| i as u32).collect();
     if plan.is_empty() {
         app.notify("All logs are being shown.", Severity::Info);
         return;
     }
+    // `init_as_unparsed`: the left-out lines may share a format of their
+    // own; infer it, falling back to raw
+    let lines: Vec<&str> = plan.iter().map(|&i| d.lines.get(i as usize)).collect();
+    let delim = crate::delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
+    let (sp, names, plan) = if matches!(delim, Delimiter::Raw) {
+        (Splitter::new(Delimiter::Raw), vec!["log".to_string()], plan)
+    } else {
+        let sp = Splitter::new(delim);
+        let names = ingest::first_line_columns(&sp, lines[0]);
+        let plan = if ingest::headerless(&sp.delim) { plan } else { plan[1..].to_vec() };
+        (ingest::data_splitter(sp, names.len()), names, plan)
+    };
     let (si, idx) = (g.stream, g.cur);
     let pane = app.alloc_pane();
     let g = &app.groups[app.cur_group];
     let src = &g.tabs[idx];
     let mut t = Tab::new_pub(pane, format!("{}~unparsed", idx + 1), si, start, src.parse.merged);
     let d = &mut app.streams[si].data;
-    let sp = Splitter::new(Delimiter::Raw);
-    let mut table = crate::store::Table::with_plan(sp.clone(), 1, plan, usize::MAX);
+    let sources: Vec<usize> = g.tabs.iter().map(|t| t.pane_id).collect();
+    let mut table = crate::store::Table::with_plan(sp.clone(), names.len(), plan, usize::MAX);
     table.follow = false;
     d.tables.push(table);
     let ti = d.tables.len() - 1;
     d.catch_up();
-    let mut b = Buffer::new(ti, buffer::make_columns(&["log".to_string()]));
+    let mut b = Buffer::new(ti, buffer::make_columns(&names));
     b.rebuild(d);
+    let rows = b.len();
+    if rows > 0 {
+        t.flash(format!("Loaded {} rows", crate::app::commas(rows)));
+    }
     t.parse.splitter = Some(sp);
     t.buf = Some(b);
+    t.unparsed_of = Some((sources, d.lines.len()));
+    t.parse.initial_load_done = true;
+    t.fresh_since = Some(d.tables[ti].rows() as u32);
     let g = &mut app.groups[app.cur_group];
     g.tabs.push(t);
     g.cur = g.tabs.len() - 1;
 }
 
-fn mark_shown(b: &Buffer, d: &Data, shown: &mut [bool]) {
+/// `_make_shown_filter`: mark the lines from `from` on that `b` shows, the
+/// lines its table parsed that pass its row filters (grouping aside).
+pub fn mark_shown(b: &Buffer, d: &Data, from: usize, shown: &mut [bool]) {
     let t = &d.tables[b.table];
-    for i in 0..b.len() {
-        let r = b.row_of(i) as usize;
-        if let Some(&l) = t.row_line.get(r) {
-            shown[l as usize] = true;
+    // a table's rows follow its plan, which is in line order
+    let r0 = t.row_line.partition_point(|&l| (l as usize) < from);
+    for r in b.filter_rows(d, r0, t.rows()) {
+        let l = t.row_line[r as usize] as usize;
+        if l >= from {
+            shown[l - from] = true;
         }
     }
 }

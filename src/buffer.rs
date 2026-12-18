@@ -733,7 +733,7 @@ impl Buffer {
         self.filter_rows(d, 0, d.tables[self.table].rows())
     }
 
-    fn filter_rows(&self, d: &Data, from: usize, to: usize) -> Vec<u32> {
+    pub fn filter_rows(&self, d: &Data, from: usize, to: usize) -> Vec<u32> {
         let fs = self.resolve_filters(false);
         if fs.is_empty() {
             return (from as u32..to as u32).collect();

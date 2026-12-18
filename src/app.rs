@@ -190,6 +190,9 @@ pub struct Tab {
     pub pending: Option<Box<crate::sessions::BufferState>>,
     /// The state before the last view was loaded (`_pre_view_state`).
     pub pre_view: Option<Box<crate::sessions::BufferState>>,
+    /// An `~unparsed` tab: the panes whose shown lines it leaves out, and
+    /// the line it has looked at up to (`unparsed_stream_filter`).
+    pub unparsed_of: Option<(Vec<usize>, usize)>,
 }
 
 impl Tab {
@@ -225,6 +228,7 @@ impl Tab {
             prev_row: None,
             pending: None,
             pre_view: None,
+            unparsed_of: None,
         }
     }
 
@@ -239,7 +243,8 @@ impl Tab {
         t.scroll_y = self.scroll_y;
         t.scroll_x = self.scroll_x;
         t.tailing = self.tailing;
-        t.fresh_since = self.fresh_since;
+        // `copy` marks the initial load done: rows that come after are new
+        t.fresh_since = Some(u32::MAX);
         t.column_history = self.column_history.clone();
         t.search = self.search.clone().map(|mut s| {
             s.sig.0 = u64::MAX;
@@ -722,6 +727,8 @@ impl App {
                 continue;
             }
             st.data.catch_up();
+            self.feed_unparsed(si);
+            let st = &mut self.streams[si];
             let quiet = arrived < 4096 || st.done;
             let old = st.started.elapsed().as_secs_f64() > 1.0;
             for gi in 0..self.groups.len() {
@@ -758,6 +765,7 @@ impl App {
             }
             self.streams[si].arrived = 0;
             self.streams[si].data.catch_up();
+            self.feed_unparsed(si);
             for gi in 0..self.groups.len() {
                 for ti in 0..self.groups[gi].tabs.len() {
                     if self.groups[gi].tabs[ti].stream == si {
@@ -765,6 +773,40 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Give each `~unparsed` tab of stream `si` the new lines that none of
+    /// its source tabs shows.
+    fn feed_unparsed(&mut self, si: usize) {
+        let n = self.streams[si].data.lines.len();
+        let mut fed = false;
+        for gi in 0..self.groups.len() {
+            for ti in 0..self.groups[gi].tabs.len() {
+                let t = &self.groups[gi].tabs[ti];
+                let (Some((sources, from)), Some(b)) = (t.unparsed_of.as_ref(), t.buf.as_ref()) else {
+                    continue;
+                };
+                if t.stream != si || *from >= n {
+                    continue;
+                }
+                let from = *from;
+                let d = &self.streams[si].data;
+                let mut shown = vec![false; n - from];
+                for s in self.groups[gi].tabs.iter().filter(|s| sources.contains(&s.pane_id)) {
+                    if let Some(sb) = s.buf.as_ref() {
+                        crate::actions::mark_shown(sb, d, from, &mut shown);
+                    }
+                }
+                let new: Vec<u32> = (from..n).filter(|&i| !shown[i - from]).map(|i| i as u32).collect();
+                let table = b.table;
+                self.streams[si].data.tables[table].plan.extend(new);
+                self.groups[gi].tabs[ti].unparsed_of.as_mut().unwrap().1 = n;
+                fed = true;
+            }
+        }
+        if fed {
+            self.streams[si].data.catch_up();
         }
     }
 
@@ -847,7 +889,12 @@ impl App {
         let t = &mut self.groups[gi].tabs[ti];
         let b = t.buf.as_mut().unwrap();
         let st = &self.streams[t.stream];
+        let before = b.len();
         b.update(&st.data);
+        // `_track_column_widths`: columns widen to fit the first rows of a view
+        if b.len() != before && before < COLUMN_WIDTH_SAMPLE_SIZE {
+            t.widths_valid = false;
+        }
         // `action_scroll_bottom` on every batch, also when a grouped view
         // only changed counts
         if t.tailing {
@@ -1283,7 +1330,9 @@ impl App {
         }
         nb.rebuild(data);
         let rows = nb.len();
+        let fresh = data.tables[nb.table].rows() as u32;
         let mut nt = t.derive(pane, format!("{}{}", idx + 1, name), nb);
+        nt.fresh_since = Some(fresh);
         nt.row = nt.row.min(rows.saturating_sub(1));
         nt.flash(format!("{done} {} → {} rows", commas(src_rows), commas(rows)));
         let g = &mut self.groups[self.cur_group];
@@ -1346,6 +1395,10 @@ impl App {
         f(t, d);
         if let Some(b) = t.buf.as_mut() {
             b.rebuild(d);
+            // a rebuild draws every row afresh: only rows that come after are new
+            if t.fresh_since.is_some() {
+                t.fresh_since = Some(d.tables[b.table].rows() as u32);
+            }
         }
         t.widths_valid = false;
         let rows = t.rows();
@@ -1533,6 +1586,9 @@ impl App {
         Ok(())
     }
 }
+
+/// Rows a streamed view widens its columns for (`COLUMN_WIDTH_SAMPLE_SIZE`).
+const COLUMN_WIDTH_SAMPLE_SIZE: usize = 10_000;
 
 /// Display width of every column over the shown rows, header included.
 pub fn column_widths(b: &Buffer, d: &Data) -> Vec<usize> {

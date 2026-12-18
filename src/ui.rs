@@ -665,7 +665,8 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
             let is_cur = is_cur_row && Some(c) == cur_c;
             if is_cur {
                 let s = Style::default().fg(cursor_fg).bg(cursor_bg).add_modifier(Modifier::BOLD);
-                return (s, s);
+                // the new-row colour is markup on the cell, over the cursor's
+                return (if fresh { s.fg(new_fg) } else { s }, s);
             }
             let fg = if pinned { Color::Reset } else if k % 2 == 1 { odd_fg } else { even_fg };
             let mut bg = if pinned { fixed_bg } else { zebra };

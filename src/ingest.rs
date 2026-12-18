@@ -192,7 +192,7 @@ pub fn headerless(d: &Delimiter) -> bool {
 }
 
 /// The splitter that reads data lines once the names are known.
-fn data_splitter(mut sp: Splitter, names: usize) -> Splitter {
+pub fn data_splitter(mut sp: Splitter, names: usize) -> Splitter {
     if sp.delim.is_space() && sp.column_positions.is_none() {
         // split_line caps space splits at the number of data columns
         sp.max_fields = names;
