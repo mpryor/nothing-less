@@ -7,6 +7,7 @@ mod delimiter;
 mod expr;
 mod ingest;
 mod input;
+mod logformats;
 mod markup;
 mod output;
 mod pyfmt;
