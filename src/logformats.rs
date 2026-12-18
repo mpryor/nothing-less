@@ -34,7 +34,7 @@ pub struct LogFormat {
 impl LogFormat {
     /// Compile a Python-syntax pattern; None if it does not compile.
     pub fn new(name: &str, pattern: &str, priority: f64) -> Option<LogFormat> {
-        let src = to_rust_regex(pattern);
+        let src = crate::delimiter::to_rust_regex(pattern);
         let regex = fancy_regex::Regex::new(&src).ok()?;
         let anchored = fancy_regex::Regex::new(&format!(r"\A(?:{src})")).ok()?;
         Some(LogFormat { name: name.to_string(), pattern: pattern.to_string(), regex, priority, anchored })
@@ -54,35 +54,6 @@ impl LogFormat {
     pub fn group_count(&self) -> usize {
         self.regex.capture_names().flatten().count()
     }
-}
-
-/// Python spellings Rust's parsers reject: `re.escape` writes `\ ` and a
-/// backslash before a raw tab/newline/etc.; `\Z` is Rust's `\z`.
-fn to_rust_regex(p: &str) -> String {
-    let p = crate::delimiter::py_regex(p);
-    let mut out = String::with_capacity(p.len());
-    let mut it = p.chars();
-    while let Some(c) = it.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match it.next() {
-            Some(' ') => out.push_str(r"\x20"),
-            Some('\t') => out.push_str(r"\t"),
-            Some('\n') => out.push_str(r"\n"),
-            Some('\r') => out.push_str(r"\r"),
-            Some('\x0b') => out.push_str(r"\x0B"),
-            Some('\x0c') => out.push_str(r"\x0C"),
-            Some('Z') => out.push_str(r"\z"),
-            Some(n) => {
-                out.push('\\');
-                out.push(n);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
 }
 
 fn builtin(name: &str, pattern: &str, priority: i32) -> LogFormat {
@@ -443,6 +414,21 @@ pub fn detect_with_inferred_from<S: AsRef<str>>(
 /// [`detect_with_inferred_from`] with custom formats from the config dir.
 pub fn detect_with_inferred<S: AsRef<str>>(sample: &[S], inferred_min_ratio: f64) -> Vec<(LogFormat, f64)> {
     detect_with_inferred_from(&load_custom_formats(), sample, inferred_min_ratio)
+}
+
+/// The on-load check (`_try_auto_detect_log_format`), as an
+/// [`crate::ingest::LogDetector`]: apply the top named format, or the
+/// inferred one when it is the only candidate; otherwise hint at `P`.
+pub fn on_load_detector(sample: &[&str]) -> crate::ingest::LogDetection {
+    use crate::ingest::LogDetection;
+    let c = detect_with_inferred(sample, 0.8);
+    let Some((best, _)) = c.first() else { return LogDetection::None };
+    if best.name != AUTO_DETECTED || c.len() == 1 {
+        let name = (best.name != AUTO_DETECTED).then(|| best.name.clone());
+        LogDetection::Apply { pattern: best.pattern.clone(), name }
+    } else {
+        LogDetection::Hint(c.len())
+    }
 }
 
 // ------------------------------------------------------------------ inference

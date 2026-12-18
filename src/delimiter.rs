@@ -63,7 +63,7 @@ impl Delimiter {
     }
 
     pub fn regex(pattern: &str) -> anyhow::Result<Delimiter> {
-        let re = Regex::new(&format!("^(?:{})", py_regex(pattern)))?;
+        let re = Regex::new(&format!("^(?:{})", to_rust_regex(pattern)))?;
         Ok(Delimiter::Regex { pattern: pattern.to_string(), re: Box::new(re) })
     }
 
@@ -107,6 +107,35 @@ pub fn py_regex(s: &str) -> String {
         }
     }
     out.push_str(rest);
+    out
+}
+
+/// Python spellings Rust's parsers reject: `re.escape` writes `\ ` and a
+/// backslash before a raw tab/newline/etc.; `\Z` is Rust's `\z`.
+pub fn to_rust_regex(p: &str) -> String {
+    let p = py_regex(p);
+    let mut out = String::with_capacity(p.len());
+    let mut it = p.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some(' ') => out.push_str(r"\x20"),
+            Some('\t') => out.push_str(r"\t"),
+            Some('\n') => out.push_str(r"\n"),
+            Some('\r') => out.push_str(r"\r"),
+            Some('\x0b') => out.push_str(r"\x0B"),
+            Some('\x0c') => out.push_str(r"\x0C"),
+            Some('Z') => out.push_str(r"\z"),
+            Some(n) => {
+                out.push('\\');
+                out.push(n);
+            }
+            None => out.push('\\'),
+        }
+    }
     out
 }
 
