@@ -257,6 +257,117 @@ pub fn post_process(s: &str) -> String {
     crate::pyfmt::py_strip(&s).to_string()
 }
 
+/// `string.Formatter().parse`'s field names, or its error.
+fn format_fields(fmt: &str) -> Result<Vec<String>, String> {
+    let cs: Vec<char> = fmt.chars().collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < cs.len() {
+        match cs[i] {
+            '{' if cs.get(i + 1) == Some(&'{') => i += 2,
+            '}' if cs.get(i + 1) == Some(&'}') => i += 2,
+            '}' => return Err("Single '}' encountered in format string".into()),
+            '{' => {
+                if i + 1 == cs.len() {
+                    return Err("Single '{' encountered in format string".into());
+                }
+                let mut depth = 1;
+                let mut j = i + 1;
+                while j < cs.len() {
+                    match cs[j] {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if j >= cs.len() {
+                    return Err("expected '}' before end of string".into());
+                }
+                let field: String = cs[i + 1..j].iter().collect();
+                let end = field.find([':', '!']).unwrap_or(field.len());
+                if field[end..].starts_with('!') {
+                    let rest = &field[end + 1..];
+                    if rest.is_empty() {
+                        return Err("end of string while looking for conversion specifier".into());
+                    }
+                    let mut rc = rest.chars();
+                    rc.next();
+                    if rc.next().is_some_and(|c| c != ':') {
+                        return Err("expected ':' after conversion specifier".into());
+                    }
+                }
+                out.push(field[..end].to_string());
+                i = j + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(out)
+}
+
+/// Rich's `MarkupError` for `markup`, if it has one: a closing tag with
+/// nothing open to close.
+fn markup_error(markup: &str) -> Option<String> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\\*)\[([a-z#/@][^\[]*?)\]").unwrap());
+    let mut stack: Vec<String> = vec![];
+    for c in TAG.captures_iter(markup) {
+        if c[1].len() % 2 == 1 {
+            continue;
+        }
+        let m = c.get(0).unwrap();
+        let pos = markup[..m.start() + c[1].len()].chars().count();
+        let tag = c[2].trim();
+        if let Some(name) = tag.strip_prefix('/') {
+            let name = name.trim();
+            if name.is_empty() {
+                if stack.pop().is_none() {
+                    return Some(format!("closing tag '[/]' at position {pos} has nothing to close"));
+                }
+            } else {
+                let norm = name.to_lowercase();
+                match stack.iter().rposition(|s| *s == norm) {
+                    Some(p) => {
+                        stack.remove(p);
+                    }
+                    None => return Some(format!("closing tag '[/{name}]' at position {pos} doesn't match any open tag")),
+                }
+            }
+        } else {
+            stack.push(tag.split('=').next().unwrap_or(tag).trim().to_lowercase());
+        }
+    }
+    None
+}
+
+/// `status_format_error`: why `fmt` can't be the status format, or None.
+pub fn status_format_error(app: &App, fmt: &str) -> Option<String> {
+    if fmt.trim().is_empty() {
+        return Some("The status format can't be empty".into());
+    }
+    let fields = match format_fields(fmt) {
+        Ok(f) => f,
+        Err(e) => return Some(format!("Invalid status format: {e}")),
+    };
+    let v = vars(app);
+    let mut unknown: Vec<&String> = fields.iter().filter(|f| !v.iter().any(|(k, _)| k == *f)).collect();
+    unknown.sort();
+    unknown.dedup();
+    if !unknown.is_empty() {
+        return Some(format!(
+            "Unknown status variable: {}",
+            unknown.iter().map(|f| format!("{{{f}}}")).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let text = fill(fmt, &v)?;
+    markup_error(&post_process(&text)).map(|e| format!("Invalid markup in status format: {e}"))
+}
+
 pub fn build(app: &App) -> String {
     let v = vars(app);
     let text = fill(&app.config.status_format, &v)
@@ -278,6 +389,17 @@ mod tests {
         assert!(fill("{nope}", &v).is_none());
         assert!(fill("{rows", &v).is_none());
         assert!(fill("rows}", &v).is_none());
+    }
+
+    #[test]
+    fn format_errors_like_python() {
+        assert_eq!(format_fields("a}").unwrap_err(), "Single '}' encountered in format string");
+        assert_eq!(format_fields("a{").unwrap_err(), "Single '{' encountered in format string");
+        assert_eq!(format_fields("{ab").unwrap_err(), "expected '}' before end of string");
+        assert_eq!(format_fields("{a:>3} {{x}} {b!r}").unwrap(), vec!["a", "b"]);
+        assert!(markup_error("[red]x[/red]").is_none());
+        assert_eq!(markup_error("x [/red]").unwrap(), "closing tag '[/red]' at position 2 doesn't match any open tag");
+        assert_eq!(markup_error("[/]").unwrap(), "closing tag '[/]' at position 0 has nothing to close");
     }
 
     #[test]

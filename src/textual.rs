@@ -156,7 +156,7 @@ pub fn draw_input(buf: &mut Buffer, area: Rect, text: InputText) {
 /// `ScrollBarRender.render_bar`, vertical and 2 wide: a thumb for a
 /// `window` of `virtual_size` lines scrolled to `position`, with eighth-block
 /// glyphs at its ends.
-fn scrollbar(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size: usize, position: usize) {
+pub fn scrollbar(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size: usize, position: usize) {
     const BARS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", " "];
     let window = size as f64;
     let bar_ratio = virtual_size as f64 / size as f64;

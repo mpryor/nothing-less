@@ -105,6 +105,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     crate::screens::draw_getting_started(f, app, area);
     if app.help.is_some() {
         draw_help(f, app, area);
+        // the help screen has its own toast rack, above its footer
+        draw_toasts(f, app, Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1)));
     }
     crate::screens::draw_menu(f, app, area);
     draw_caption(f, app, area);
@@ -279,7 +281,7 @@ fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
 
 /// Textual's `Bar` with a whole-cell highlight `[start, end)`: the plain
 /// bar runs to a `╸` before the highlight and resumes after a `╺`.
-fn underline_bar(width: usize, hl: Option<(usize, usize)>, on: Style, off: Style) -> Vec<Span<'static>> {
+pub(crate) fn underline_bar(width: usize, hl: Option<(usize, usize)>, on: Style, off: Style) -> Vec<Span<'static>> {
     let Some((start, end)) = hl.map(|(a, b)| (a, b.min(width))).filter(|(a, b)| a < b) else {
         return vec![Span::styled("━".repeat(width), off)];
     };
@@ -806,7 +808,7 @@ fn prompt_mouse(app: &mut App, m: &MouseEvent, hits: &Hits) -> bool {
 
 // ------------------------------------------------------------------- help
 
-pub use crate::screens::{HelpState, draw_help, help_key};
+pub use crate::help::{HelpState, draw_help, help_key};
 
 /// The `V` panel (recipepanel.py `RecipeScreen`): centered, 90% wide up
 /// to 110 columns, as tall as its text up to 85% of the screen.
@@ -854,7 +856,7 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
         HOVER.with(|h| h.set(Some((x, y))));
     }
     if app.help.is_some() {
-        crate::screens::help_mouse(app, &m);
+        crate::help::help_mouse(app, &m);
         return;
     }
     if crate::screens::menu_mouse(app, &m, &hits) {

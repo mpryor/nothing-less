@@ -220,7 +220,7 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
             let opts = names.into_iter().map(|n| (n.clone(), n)).collect();
             app.open_select("keymap_select", "Select a keymap", opts, None);
         }
-        "help" => app.help = Some(crate::ui::HelpState::default()),
+        "help" => app.help = Some(crate::ui::HelpState::new(app)),
         "caption" => {
             app.open_prompt("caption_input", "Type caption and press Enter", None);
             if let Some(p) = app.prompt.as_mut() {

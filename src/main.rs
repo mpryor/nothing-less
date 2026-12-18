@@ -12,6 +12,7 @@ mod delimiter;
 mod difflib;
 mod exmode;
 mod expr;
+mod help;
 mod ingest;
 mod input;
 mod keymap;

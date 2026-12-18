@@ -994,7 +994,9 @@ impl App {
     /// Bracketed paste: into the prompt, or the select popup's filter; the
     /// first line only, as Textual's Input takes it.
     fn on_paste(&mut self, text: &str) {
-        if let Some(p) = self.prompt.as_mut() {
+        if let Some(h) = self.help.as_mut() {
+            h.paste(text);
+        } else if let Some(p) = self.prompt.as_mut() {
             p.input.paste(text);
         } else if let Some(s) = self.select.as_mut() {
             s.filter.push_str(text.split(['\r', '\n']).next().unwrap_or(""));
