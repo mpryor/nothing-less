@@ -39,6 +39,7 @@ pub struct Hits {
 
 thread_local! {
     static HITS: std::cell::RefCell<Hits> = Default::default();
+    static HOVER: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) };
     static LAST_CLICK: std::cell::Cell<Option<(Instant, usize)>> = const { std::cell::Cell::new(None) };
 }
 
@@ -120,8 +121,9 @@ fn draw_title(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
         let label = format!(" {m} ");
         let w = label.width() as u16;
         hits.menus.push((x, x + w, m));
+        let hovered = HOVER.with(|h| h.get()).is_some_and(|(hx, hy)| hy == r.y && hx >= x && hx < x + w);
         x += w;
-        spans.push(Span::styled(label, muted));
+        spans.push(Span::styled(label, if hovered { Style::default().fg(color(app, "accent")) } else { muted }));
     }
     let key = app.bindings.first_key("app.help").unwrap_or_else(|| "?".into());
     let hint = format!("{} help", crate::keymap::display(&key));
@@ -154,6 +156,8 @@ fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
         };
         let w = text.width() as u16;
         hits.groups.push((x, x + w, i));
+        let hovered = HOVER.with(|h| h.get()).is_some_and(|(hx, hy)| hy == inner.y && hx >= x && hx < x + w);
+        let style = if hovered { style.add_modifier(Modifier::REVERSED) } else { style };
         x += w;
         spans.push(Span::styled(text, style));
     }
@@ -593,6 +597,9 @@ pub use crate::screens::{HelpState, draw_help, help_key};
 pub fn on_mouse(app: &mut App, m: MouseEvent) {
     let hits = HITS.with(|h| h.borrow().clone());
     let (x, y) = (m.column, m.row);
+    if matches!(m.kind, MouseEventKind::Moved) {
+        HOVER.with(|h| h.set(Some((x, y))));
+    }
     if app.help.is_some() {
         crate::screens::help_mouse(app, &m);
         return;
