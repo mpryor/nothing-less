@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0-rc.1 (unreleased)
+## 2.0.0 (2026-12-18)
 
 nless is now written in Rust. The keys, commands, options, config files,
 sessions, views and recipes are the same as before.
@@ -23,6 +23,7 @@ sessions, views and recipes are the same as before.
 ### BREAKING CHANGE
 
 - the `nless` Python module is gone: `import nless` no longer works
+- there are ready-made packages for macOS and for Linux with glibc, on x86-64 and ARM; elsewhere, such as Alpine, pip builds nless from source and needs Rust
 
 ## 1.18.0 (2026-12-17)
 
