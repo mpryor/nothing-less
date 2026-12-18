@@ -1189,6 +1189,8 @@ pub fn switch_delimiter(app: &mut App, value: &str) {
 
 pub fn do_switch(app: &mut App, value: &str) {
     let mut notes = ingest::Notes::default();
+    let (gi, ti) = (app.cur_group, app.group().cur);
+    crate::joined::prepare(app, gi, ti, value);
     let App { groups, streams, cur_group, .. } = app;
     let g = &mut groups[*cur_group];
     let t = &mut g.tabs[g.cur];
@@ -1200,6 +1202,8 @@ pub fn do_switch(app: &mut App, value: &str) {
         nb.rebuild(d);
         t.buf = Some(nb);
         t.widths_valid = false;
+        // the choice stands, whatever the next lines look like
+        t.redetect = None;
         t.row = 0;
         t.col = 0;
         t.search = None;
@@ -1266,11 +1270,12 @@ fn copy(app: &mut App) {
 
 fn view_unparsed(app: &mut App) {
     let g = &app.groups[app.cur_group];
-    let st = &app.streams[g.stream];
-    let d = &st.data;
-    let start = g.tabs[0].parse.start;
+    let si = g.tabs[g.cur].stream;
+    let d = &app.streams[si].data;
+    let on_lines = || g.tabs.iter().filter(|t| t.stream == si);
+    let start = on_lines().next().unwrap().parse.start;
     let mut shown = vec![false; d.lines.len()];
-    for t in &g.tabs {
+    for t in on_lines() {
         let (Some(b), Some(h)) = (t.buf.as_ref(), t.parse.header) else {
             if let Some(b) = t.buf.as_ref() {
                 mark_shown(b, d, 0, &mut shown);
@@ -1297,13 +1302,13 @@ fn view_unparsed(app: &mut App) {
         let plan = if ingest::headerless(&sp.delim) { plan } else { plan[1..].to_vec() };
         (ingest::data_splitter(sp, names.len()), names, plan)
     };
-    let (si, idx) = (g.stream, g.cur);
+    let idx = g.cur;
     let pane = app.alloc_pane();
     let g = &app.groups[app.cur_group];
     let src = &g.tabs[idx];
     let mut t = Tab::new_pub(pane, format!("{}~unparsed", idx + 1), si, start, src.parse.merged);
     let d = &mut app.streams[si].data;
-    let sources: Vec<usize> = g.tabs.iter().map(|t| t.pane_id).collect();
+    let sources: Vec<usize> = g.tabs.iter().filter(|t| t.stream == si).map(|t| t.pane_id).collect();
     let mut table = crate::store::Table::with_plan(sp.clone(), names.len(), plan, usize::MAX);
     table.follow = false;
     d.tables.push(table);

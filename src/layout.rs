@@ -27,18 +27,23 @@ pub struct Preview {
     pub shown: Option<(Tab, Data)>,
 }
 
+/// A tab's lines as they came, how they were split, and into which table.
+type Source<'a> = (&'a Data, &'a ingest::Parse, usize);
+
 /// The tab's lines: those before the header, the header, then the rest.
-fn line_ids(t: &Tab, d: &Data) -> Option<(Vec<u32>, usize)> {
-    let plan = &d.tables[t.buf.as_ref()?.table].plan;
-    let mut lead = t.parse.preamble.clone();
-    lead.extend(t.parse.header.filter(|h| plan.first() != Some(h)));
-    Some((lead.clone(), lead.len() + plan.len()))
+fn line_ids((d, p, table): Source) -> (Vec<u32>, usize) {
+    let plan = &d.tables[table].plan;
+    let mut lead = p.preamble.clone();
+    lead.extend(p.header.filter(|h| plan.first() != Some(h)));
+    let n = lead.len() + plan.len();
+    (lead, n)
 }
 
 /// Up to `SAMPLE` lines: the first ones, then blocks spread evenly.
-fn sample<'a>(t: &Tab, d: &'a Data) -> Vec<&'a str> {
-    let Some((lead, n)) = line_ids(t, d) else { return vec![] };
-    let plan = &d.tables[t.buf.as_ref().unwrap().table].plan;
+fn sample(s: Source) -> Vec<&str> {
+    let (lead, n) = line_ids(s);
+    let (d, _, table) = s;
+    let plan = &d.tables[table].plan;
     let at = |i: usize| d.lines.get(*lead.get(i).unwrap_or_else(|| &plan[i - lead.len()]) as usize);
     if n <= SAMPLE {
         return (0..n).map(at).collect();
@@ -140,7 +145,9 @@ fn short_list(names: &[String]) -> String {
 /// `P`: every way to split the lines, sorted by confidence.
 pub fn choose(app: &mut App) {
     let Some(t) = app.cur_tab() else { return };
-    let lines = sample(t, app.data_of(t));
+    let Some(src) = crate::joined::source(app, t) else { return };
+    let lines = sample(src);
+    let spread_json = crate::joined::preview(src.1, &src.0.tables[src.2], &src.0.lines).is_some();
     if lines.is_empty() {
         app.notify("No data to analyze", Severity::Warning);
         return;
@@ -177,7 +184,12 @@ pub fn choose(app: &mut App) {
         ("raw", Delimiter::Raw),
     ] {
         let label = d.display().to_string();
-        all.push((delimiter_confidence(&d, &lines, &inferred), 0, label, d.label(), format!("\u{0}{value}")));
+        let conf = match &d {
+            // objects over several lines: no line says so by itself
+            Delimiter::Json if spread_json => 0.98,
+            d => delimiter_confidence(d, &lines, &inferred),
+        };
+        all.push((conf, 0, label, d.label(), format!("\u{0}{value}")));
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
 
@@ -333,7 +345,7 @@ pub fn refresh(app: &mut App) {
     let key = value.and_then(|v| {
         let t = app.cur_tab()?;
         // more lines coming in matter until the preview is full
-        let n = line_ids(t, app.data_of(t))?.1.min(PREVIEW);
+        let n = line_ids(crate::joined::source(app, t)?).1.min(PREVIEW);
         Some((t.pane_id, v, n))
     });
     let Some(key) = key else {
@@ -348,13 +360,16 @@ pub fn refresh(app: &mut App) {
     let mut shown = None;
     if !in_use(t, value) {
         if !prompt || delimiter_compiles(value) {
-            shown = build(t, app.data_of(t), name, value).filter(|s| !prompt || splits(s));
+            shown = crate::joined::source(app, t).and_then(|s| build(t, s, name, value)).filter(|s| !prompt || splits(s));
         }
         if shown.is_none() && !quiet {
             // spaces would not show in the message
             let spaces = ingest::parse_delimiter_input(value).ok().filter(Delimiter::is_space);
             let name = spaces.map_or(value.to_string(), |d| d.display());
-            let msg = format!("{name} does not split these lines");
+            let msg = match value {
+                "json" => "No complete JSON object in these lines".to_string(),
+                _ => format!("{name} does not split these lines"),
+            };
             app.cur_tab_mut().unwrap().flash(msg);
         }
     }
@@ -374,28 +389,11 @@ fn splits((t, _): &(Tab, Data)) -> bool {
 }
 
 /// What choosing `value` would show: the same switch, on a copy of the first lines.
-fn build(t: &Tab, d: &Data, name: &str, value: &str) -> Option<(Tab, Data)> {
-    let table = &d.tables[t.buf.as_ref()?.table];
-    let (lead, total) = line_ids(t, d)?;
-    let plan = &table.plan[..table.plan.len().min(PREVIEW.saturating_sub(lead.len()).max(1))];
-
-    let mut lines = Lines::default();
-    lines.sources = d.lines.sources.clone();
-    let mut at: HashMap<u32, u32> = HashMap::new();
-    for &i in lead.iter().chain(plan) {
-        at.entry(i).or_insert_with(|| {
-            let k = i as usize;
-            lines.push(d.lines.get(k), d.lines.arrival[k], d.lines.source[k]);
-            lines.len() as u32 - 1
-        });
-    }
-    let map = |v: &[u32]| v.iter().map(|i| at[i]).collect::<Vec<_>>();
-    let mut p = t.parse.clone();
-    p.start = 0;
-    p.preamble = map(&p.preamble);
-    p.header = p.header.map(|h| at[&h]);
-    let old = Table::with_plan(table.splitter.clone(), table.width, map(plan), lines.len());
-    let mut d = Data { lines, tables: vec![old] };
+fn build(t: &Tab, src: Source, name: &str, value: &str) -> Option<(Tab, Data)> {
+    let total = line_ids(src).1;
+    let joined = (value == "json").then(|| crate::joined::preview(src.1, &src.0.tables[src.2], &src.0.lines)).flatten();
+    let objects = joined.is_some();
+    let (mut d, mut p) = joined.unwrap_or_else(|| first_lines(src));
 
     let mut b = ingest::switch_delimiter(&mut d, &mut p, &Buffer::new(0, vec![]), value, &mut Default::default())?;
     d.catch_up();
@@ -410,7 +408,11 @@ fn build(t: &Tab, d: &Data, name: &str, value: &str) -> Option<(Tab, Data)> {
     tab.agent_created = t.agent_created;
     let lines = d.lines.len();
     let fit = tab.rows() + usize::from(tab.parse.header.is_some());
-    tab.flash(if fit * 2 < lines {
+    tab.flash(if objects && total > crate::joined::PREVIEW {
+        format!("Preview of the first {} rows", crate::app::commas(tab.rows()))
+    } else if objects {
+        "Preview".to_string()
+    } else if fit * 2 < lines {
         // few rows: say where the others went
         format!("Preview: only {fit} of the {}{lines} lines fit", if total > PREVIEW { "first " } else { "" })
     } else if total > PREVIEW {
@@ -419,6 +421,32 @@ fn build(t: &Tab, d: &Data, name: &str, value: &str) -> Option<(Tab, Data)> {
         "Preview".to_string()
     });
     Some((tab, d))
+}
+
+/// A copy of the first lines, split as they are now.
+fn first_lines(src: Source) -> (Data, ingest::Parse) {
+    let (d, p, table) = src;
+    let table = &d.tables[table];
+    let lead = line_ids(src).0;
+    let plan = &table.plan[..table.plan.len().min(PREVIEW.saturating_sub(lead.len()).max(1))];
+
+    let mut lines = Lines::default();
+    lines.sources = d.lines.sources.clone();
+    let mut at: HashMap<u32, u32> = HashMap::new();
+    for &i in lead.iter().chain(plan) {
+        at.entry(i).or_insert_with(|| {
+            let k = i as usize;
+            lines.push(d.lines.get(k), d.lines.arrival[k], d.lines.source[k]);
+            lines.len() as u32 - 1
+        });
+    }
+    let map = |v: &[u32]| v.iter().map(|i| at[i]).collect::<Vec<_>>();
+    let mut p = p.clone();
+    p.start = 0;
+    p.preamble = map(&p.preamble);
+    p.header = p.header.map(|h| at[&h]);
+    let old = Table::with_plan(table.splitter.clone(), table.width, map(plan), lines.len());
+    (Data { lines, tables: vec![old] }, p)
 }
 
 /// Draw with the preview standing in for the current tab.

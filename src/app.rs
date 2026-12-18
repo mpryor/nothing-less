@@ -52,6 +52,10 @@ pub struct Stream {
     /// Lines that came in during the last frame.
     pub arrived: usize,
     pub started: Instant,
+    /// Fed with the JSON objects of another stream's lines.
+    pub joined: Option<crate::joined::Feed>,
+    /// The stream those lines are in.
+    pub input: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -208,6 +212,8 @@ pub struct Tab {
     /// it raw: a stack trace at the very start can hide a log format that
     /// more lines make plain, so it is looked at once more.
     pub redetect: Option<Parse>,
+    /// The lines as they came, for a tab on JSON objects joined from them.
+    pub origin: Option<Box<crate::joined::Origin>>,
 }
 
 impl Tab {
@@ -249,6 +255,7 @@ impl Tab {
             unparsed_of: None,
             skip: None,
             redetect: None,
+            origin: None,
         }
     }
 
@@ -257,6 +264,7 @@ impl Tab {
     pub fn derive(&self, pane_id: usize, name: String, buf: Buffer) -> Tab {
         let mut t = Tab::new_pub(pane_id, name, self.stream, self.parse.start, self.parse.merged);
         t.parse = self.parse.clone();
+        t.origin = self.origin.clone();
         t.buf = Some(buf);
         t.row = self.row;
         t.col = self.col;
@@ -576,6 +584,8 @@ impl App {
             merged,
             arrived: 0,
             started: Instant::now(),
+            joined: None,
+            input: None,
         });
         self.streams.len() - 1
     }
@@ -688,8 +698,14 @@ impl App {
         }
     }
 
+    /// The stream that reads the input behind `s`.
+    fn input_stream(&self, s: usize) -> usize {
+        self.streams[s].input.unwrap_or(s)
+    }
+
     /// The file a stream reads, when it reads exactly one.
     pub fn stream_path(&self, s: usize) -> Option<String> {
+        let s = self.input_stream(s);
         let mut found = None;
         for (i, (st, si)) in self.inputs.iter().enumerate() {
             if *st != s {
@@ -785,6 +801,7 @@ impl App {
                 break;
             }
         }
+        crate::joined::feed(self);
         let now = input::now();
         for gi in 0..self.groups.len() {
             for ti in 0..self.groups[gi].tabs.len() {
@@ -880,6 +897,7 @@ impl App {
     /// Take in the lines that have arrived and bring every view up to
     /// date, without reading the channel.
     pub fn settle(&mut self) {
+        crate::joined::feed(self);
         let now = input::now();
         for gi in 0..self.groups.len() {
             for ti in 0..self.groups[gi].tabs.len() {

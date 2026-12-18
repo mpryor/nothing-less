@@ -841,11 +841,17 @@ fn capture_session(app: &App, name: &str) -> Session {
     let groups = (0..app.groups.len())
         .map(|gi| {
             let g = &app.groups[gi];
-            let st = &app.streams[g.stream];
             SessionGroup {
                 name: g.name.clone(),
                 data_source: data_source(app, gi),
-                buffers: g.tabs.iter().map(|t| capture_tab(t, &st.data, st.merged)).collect(),
+                buffers: g
+                    .tabs
+                    .iter()
+                    .map(|t| {
+                        let st = &app.streams[t.stream];
+                        capture_tab(t, &st.data, st.merged)
+                    })
+                    .collect(),
                 active_buffer_idx: g.cur as i64,
             }
         })
@@ -1155,12 +1161,17 @@ fn now_secs() -> f64 {
 
 /// Apply `s` to tab `ti` of group `gi` now, or once it is set up.
 fn apply_to(app: &mut App, gi: usize, ti: usize, s: &BufferState) -> Vec<String> {
-    let App { groups, streams, .. } = app;
-    let t = &mut groups[gi].tabs[ti];
+    let t = &mut app.groups[gi].tabs[ti];
     if t.buf.is_none() {
         t.pending = Some(Box::new(s.clone()));
         return vec![];
     }
+    if !delimiters_match(t, s) {
+        let value = s.delimiter.as_deref().filter(|_| s.delimiter_regex.as_deref().is_none_or(str::is_empty));
+        crate::joined::prepare(app, gi, ti, value.unwrap_or_default());
+    }
+    let App { groups, streams, .. } = app;
+    let t = &mut groups[gi].tabs[ti];
     let d = &mut streams[t.stream].data;
     let mut notes = Notes::default();
     let skipped = apply_state(t, d, s, &mut notes);

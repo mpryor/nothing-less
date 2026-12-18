@@ -811,6 +811,56 @@ mod streaming {
         assert_eq!(flash(&typed(&few, "D")), (2, "Preview: only 2 of the 6 lines fit".into()));
     }
 
+    /// `D` json on a raw tab reads a document spread over many lines, keeps
+    /// up with more of it, and `raw` gives the lines back.
+    #[test]
+    fn raw_lines_of_a_json_document_can_be_read_as_json() {
+        let cells = |l: &Live| -> Vec<Vec<String>> {
+            let t = l.app.cur_tab().unwrap();
+            let (b, d) = (t.buf.as_ref().unwrap(), l.app.data_of(t));
+            (0..b.len()).map(|i| b.visible().iter().map(|&c| b.cell(d, i, c).into_owned()).collect()).collect()
+        };
+        let mut l = live(&["--raw"]);
+        let doc = ["[", "  {", "    \"a\": 1,", "    \"b\": \"x\"", "  },", "  {", "    \"a\": 2,"];
+        l.feed(&doc);
+        press(&mut l, "D j s o n");
+        crate::layout::refresh(&mut l.app);
+        let (t, _) = l.app.preview.as_ref().unwrap().shown.as_ref().expect("a preview");
+        assert_eq!((t.rows(), t.visible().len()), (1, 2));
+        press(&mut l, "enter");
+        assert_eq!(cells(&l), [["1", "x"]]);
+        // the rest of the second object, and a line that is no JSON
+        l.feed(&["    \"b\": \"y\"", "  }", "]", "done"]);
+        assert_eq!(cells(&l), [["1", "x"], ["2", "y"]]);
+        let t = l.app.cur_tab().unwrap();
+        assert_eq!(l.app.data_of(t).tables[t.buf.as_ref().unwrap().table].rejected.len(), 1);
+        // what is left out is counted on the joined lines
+        press(&mut l, "~");
+        assert_eq!(cells(&l), [["done"]]);
+        press(&mut l, "q");
+        crate::actions::do_switch(&mut l.app, "raw");
+        assert_eq!(cells(&l).len(), 11);
+        assert_eq!(cells(&l)[0], ["["]);
+        l.feed(&["more"]);
+        assert_eq!(cells(&l).len(), 12);
+        // a second tab stays on the lines while the first is JSON
+        crate::actions::do_switch(&mut l.app, "json");
+        press(&mut l, "N");
+        l.turn();
+        assert_eq!(l.app.group().tabs.len(), 2);
+    }
+
+    /// What was chosen with `D` is not replaced when more lines arrive.
+    #[test]
+    fn a_chosen_delimiter_is_not_detected_again() {
+        let mut l = live(&[]);
+        l.feed(&["some words here", "other text", "x"]);
+        crate::actions::do_switch(&mut l.app, "raw");
+        let more: Vec<String> = (0..60).map(|i| format!("{i},b,c,d")).collect();
+        l.feed(&more);
+        assert!(l.app.cur_tab().unwrap().parse.raw_mode());
+    }
+
     /// A stack trace early on must not replace a detected log format.
     #[test]
     fn a_log_format_survives_an_early_stack_trace() {
