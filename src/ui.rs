@@ -660,19 +660,21 @@ fn draw_status(f: &mut Frame, app: &App, r: Rect) {
 fn draw_toasts(f: &mut Frame, app: &App, r: Rect) {
     let mut y = r.bottom();
     let w = 60.min(r.width / 2).max(10);
-    let bg = color(app, "row_even_bg");
-    let base = Style::default().bg(bg);
+    // Textual's Toast: $panel-lighten-1 with an outer left border in the
+    // severity color, title in its $text-* shade
+    let bg = Color::Rgb(0x34, 0x3f, 0x49);
+    let base = Style::default().fg(crate::textual::FG).bg(bg);
     for t in app.toasts.iter().rev() {
         let text_w = w.saturating_sub(3).max(1) as usize;
-        let c = match t.severity {
-            Severity::Info => Color::Rgb(0x4e, 0xbf, 0x71),
-            Severity::Warning => Color::Rgb(0xff, 0xa6, 0x2b),
-            Severity::Error => Color::Rgb(0xba, 0x3c, 0x5b),
+        let (c, title_c) = match t.severity {
+            Severity::Info => (Color::Rgb(0x4e, 0xbf, 0x71), Color::Rgb(0x8a, 0xd4, 0xa1)),
+            Severity::Warning => (Color::Rgb(0xfe, 0xa6, 0x2b), Color::Rgb(0xff, 0xc4, 0x73)),
+            Severity::Error => (Color::Rgb(0xb9, 0x3c, 0x5b), Color::Rgb(0xd1, 0x7e, 0x92)),
         };
         let mut body: Vec<Line> = vec![];
         if !t.title.is_empty() {
             for l in wrap_plain(&t.title, text_w) {
-                body.push(Line::from(Span::styled(l, base.fg(c).add_modifier(Modifier::BOLD))));
+                body.push(Line::from(Span::styled(l, base.fg(title_c).add_modifier(Modifier::BOLD))));
             }
         }
         for l in t.text.split('\n') {

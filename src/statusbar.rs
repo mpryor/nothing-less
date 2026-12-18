@@ -11,6 +11,7 @@ static EMPTY_PAIR: LazyLock<fancy_regex::Regex> =
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"  +").unwrap());
 const SEP: &str = r"(?:\[[\w#/]+\])?\|(?:\[[\w#/]+\])?";
 static SEP_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(\s*({SEP})\s*){{2,}}")).unwrap());
+static SEP_ONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(SEP).unwrap());
 static SEP_LEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^\s*{SEP}")).unwrap());
 static SEP_TRAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"{SEP}\s*$")).unwrap());
 
@@ -249,7 +250,8 @@ pub fn post_process(s: &str) -> String {
         s = n;
     }
     let s = SPACES.replace_all(&s, " ");
-    let s = SEP_RUN.replace_all(&s, |c: &regex::Captures| format!(" {} ", &c[2]));
+    // Python keeps the run's first separator (re.search over the match)
+    let s = SEP_RUN.replace_all(&s, |c: &regex::Captures| format!(" {} ", SEP_ONE.find(&c[0]).map_or("", |m| m.as_str())));
     let s = SEP_LEAD.replace(&s, "");
     let s = SEP_TRAIL.replace(&s, "");
     crate::pyfmt::py_strip(&s).to_string()
