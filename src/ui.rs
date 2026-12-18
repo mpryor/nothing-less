@@ -92,10 +92,62 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let n = app.cur_tab().map_or(0, |t| app.streams[t.stream].data.lines.len());
         let msg = format!("{frame} Loading… ({} lines)", crate::markup::commas(n));
         f.render_widget(Paragraph::new(msg).style(Style::default().fg(color(app, "muted"))), view);
-    } else if raw {
-        draw_raw(f, app, view);
     } else {
-        draw_table(f, app, view, &mut hits);
+        // Textual shows a 2-column vertical scrollbar once the rows overflow and a
+        // 1-row horizontal one once the columns do; each one can bring on the other
+        let n = app.cur_tab().map_or(0, |t| t.rows());
+        let virt_h = n + usize::from(!raw);
+        let virt_w = virtual_width(app, raw);
+        let (w, h) = (view.width as usize, view.height as usize);
+        let mut vbar = virt_h > h;
+        let mut hbar = virt_w > w;
+        if vbar && !hbar {
+            hbar = virt_w > w.saturating_sub(2);
+        }
+        if hbar && !vbar {
+            vbar = virt_h > h.saturating_sub(1);
+        }
+        vbar &= w > 2;
+        hbar &= h > 1;
+        let inner = Rect {
+            width: view.width - if vbar { 2 } else { 0 },
+            height: view.height - u16::from(hbar),
+            ..view
+        };
+        if raw {
+            draw_raw(f, app, inner);
+        } else {
+            draw_table(f, app, inner, &mut hits);
+        }
+        let (track, thumb) = (color(app, "scrollbar_bg"), color(app, "scrollbar_fg"));
+        let (pos_y, pos_x) = app.cur_tab().map_or((0, 0), |t| (t.scroll_y, t.scroll_x));
+        let buf = f.buffer_mut();
+        let blank = Style::default().fg(crate::textual::FG).bg(track);
+        if vbar {
+            let x = view.right() - 2;
+            for y in inner.y..inner.bottom() {
+                for dx in 0..2 {
+                    let c = &mut buf[(x + dx, y)];
+                    c.reset();
+                    c.set_style(blank);
+                }
+            }
+            crate::textual::scrollbar_in(buf, x, view.y, inner.height as usize, virt_h, pos_y, track, thumb);
+        }
+        if hbar {
+            let y = view.bottom() - 1;
+            for x in inner.x..inner.right() {
+                let c = &mut buf[(x, y)];
+                c.reset();
+                c.set_style(blank);
+            }
+            if vbar {
+                for x in inner.right()..view.right() {
+                    buf[(x, y)].reset();
+                }
+            }
+            crate::textual::hscrollbar_in(buf, view.x, y, inner.width as usize, virt_w, pos_x, track, thumb);
+        }
     }
     draw_status(f, app, Rect::new(area.x, status_y, area.width, 1));
     draw_toasts(f, app, Rect::new(area.x, y, area.width, status_y.saturating_sub(y)));
@@ -601,6 +653,31 @@ fn is_fresh_group(b: &crate::buffer::Buffer, i: usize, t: &Tab) -> bool {
     b.view.groups.as_ref().and_then(|g| g.list.get(b.view.order[i] as usize)).is_some_and(|g| g.fresh)
 }
 
+/// The width Textual scrolls over: the table's columns and separators, or the
+/// raw view's widest line (measured once per line as lines arrive).
+fn virtual_width(app: &mut App, raw: bool) -> usize {
+    let App { groups, streams, cur_group, .. } = app;
+    let Some(g) = groups.get_mut(*cur_group) else { return 0 };
+    let Some(t) = g.tabs.get_mut(g.cur) else { return 0 };
+    let d = &streams[t.stream].data;
+    let Some(b) = t.buf.as_ref() else { return 0 };
+    let vis = b.visible();
+    if raw {
+        let n = b.len();
+        if t.raw_w.0 > n {
+            t.raw_w = (0, 0);
+        }
+        let c = vis.first().copied().unwrap_or(0);
+        let mut m = t.raw_w.1;
+        for i in t.raw_w.0..n {
+            m = m.max(b.cell(d, i, c).chars().count());
+        }
+        t.raw_w = (n, m);
+        return m;
+    }
+    vis.iter().map(|&c| t.widths.get(c).copied().unwrap_or_else(|| b.columns[c].header().width()) + SEP).sum()
+}
+
 fn pad(s: &str, w: usize) -> String {
     let sw = s.width();
     if sw >= w { s.to_string() } else { format!("{s}{}", " ".repeat(w - sw)) }
@@ -624,6 +701,7 @@ fn draw_raw(f: &mut Frame, app: &mut App, r: Rect) {
     } else if h > 0 && t.row >= t.scroll_y + h {
         t.scroll_y = t.row + 1 - h;
     }
+    t.scroll_y = t.scroll_y.min(n.saturating_sub(h));
     let c = b.visible().first().copied().unwrap_or(0);
     let search = t.search.as_ref().map(|s| &s.re);
     let highlights = compile_highlights(t, b);
@@ -879,13 +957,16 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
             }
         }
         MouseEventKind::ScrollDown => {
+            // the cursor moves 3 rows and, as Textual's ScrollView does, the view 2
             if let Some(t) = app.cur_tab_mut() {
                 t.row = (t.row + 3).min(t.rows().saturating_sub(1));
+                t.scroll_y += 2;
             }
         }
         MouseEventKind::ScrollUp => {
             if let Some(t) = app.cur_tab_mut() {
                 t.row = t.row.saturating_sub(3);
+                t.scroll_y = t.scroll_y.saturating_sub(2);
                 t.tailing = false;
             }
         }

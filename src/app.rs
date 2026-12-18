@@ -162,6 +162,8 @@ pub struct Tab {
     pub col: usize,
     pub scroll_y: usize,
     pub scroll_x: usize,
+    /// Raw view: (rows measured, widest line), for the horizontal scrollbar.
+    pub raw_w: (usize, usize),
     pub tailing: bool,
     pub marks: HashMap<char, usize>,
     pub search: Option<Search>,
@@ -202,6 +204,7 @@ impl Tab {
             col: 0,
             scroll_y: 0,
             scroll_x: 0,
+            raw_w: (0, 0),
             tailing: false,
             marks: HashMap::new(),
             search: None,

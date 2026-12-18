@@ -157,6 +157,11 @@ pub fn draw_input(buf: &mut Buffer, area: Rect, text: InputText) {
 /// `window` of `virtual_size` lines scrolled to `position`, with eighth-block
 /// glyphs at its ends.
 pub fn scrollbar(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size: usize, position: usize) {
+    scrollbar_in(buf, x, y, size, virtual_size, position, GUTTER, THUMB);
+}
+
+/// Textual's vertical scrollbar thumb, in the given track and thumb colours.
+pub fn scrollbar_in(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size: usize, position: usize, track: Color, thumb_c: Color) {
     const BARS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", " "];
     let window = size as f64;
     let bar_ratio = virtual_size as f64 / size as f64;
@@ -167,13 +172,13 @@ pub fn scrollbar(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size: us
     let end = start + (thumb * 8.0).ceil() as usize;
     let (si, sb) = (start / 8, start % 8);
     let (ei, eb) = (end / 8, end % 8);
-    let full = Style::default().bg(THUMB);
+    let full = Style::default().bg(thumb_c);
     for r in si..ei.min(size) {
         for dx in 0..2 {
             buf[(x + dx, y + r as u16)].set_style(full);
         }
     }
-    let end_style = Style::default().fg(THUMB).bg(GUTTER);
+    let end_style = Style::default().fg(thumb_c).bg(track);
     if si < size && BARS[7 - sb] != " " {
         for dx in 0..2 {
             buf[(x + dx, y + si as u16)].set_symbol(BARS[7 - sb]).set_style(end_style);
@@ -185,5 +190,31 @@ pub fn scrollbar(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size: us
                 .set_symbol(BARS[7 - eb])
                 .set_style(end_style.add_modifier(Modifier::REVERSED));
         }
+    }
+}
+
+/// Textual's 1-row horizontal scrollbar: eighth-blocks from the left.
+#[allow(clippy::too_many_arguments)]
+pub fn hscrollbar_in(buf: &mut Buffer, x: u16, y: u16, size: usize, virtual_size: usize, position: usize, track: Color, thumb_c: Color) {
+    const BARS: [&str; 8] = ["▉", "▊", "▋", "▌", "▍", "▎", "▏", " "];
+    if size == 0 || virtual_size <= size {
+        return;
+    }
+    let window = size as f64;
+    let thumb = (window / (virtual_size as f64 / window)).max(1.0);
+    let ratio = (position as f64 / (virtual_size as f64 - window)).min(1.0);
+    let pos = (window - thumb) * ratio;
+    let start = (pos * 8.0) as usize;
+    let end = start + (thumb * 8.0).ceil() as usize;
+    let (si, sb) = (start / 8, start % 8);
+    let (ei, eb) = (end / 8, end % 8);
+    for i in si..ei.min(size) {
+        buf[(x + i as u16, y)].set_style(Style::default().bg(thumb_c));
+    }
+    if si < size && BARS[7 - sb] != " " {
+        buf[(x + si as u16, y)].set_symbol(BARS[7 - sb]).set_style(Style::default().fg(track).bg(thumb_c));
+    }
+    if ei < size && BARS[7 - eb] != " " {
+        buf[(x + ei as u16, y)].set_symbol(BARS[7 - eb]).set_style(Style::default().fg(thumb_c).bg(track));
     }
 }
