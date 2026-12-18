@@ -118,18 +118,46 @@ fn looks_like_json(lines: &[String]) -> bool {
 /// `handle_input`'s JSON step: lines that are one JSON document become a
 /// line per object; JSON lines pass as they are.  None: hold the lines,
 /// the document is not complete yet.
-fn json_batch(lines: Vec<String>, eof: bool) -> Option<Vec<String>> {
+fn json_batch(lines: &mut Vec<String>, eof: bool) -> Option<Vec<String>> {
     if serde_json::from_str::<serde_json::Value>(&lines[0]).is_ok() {
-        return Some(lines);
+        return Some(std::mem::take(lines));
     }
-    match serde_json::from_str::<serde_json::Value>(&lines.concat()) {
-        Ok(serde_json::Value::Array(a)) => {
-            Some(a.iter().map(crate::pyfmt::py_json_dumps).collect())
+    // One document, or several pretty-printed ones back to back: emit each
+    // complete value and hold an unfinished tail.
+    let text = lines.join("\n");
+    let mut it = serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>();
+    let mut out = vec![];
+    let mut tail = None;
+    loop {
+        let at = it.byte_offset();
+        match it.next() {
+            None => break,
+            Some(Ok(serde_json::Value::Array(a))) => out.extend(a.iter().map(crate::pyfmt::py_json_dumps)),
+            Some(Ok(v)) => out.push(crate::pyfmt::py_json_dumps(&v)),
+            Some(Err(e)) if e.is_eof() && !eof => {
+                tail = Some(text[at..].to_string());
+                break;
+            }
+            Some(Err(_)) => {
+                if eof || !out.is_empty() {
+                    // Not JSON after all (or broken): pass the rest through.
+                    out.extend(text[at..].lines().map(str::to_string));
+                    tail = None;
+                    break;
+                }
+                return if eof { Some(std::mem::take(lines)) } else { None };
+            }
         }
-        Ok(v) => Some(vec![crate::pyfmt::py_json_dumps(&v)]),
-        Err(_) if eof => Some(lines),
-        Err(_) => None,
     }
+    lines.clear();
+    if let Some(t) = tail {
+        if out.is_empty() {
+            lines.push(t);
+            return None;
+        }
+        lines.extend(t.lines().map(str::to_string));
+    }
+    Some(out)
 }
 
 /// How long a reader may sit on lines before handing them on.
@@ -156,7 +184,7 @@ impl Batcher<'_> {
             .json_like
             .get_or_insert_with(|| json == Some(true) || (json.is_none() && looks_like_json(batch)));
         let lines = if jl {
-            match json_batch(std::mem::take(batch), force) {
+            match json_batch(batch, force) {
                 Some(l) => l,
                 None => return false,
             }
