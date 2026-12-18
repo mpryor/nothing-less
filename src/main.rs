@@ -1,4 +1,6 @@
+mod aggregate;
 mod batch;
+mod buffer;
 mod cli;
 mod config;
 mod delimiter;

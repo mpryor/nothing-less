@@ -152,7 +152,7 @@ pub fn split_csv_row(line: &str) -> Vec<Cow<'_, str>> {
     if !s.contains('"') {
         return s.split(',').map(Cow::Borrowed).collect();
     }
-    py_csv_row(s).into_iter().map(Cow::Owned).collect()
+    crate::pyfmt::py_csv_row_cow(s)
 }
 
 /// Character positions where columns start in space-aligned output.

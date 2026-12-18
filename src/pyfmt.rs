@@ -100,6 +100,14 @@ pub fn py_expandtabs(s: &str) -> String {
 /// field; characters after a closing quote join the field; a quote left
 /// open runs to the end of the line.  An empty line is no row at all.
 pub fn py_csv_row(line: &str) -> Vec<String> {
+    py_csv_row_cow(line).into_iter().map(|c| c.into_owned()).collect()
+}
+
+/// `py_csv_row` without copies: a field that is one run of the line
+/// (unquoted, or quoted with no `""` and nothing after the closing quote)
+/// borrows it.
+pub fn py_csv_row_cow(line: &str) -> Vec<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
     #[derive(PartialEq)]
     enum St {
         StartField,
@@ -107,50 +115,109 @@ pub fn py_csv_row(line: &str) -> Vec<String> {
         InQuoted,
         QuoteInQuoted,
     }
+    struct Field<'a> {
+        line: &'a str,
+        span: Option<(usize, usize)>,
+        owned: Option<String>,
+    }
+    impl<'a> Field<'a> {
+        fn add(&mut self, a: usize, b: usize) {
+            if let Some(o) = &mut self.owned {
+                o.push_str(&self.line[a..b]);
+                return;
+            }
+            match self.span {
+                None => self.span = Some((a, b)),
+                Some((s, e)) if e == a => self.span = Some((s, b)),
+                Some((s, e)) => {
+                    let mut o = String::with_capacity(e - s + b - a + 8);
+                    o.push_str(&self.line[s..e]);
+                    o.push_str(&self.line[a..b]);
+                    self.owned = Some(o);
+                }
+            }
+        }
+        fn take(&mut self) -> Cow<'a, str> {
+            let f = match (self.owned.take(), self.span) {
+                (Some(o), _) => Cow::Owned(o),
+                (None, Some((s, e))) => Cow::Borrowed(&self.line[s..e]),
+                (None, None) => Cow::Borrowed(""),
+            };
+            self.span = None;
+            f
+        }
+    }
     let mut out = Vec::new();
     if line.is_empty() {
         return out;
     }
-    let mut field = String::new();
+    let mut f = Field { line, span: None, owned: None };
     let mut st = St::StartField;
-    for c in line.chars() {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        // a run of ordinary bytes at once (",", '"' are ASCII, so UTF-8
+        // sequences never split)
+        if c != b',' && c != b'"' && st != St::QuoteInQuoted && st != St::StartField {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b',' && b[j] != b'"' {
+                j += 1;
+            }
+            if st == St::InQuoted {
+                // commas are text inside quotes
+                while j < b.len() && b[j] != b'"' {
+                    j += 1;
+                }
+            }
+            f.add(i, j);
+            i = j;
+            continue;
+        }
         match st {
             St::StartField => match c {
-                '"' => st = St::InQuoted,
-                ',' => out.push(std::mem::take(&mut field)),
+                b'"' => st = St::InQuoted,
+                b',' => out.push(f.take()),
                 _ => {
-                    field.push(c);
+                    // the run scanner takes it whole (it may be multi-byte)
                     st = St::InField;
+                    continue;
                 }
             },
-            St::InField => match c {
-                ',' => {
-                    out.push(std::mem::take(&mut field));
+            St::InField => {
+                // only ',' or '"' reach here
+                if c == b',' {
+                    out.push(f.take());
                     st = St::StartField;
+                } else {
+                    f.add(i, i + 1);
                 }
-                _ => field.push(c),
-            },
-            St::InQuoted => match c {
-                '"' => st = St::QuoteInQuoted,
-                _ => field.push(c),
-            },
+            }
+            St::InQuoted => {
+                if c == b'"' {
+                    st = St::QuoteInQuoted;
+                } else {
+                    f.add(i, i + 1);
+                }
+            }
             St::QuoteInQuoted => match c {
-                '"' => {
-                    field.push('"');
+                b'"' => {
+                    f.add(i, i + 1);
                     st = St::InQuoted;
                 }
-                ',' => {
-                    out.push(std::mem::take(&mut field));
+                b',' => {
+                    out.push(f.take());
                     st = St::StartField;
                 }
                 _ => {
-                    field.push(c);
                     st = St::InField;
+                    continue;
                 }
             },
         }
+        i += 1;
     }
-    out.push(field);
+    out.push(f.take());
     out
 }
 
@@ -344,5 +411,21 @@ mod tests {
         assert_eq!(py_split_ws("  a  b c ", None), ["a", "b", "c"]);
         assert_eq!(py_split_ws("a  b   c d ", Some(2)), ["a", "b", "c d"]);
         assert_eq!(py_split_ws("a\u{1c}b", None), ["a", "b"]);
+    }
+}
+
+#[cfg(test)]
+mod csv_diff {
+    /// NLESS_CSV_CASES=file.json cargo test csv_matches_python -- --ignored
+    #[test]
+    #[ignore]
+    fn csv_matches_python() {
+        let path = std::env::var("NLESS_CSV_CASES").unwrap();
+        let cases: Vec<(String, Vec<String>)> =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for (line, want) in &cases {
+            assert_eq!(&super::py_csv_row(line), want, "line {line:?}");
+        }
+        println!("{} lines match", cases.len());
     }
 }
