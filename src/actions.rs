@@ -1154,9 +1154,20 @@ fn app_notes(app: &mut App, n: ingest::Notes) {
     }
 }
 
+/// Ask for a name to save a guessed format under; its columns come next.
+pub fn offer_save(app: &mut App, pattern: &str) {
+    app.open_prompt("save_auto_format_input", "Save as log format? Enter name, then rename the columns (Esc to skip)", Some(pattern.into()));
+    if let Some(p) = app.prompt.as_mut() {
+        p.save_history = false;
+    }
+}
+
 pub fn apply_log_format(app: &mut App, name: &str, pattern: &str) {
     if name == crate::logformats::AUTO_DETECTED {
         switch_delimiter(app, pattern);
+        if app.prompt.as_ref().is_some_and(|p| p.id == "save_log_format_input") {
+            offer_save(app, pattern);
+        }
         return;
     }
     do_switch(app, pattern);
@@ -1324,6 +1335,11 @@ pub fn prompt_submitted(app: &mut App, p: Ask, v: String) {
         }
         "regex_wizard_name_input" => crate::screens::wizard_submitted(app, &v),
         "column_naming_input" => crate::screens::naming_submitted(app, &v),
+        "save_auto_format_input" => {
+            if !v_trim.is_empty() {
+                crate::screens::start_format_naming(app, &v_trim, &p.ctx.unwrap_or_default());
+            }
+        }
         "save_log_format_input" => {
             if v_trim.is_empty() {
                 return;

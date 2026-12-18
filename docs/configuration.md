@@ -306,11 +306,13 @@ A format is not applied on load when the lines read better as a table: they have
 
 ### Creating custom formats
 
-There are two ways to add custom log formats:
+There are three ways to add custom log formats:
 
 1. **From within nless** — press `D`, enter a regex with named capture groups, and when prompted, enter a name to save it. The format is saved automatically.
 
-2. **Edit the file directly** — create or edit `~/.config/nless/log_formats.json`:
+2. **From a guessed format** — press `P`, choose **Auto-detected**, enter a name, then rename the columns or keep the names nless made up.
+
+3. **Edit the file directly** — create or edit `~/.config/nless/log_formats.json`:
 
 ```json title="~/.config/nless/log_formats.json"
 [

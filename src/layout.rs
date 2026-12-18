@@ -92,6 +92,8 @@ pub fn choose(app: &mut App) {
         return;
     }
     let current = t.parse.delimiter().map(|d| d.label()).unwrap_or_default();
+    let unsaved = format!("{}\u{0}{current}", lf::AUTO_DETECTED);
+    let unnamed = t.parse.name.is_none();
     let inferred = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
 
     // (confidence, columns, label, pattern, value)
@@ -128,7 +130,11 @@ pub fn choose(app: &mut App) {
     let opts = all
         .into_iter()
         .map(|(c, _, label, pattern, value)| {
-            let mark = if pattern == current { " [dim](current)[/dim]" } else { "" };
+            let mark = match pattern == current {
+                true if unnamed && value == unsaved => " [dim](current, Enter to save)[/dim]",
+                true => " [dim](current)[/dim]",
+                false => "",
+            };
             (format!("{:>3}%  {label}{mark}", (c * 100.0).round()), value)
         })
         .collect();
@@ -142,7 +148,11 @@ fn in_use(t: &Tab, value: &str) -> bool {
 
 pub fn chosen(app: &mut App, v: &str) {
     let Some((name, value)) = v.split_once('\u{0}') else { return };
-    if app.cur_tab().is_some_and(|t| in_use(t, value)) {
+    if let Some(t) = app.cur_tab().filter(|t| in_use(t, value)) {
+        // a guessed format in use can still be saved, with better names
+        if name == lf::AUTO_DETECTED && t.parse.name.is_none() {
+            crate::actions::offer_save(app, value);
+        }
         return;
     }
     if name.is_empty() {

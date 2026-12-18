@@ -258,7 +258,7 @@ pub fn setup(
                         if !crate::app::demo() {
                             notes.info.push(format!(
                                 "Detected log format: {}",
-                                name.as_deref().unwrap_or("Auto-detected")
+                                name.as_deref().unwrap_or("Auto-detected (press P to save it)")
                             ));
                         }
                         p.name = name;

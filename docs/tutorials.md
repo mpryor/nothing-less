@@ -909,6 +909,14 @@ If your application uses a non-standard log format, you can save it, and nless w
 2. After the delimiter is applied, nless prompts: "Save as log format? Enter name (Esc to skip)"
 3. Type a name (e.g. "My App Log") and press ++enter++
 
+When nless has guessed a format (**Auto-detected**), you can save it without writing a regex:
+
+1. Press `P` and choose **Auto-detected**, also when it is the one in use
+2. Type a name for the format and press ++enter++, or press ++escape++ to leave it unsaved
+3. nless goes through the columns one by one, with a sample value of each. Type a new name, or press ++enter++ to keep the one it made up. ++escape++ keeps the rest as they are
+
+The format is saved after the last column. Renaming a column clears the filters and sort. Names can hold letters, digits and underscores; spaces become underscores.
+
 The format is saved to `~/.config/nless/log_formats.json` and will be checked first (with higher priority) the next time you open matching data. See [Custom Log Formats](configuration.md#custom-log-formats) for details on editing the file directly.
 
 ---

@@ -319,6 +319,54 @@ mod streaming {
         assert!(percent[at("space")] >= 60 && at("space") < at("tab"));
     }
 
+    /// A guessed format is saved under the names the user gives its columns.
+    #[test]
+    fn a_guessed_format_is_saved_with_new_names() {
+        let lines = [
+            "[job-17] step=compile status=ok took 12s",
+            "[job-18] step=test status=fail took 3s and then some",
+            "[job-19] step=deploy status=ok",
+            "[job-20] step=compile status=ok took 11s at night",
+        ];
+        let mut l = live(&[]);
+        l.feed(&lines);
+        assert!(matches!(l.delimiter(), Delimiter::Regex { .. }));
+        let before = l.columns(0);
+        assert!(before.len() >= 4, "{before:?}");
+        let enter = |l: &mut Live, text: &str| {
+            for c in text.chars() {
+                let k = if c == ' ' { "space".to_string() } else { c.to_string() };
+                l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(&k)));
+            }
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
+            l.turn();
+        };
+        // it is in use already, so choosing it is how to save it
+        crate::actions::run(&mut l.app, "detect_log_format");
+        enter(&mut l, "auto");
+        assert_eq!(l.app.prompt.as_ref().unwrap().id, "save_auto_format_input");
+        enter(&mut l, "Jobs");
+        enter(&mut l, "job id");
+        // a name in use is refused, and asked for again
+        enter(&mut l, "job_id");
+        enter(&mut l, "");
+        enter(&mut l, "result");
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("escape")));
+        l.turn();
+        assert!(l.app.prompt.is_none() && l.app.naming.is_none());
+        let mut want = before.clone();
+        want[0] = "job_id".into();
+        want[2] = "result".into();
+        assert_eq!(l.columns(0), want);
+        assert_eq!(l.rows(0).len(), 4);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("Jobs"));
+        let saved = crate::logformats::load_custom_formats();
+        assert_eq!(saved.len(), 1);
+        assert!(matches!(l.delimiter(), Delimiter::Regex { pattern, .. } if *pattern == saved[0].pattern));
+        l.feed(&["[job-21] step=test status=ok took 4s"]);
+        assert_eq!(l.rows(0).len(), 5);
+    }
+
     /// Highlighting a layout shows it; only Enter applies it.
     #[test]
     fn the_layout_picker_previews() {

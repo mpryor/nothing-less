@@ -731,14 +731,68 @@ pub struct ColumnNaming {
     pub samples: Vec<String>,
     pub index: usize,
     pub flash: (String, String),
+    /// Set when these are the groups of a log format about to be saved.
+    pub save: Option<SaveFormat>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SaveFormat {
+    pub name: String,
+    pub pattern: String,
+    /// The group names in `pattern`.
+    pub groups: Vec<String>,
 }
 
 pub fn start_column_naming(app: &mut App, names: Vec<String>, samples: Vec<String>, source: String, delim: String) {
     if names.is_empty() {
         return;
     }
-    app.naming = Some(ColumnNaming { names, samples, index: 0, flash: (source, delim) });
+    app.naming = Some(ColumnNaming { names, samples, index: 0, flash: (source, delim), save: None });
     prompt_next_column(app);
+}
+
+/// Go through the columns of a guessed format, then save it as `name`.
+pub fn start_format_naming(app: &mut App, name: &str, pattern: &str) {
+    let Some(f) = crate::logformats::LogFormat::new(name, pattern, 0.0) else { return };
+    let groups = f.column_names();
+    let samples = app.cur_tab().and_then(|t| {
+        let d = &app.data_of(t);
+        let table = &d.tables[t.buf.as_ref()?.table];
+        let line = d.lines.get(*table.row_line.first()? as usize);
+        Some(table.splitter.split(line)?.iter().map(|c| shorten(c)).collect())
+    });
+    let save = Some(SaveFormat { name: name.into(), pattern: pattern.into(), groups: groups.clone() });
+    app.naming =
+        Some(ColumnNaming { names: groups, samples: samples.unwrap_or_default(), index: 0, flash: Default::default(), save });
+    prompt_next_column(app);
+}
+
+fn shorten(s: &str) -> String {
+    if s.chars().count() <= 30 { s.to_string() } else { s.chars().take(29).chain(['…']).collect() }
+}
+
+/// Save the format with the names given, and show it under them.
+fn finish_format(app: &mut App, names: &[String], f: &SaveFormat) {
+    // one pass, so that two columns can swap names
+    let group = fancy_regex::Regex::new(r"\(\?P<(\w+)>").unwrap();
+    let pattern = group.replace_all(&f.pattern, |c: &fancy_regex::Captures<str>| {
+        let new = f.groups.iter().position(|g| *g == c[1]).map_or(&c[1], |i| &names[i]);
+        format!("(?P<{new}>")
+    });
+    if let Err(e) = crate::logformats::save_custom_format(&f.name, &pattern) {
+        app.notify(format!("Failed to save: {e}"), Severity::Error);
+        return;
+    }
+    let showing = app.cur_tab().and_then(|t| t.parse.delimiter()).is_some_and(|d| d.label() == f.pattern);
+    if showing {
+        if pattern != f.pattern {
+            crate::actions::do_switch(app, &pattern);
+        }
+        if let Some(t) = app.cur_tab_mut() {
+            t.parse.name = Some(f.name.clone());
+        }
+    }
+    app.notify(format!("Saved log format: {}", f.name), Severity::Info);
 }
 
 fn prompt_next_column(app: &mut App) {
@@ -746,7 +800,9 @@ fn prompt_next_column(app: &mut App) {
     let i = s.index;
     let name = s.names[i].clone();
     let sample = s.samples.get(i).cloned().unwrap_or_default();
-    let title = format!("Column {}/{} — Enter: keep \"{name}\", or type new name (sample: \"{sample}\"):", i + 1, s.names.len());
+    let esc = if s.save.is_some() { ", Esc: keep the rest" } else { "" };
+    let title =
+        format!("Column {}/{} — Enter: keep \"{name}\", or type new name{esc} (sample: \"{sample}\"):", i + 1, s.names.len());
     move_to_column(app, &name);
     app.prompt = None;
     app.open_prompt("column_naming_input", title, None);
@@ -765,9 +821,19 @@ fn move_to_column(app: &mut App, name: &str) {
 
 pub fn naming_submitted(app: &mut App, v: &str) {
     let Some(s) = app.naming.as_mut() else { return };
-    let name = v.trim().to_string();
+    let mut name = v.trim().to_string();
+    let saving = s.save.is_some();
+    if saving {
+        // it becomes the name of a regex group
+        name = name.replace([' ', '-'], "_");
+    }
     let old = s.names[s.index].clone();
     if !name.is_empty() && name != old {
+        if saving && (!is_identifier(&name) || fancy_regex::Regex::new(&format!("(?P<{name}>.)")).is_err()) {
+            app.notify(format!("'{name}' can't be a column name here: use letters, digits and _"), Severity::Error);
+            prompt_next_column(app);
+            return;
+        }
         let exists = app.cur_tab().and_then(|t| t.buf.as_ref()).is_some_and(|b| b.col_index(&name).is_some());
         if exists {
             app.notify(format!("a column named '{name}' already exists"), Severity::Error);
@@ -795,6 +861,10 @@ pub fn naming_submitted(app: &mut App, v: &str) {
 
 pub fn finish_naming(app: &mut App) {
     let Some(s) = app.naming.take() else { return };
+    if let Some(f) = &s.save {
+        finish_format(app, &s.names, f);
+        return;
+    }
     if let Some(first) = s.names.first() {
         move_to_column(app, first);
     }

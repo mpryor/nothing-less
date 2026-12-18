@@ -12,6 +12,7 @@ sessions, views and recipes are the same as before.
 - search keybindings and ex-mode commands in the help screen
 - edit settings from the help screen's Config tab
 - choose any saved format, built-in format or delimiter from one list with `P`, sorted by confidence, with a live preview of the highlighted one
+- rename the columns of an auto-detected format when saving it
 - detect HAProxy HTTP, HTTPS and TCP logs
 
 ### Fix
