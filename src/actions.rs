@@ -470,7 +470,7 @@ fn hide_column(app: &mut App) {
 fn move_column(app: &mut App, dir: isize) {
     let Some(t) = app.cur_tab() else { return };
     let Some(ci) = t.cursor_column() else {
-        app.notify("No column selected to move", Severity::Info);
+        app.notify("No column selected to move", Severity::Error);
         return;
     };
     let b = t.buf.as_ref().unwrap();
@@ -1028,7 +1028,7 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
         let sp = Splitter::new(d);
         let parts = sp.split(&cell).map_or(0, |p| p.len());
         if parts < 2 {
-            app.notify("Delimiter did not split cell into multiple parts", Severity::Info);
+            app.notify("Delimiter did not split cell into multiple parts", Severity::Error);
             return;
         }
         literal = sp.split(&cell).map(|p| p.into_iter().map(|c| c.to_string()).collect()).unwrap_or_default();

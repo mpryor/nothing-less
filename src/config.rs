@@ -416,3 +416,66 @@ mod tests {
         assert_eq!(km["mine"].bindings["buffer.copy"], "alt+w");
     }
 }
+
+
+static CHANGELOG: &str = include_str!("../CHANGELOG.md");
+
+/// `get_release_notes`: the CHANGELOG section for `version`.
+pub fn release_notes(version: &str) -> Option<String> {
+    let mut lines = CHANGELOG.lines();
+    let head = format!("## {version}");
+    lines.by_ref().find(|l| {
+        l.strip_prefix(&head).is_some_and(|rest| rest.is_empty() || !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    })?;
+    let next = regex::Regex::new(r"^## \d+\.\d+").unwrap();
+    let section: Vec<&str> = lines.take_while(|l| !next.is_match(l)).collect();
+    let t = section.join("\n").trim().to_string();
+    (!t.is_empty()).then_some(t)
+}
+
+/// `fetch_latest_pypi_version`: None on any error.
+pub fn fetch_latest_pypi_version() -> Option<String> {
+    let out = std::process::Command::new("curl")
+        .args(["-fsS", "--max-time", "5", "https://pypi.org/pypi/nothing-less/json"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    v["info"]["version"].as_str().map(str::to_string)
+}
+
+/// `Version(a) > Version(b)` for plain dotted releases; false when either
+/// is not one.
+pub fn newer_version(a: &str, b: &str) -> bool {
+    let parse = |v: &str| v.split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
+    match (parse(a), parse(b)) {
+        (Some(mut x), Some(mut y)) => {
+            let n = x.len().max(y.len());
+            x.resize(n, 0);
+            y.resize(n, 0);
+            x > y
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn notes_and_versions() {
+        let n = release_notes("1.18.0").unwrap();
+        assert!(n.starts_with("### Feat"), "{n}");
+        assert!(!n.contains("1.17.0"));
+        assert!(release_notes("0.0.0").is_none());
+        assert!(newer_version("1.19.0", "1.18.0"));
+        assert!(newer_version("1.18.1", "1.18"));
+        assert!(!newer_version("1.18.0", "1.18.0"));
+        assert!(!newer_version("1.18.0rc1", "1.0"));
+    }
+}

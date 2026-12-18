@@ -23,6 +23,7 @@ use crate::output::{self, Format};
 use crate::types::ColumnType;
 
 pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FLASH_SECS: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -678,6 +679,14 @@ impl App {
                     self.settle();
                     let _ = reply.send(self.handle_control(&line));
                 }
+                Event::UpdateCheck { latest } => {
+                    self.config.latest_pypi_version = latest.clone();
+                    self.config.last_update_check = input::now();
+                    let _ = self.config.save();
+                    if crate::config::newer_version(&latest, VERSION) {
+                        self.notify_for(format!("nless v{latest} available — pip install --upgrade nothing-less"), Severity::Info, 8.0);
+                    }
+                }
             }
             // keep a frame from taking too long under a flood
             if n > 2_000_000 {
@@ -850,6 +859,38 @@ impl App {
                 t.flash(f);
             }
         }
+    }
+
+    /// `_check_release_notes`: once per new version, point at What's New.
+    /// The first run only records the version.
+    pub fn check_release_notes(&mut self) {
+        let last = std::mem::replace(&mut self.config.last_seen_version, VERSION.to_string());
+        if last == VERSION {
+            return;
+        }
+        let _ = self.config.save();
+        if !last.is_empty() {
+            self.notify(format!("Updated to v{VERSION} — press ? for What's New"), Severity::Info);
+        }
+    }
+
+    /// `_check_for_update`: a toast when PyPI has a newer version.  The
+    /// answer is cached for a day; the fetch runs off the UI thread.
+    pub fn check_for_update(&mut self) {
+        let fresh = input::now() - self.config.last_update_check < 86400.0;
+        if fresh && !self.config.latest_pypi_version.is_empty() {
+            let latest = self.config.latest_pypi_version.clone();
+            if crate::config::newer_version(&latest, VERSION) {
+                self.notify_for(format!("nless v{latest} available — pip install --upgrade nothing-less"), Severity::Info, 8.0);
+            }
+            return;
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            if let Some(latest) = crate::config::fetch_latest_pypi_version() {
+                let _ = tx.send(Event::UpdateCheck { latest });
+            }
+        });
     }
 
     pub fn notify(&mut self, text: impl Into<String>, severity: Severity) {
@@ -1050,7 +1091,7 @@ impl App {
     pub fn run(&mut self, id: &str) {
         if let Some(t) = self.cur_tab() {
             if t.buf.is_none() && !id.starts_with("app.") && id != "buffer.quit" {
-                self.notify("Data loading, please wait…", Severity::Info);
+                self.notify("Data loading, please wait…", Severity::Warning);
                 return;
             }
         }

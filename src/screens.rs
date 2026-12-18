@@ -308,6 +308,37 @@ pub fn right_click(app: &mut App, hits: &Hits, x: u16, y: u16) {
 
 pub const HELP_TABS: [&str; 3] = ["Keybindings", "Ex Mode", "Config"];
 
+/// The help tabs: "What's New" too when the CHANGELOG has this version.
+fn help_tabs() -> Vec<&'static str> {
+    let mut t = HELP_TABS.to_vec();
+    if release_notes().is_some() {
+        t.push("What's New");
+    }
+    t
+}
+
+fn release_notes() -> Option<&'static str> {
+    static NOTES: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(|| crate::config::release_notes(crate::app::VERSION));
+    NOTES.as_deref()
+}
+
+/// The release notes' markdown as styled lines: headings in the accent
+/// color, bullets as they are.
+fn notes_lines(app: &App) -> Vec<Line<'static>> {
+    let accent = color(app, "accent");
+    release_notes()
+        .unwrap_or("")
+        .lines()
+        .map(|l| match l.trim_start_matches('#') {
+            h if h.len() < l.len() => {
+                Line::styled(h.trim().to_string(), Style::default().fg(accent).add_modifier(Modifier::BOLD))
+            }
+            _ => Line::raw(l.replacen("- ", "• ", 1)),
+        })
+        .collect()
+}
+
 type Entry = (Option<&'static str>, &'static str, &'static str);
 
 /// KEYBINDING_CATEGORIES (keybindings.md §10.1), verbatim.
@@ -614,7 +645,7 @@ pub fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     }
     // tab bar
     let mut tabs = vec![Span::raw(" ")];
-    for (i, name) in HELP_TABS.iter().enumerate() {
+    for (i, name) in help_tabs().iter().enumerate() {
         let st = if i == h.tab {
             Style::default().fg(accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
@@ -633,6 +664,7 @@ pub fn draw_help(f: &mut Frame, app: &App, area: Rect) {
         ]),
         0 => Line::styled(format!("  keymap: {}   (/ to search)", app.bindings.name), muted),
         1 => Line::styled("  Press : to open ex-mode prompt", muted),
+        3 => Line::styled(format!("  v{}", crate::app::VERSION), Style::default().fg(accent).add_modifier(Modifier::BOLD)),
         _ => Line::styled(format!("  {}", crate::config::Config::path().display()), muted),
     };
     f.render_widget(Paragraph::new(title), Rect::new(inner.x, inner.y + 2, inner.width, 1));
@@ -640,6 +672,7 @@ pub fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     let lines = match h.tab {
         0 => keybinding_lines(app, &h.query, body.width),
         1 => ex_lines(app),
+        3 => notes_lines(app),
         _ => config_lines(app),
     };
     let max = lines.len().saturating_sub(body.height as usize);
@@ -674,7 +707,7 @@ pub fn help_key(app: &mut App, key: &str) {
         }
         return;
     }
-    let n = HELP_TABS.len();
+    let n = help_tabs().len();
     match key {
         "escape" if !h.query.is_empty() => h.query.clear(),
         "escape" | "q" | "?" => app.help = None,

@@ -81,6 +81,11 @@ fn main() {
     if app.opts.args.listen {
         app.start_control_server();
     }
+    app.check_release_notes();
+    // dev builds skip it, as dev installs do in Python
+    if !app::demo() && !cfg!(debug_assertions) {
+        app.check_for_update();
+    }
     let result = run_tui(&mut app, stdout_tty);
     if let Err(e) = result {
         eprintln!("nless: {e}");

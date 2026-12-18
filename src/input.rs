@@ -19,6 +19,8 @@ pub enum Event {
     /// A request line from the control socket; the reply goes back on
     /// `reply` (control_server.rs).
     Control { line: Vec<u8>, reply: std::sync::mpsc::Sender<String> },
+    /// The newest version on PyPI, from `App::check_for_update`'s thread.
+    UpdateCheck { latest: String },
 }
 
 pub fn now() -> f64 {
