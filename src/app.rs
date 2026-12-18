@@ -112,6 +112,40 @@ impl Search {
     }
 }
 
+/// A pinned highlight (`types.Highlight`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Highlight {
+    pub pattern: String,
+    /// Hex color.
+    pub color: String,
+    /// Look only in this column; None: any column.
+    pub column: Option<String>,
+    /// Color the whole row, not just the match.
+    pub whole_row: bool,
+}
+
+impl Highlight {
+    pub fn new(pattern: impl Into<String>, color: impl Into<String>) -> Self {
+        Highlight { pattern: pattern.into(), color: color.into(), column: None, whole_row: false }
+    }
+
+    pub fn regex(&self) -> Option<fancy_regex::Regex> {
+        fancy_regex::Regex::new(&format!("(?i){}", crate::delimiter::py_regex(&self.pattern))).ok()
+    }
+
+    pub fn label(&self) -> String {
+        let text = match &self.column {
+            Some(c) => format!("{c} ~ {}", self.pattern),
+            None => self.pattern.clone(),
+        };
+        if self.whole_row { format!("rows where {text}") } else { text }
+    }
+
+    pub fn same_target(&self, o: &Highlight) -> bool {
+        self.pattern == o.pattern && self.column == o.column
+    }
+}
+
 pub struct Tab {
     pub pane_id: usize,
     pub name: String,
@@ -130,7 +164,11 @@ pub struct Tab {
     pub tailing: bool,
     pub marks: HashMap<char, usize>,
     pub search: Option<Search>,
-    pub highlights: Vec<(String, String)>,
+    pub highlights: Vec<Highlight>,
+    /// Made by an agent over the control socket (marked ✦).
+    pub agent_created: bool,
+    /// The steps an agent's view spec took, for `get_view`.
+    pub agent_recipe: Option<Vec<String>>,
     pub column_history: Vec<Vec<buffer::Column>>,
     /// Table rows from here on are shown as new (green).
     pub fresh_since: Option<u32>,
@@ -167,6 +205,8 @@ impl Tab {
             marks: HashMap::new(),
             search: None,
             highlights: vec![],
+            agent_created: false,
+            agent_recipe: None,
             column_history: vec![],
             fresh_since: None,
             rolled: None,
@@ -183,7 +223,7 @@ impl Tab {
 
     /// A tab built from this one: same stream and parse, a copy of the
     /// query, its own view.
-    fn derive(&self, pane_id: usize, name: String, buf: Buffer) -> Tab {
+    pub fn derive(&self, pane_id: usize, name: String, buf: Buffer) -> Tab {
         let mut t = Tab::new_pub(pane_id, name, self.stream, self.parse.start, self.parse.merged);
         t.parse = self.parse.clone();
         t.buf = Some(buf);
@@ -363,6 +403,7 @@ pub struct App {
     pub inputs: Vec<(usize, u16)>,
     /// The file each input reads, if it is one.
     pub input_paths: Vec<Option<String>>,
+    pub input_commands: Vec<Option<String>>,
     pub tx: Sender<Event>,
     rx: Receiver<Event>,
     pub opts: Options,
@@ -392,6 +433,11 @@ pub struct App {
     pub naming: Option<crate::screens::ColumnNaming>,
     /// The start-up session check (`-S`, auto-match) has run.
     session_checked: bool,
+    /// `--listen`: the control socket, removed when the app goes.
+    pub control_server: Option<crate::control_server::Server>,
+    pub control_client_seen: bool,
+    /// The `V` recipe panel.
+    pub recipe_panel: Option<crate::recipe::PanelState>,
 }
 
 impl App {
@@ -407,6 +453,7 @@ impl App {
             streams: vec![],
             inputs: vec![],
             input_paths: vec![],
+            input_commands: vec![],
             tx,
             rx,
             opts,
@@ -434,6 +481,9 @@ impl App {
             wizard: None,
             naming: None,
             session_checked: false,
+            control_server: None,
+            control_client_seen: false,
+            recipe_panel: None,
         }
     }
 
@@ -459,6 +509,10 @@ impl App {
         self.inputs.push((stream, si));
         self.input_paths.push(match &src {
             Source::File(f) => Some(f.clone()),
+            _ => None,
+        });
+        self.input_commands.push(match &src {
+            Source::Command(c) => Some(c.clone()),
             _ => None,
         });
         self.streams[stream].open += 1;
@@ -533,6 +587,15 @@ impl App {
             self.add_group(format!("📄 {}", basename(&f)), s, true);
         }
         self.cur_group = 0;
+    }
+
+    /// The shell command a stream reads, when it reads exactly one input.
+    pub fn stream_command(&self, s: usize) -> Option<String> {
+        let mine: Vec<usize> = (0..self.inputs.len()).filter(|&i| self.inputs[i].0 == s).collect();
+        match mine.as_slice() {
+            [i] => self.input_commands.get(*i).cloned().flatten(),
+            _ => None,
+        }
     }
 
     /// The file a stream reads, when it reads exactly one.
@@ -610,6 +673,11 @@ impl App {
                         self.notify(msg, Severity::Error);
                     }
                 }
+                Event::Control { line, reply } => {
+                    // bring the views up to date before answering
+                    self.settle();
+                    let _ = reply.send(self.handle_control(&line));
+                }
             }
             // keep a frame from taking too long under a flood
             if n > 2_000_000 {
@@ -649,6 +717,31 @@ impl App {
                 }
             }
             self.dirty = true;
+        }
+    }
+
+    /// Take in the lines that have arrived and bring every view up to
+    /// date, without reading the channel.
+    pub fn settle(&mut self) {
+        let now = input::now();
+        for gi in 0..self.groups.len() {
+            for ti in 0..self.groups[gi].tabs.len() {
+                self.setup_tab(gi, ti, now);
+            }
+        }
+        for si in 0..self.streams.len() {
+            if self.streams[si].arrived == 0 {
+                continue;
+            }
+            self.streams[si].arrived = 0;
+            self.streams[si].data.catch_up();
+            for gi in 0..self.groups.len() {
+                for ti in 0..self.groups[gi].tabs.len() {
+                    if self.groups[gi].tabs[ti].stream == si {
+                        self.update_tab(gi, ti);
+                    }
+                }
+            }
         }
     }
 
@@ -873,6 +966,10 @@ impl App {
             return;
         }
         if self.getting_started && crate::screens::getting_started_key(self, &key) {
+            return;
+        }
+        if self.recipe_panel.is_some() {
+            crate::recipe::panel_key(self, &key);
             return;
         }
         if self.select.is_some() {

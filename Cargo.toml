@@ -3,6 +3,14 @@ name = "nless"
 version = "1.18.0"
 edition = "2024"
 
+[[bin]]
+name = "nless"
+path = "src/main.rs"
+
+[[bin]]
+name = "nless-mcp"
+path = "src/bin/nless-mcp.rs"
+
 [dependencies]
 ahash = "0.8.17"
 anyhow = "1.0.105"
@@ -21,6 +29,7 @@ rust_decimal = "1.43.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
 unicode-width = "0.2.3"
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3.27.0"

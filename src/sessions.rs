@@ -713,12 +713,12 @@ pub fn capture_tab(t: &Tab, d: &Data, merged: bool) -> BufferState {
     s.highlights = t
         .highlights
         .iter()
-        .map(|(p, c)| SessionHighlight {
-            pattern: p.clone(),
-            color: c.clone(),
+        .map(|h| SessionHighlight {
+            pattern: h.pattern.clone(),
+            color: h.color.clone(),
             flags: FLAGS_ICASE,
-            column: None,
-            whole_row: false,
+            column: h.column.clone(),
+            whole_row: h.whole_row,
         })
         .collect();
     s.search_term = t.search.as_ref().map(|x| x.pattern.clone());
@@ -789,10 +789,10 @@ pub fn capture_tab(t: &Tab, d: &Data, merged: bool) -> BufferState {
                 cc.kv_separator = " ".into();
                 cc.delimiter = Some("kv".into());
             }
-            Derive::Regex { column, re, group } => {
+            Derive::Regex { column, group, pattern, .. } => {
                 cc.col_ref = column.clone();
                 cc.col_ref_index = *group as i64 - 1;
-                cc.delimiter_regex = Some(unpy_regex(re.as_str()));
+                cc.delimiter_regex = Some(pattern.clone());
                 cc.delimiter_regex_flags = FLAGS_PLAIN;
             }
             Derive::Split { column, splitter, index } => {
@@ -963,6 +963,7 @@ pub fn apply_state(t: &mut Tab, d: &mut Data, s: &BufferState, notes: &mut Notes
                         column: sc.col_ref.clone(),
                         re: Arc::new(re),
                         group: (sc.col_ref_index.max(0) + 1) as usize,
+                        pattern: p.to_string(),
                     },
                     Err(e) => {
                         skipped.push(format!("computed column '{}' ({e})", sc.name));
@@ -1021,6 +1022,7 @@ pub fn apply_state(t: &mut Tab, d: &mut Data, s: &BufferState, notes: &mut Notes
                 pattern: Some(Arc::new(re)),
                 exclude: f.exclude,
                 expr: None,
+                text: f.pattern.clone(),
             }),
             Err(e) => skipped.push(format!("filter {} ({e})", f.pattern)),
         }
@@ -1109,7 +1111,16 @@ pub fn apply_state(t: &mut Tab, d: &mut Data, s: &BufferState, notes: &mut Notes
         rolling: s.rolling_time_window,
         ceiling: (!s.rolling_time_window).then(now_secs),
     });
-    t.highlights = s.highlights.iter().map(|h| (h.pattern.clone(), h.color.clone())).collect();
+    t.highlights = s
+        .highlights
+        .iter()
+        .map(|h| crate::app::Highlight {
+            pattern: h.pattern.clone(),
+            color: h.color.clone(),
+            column: h.column.clone(),
+            whole_row: h.whole_row,
+        })
+        .collect();
     t.tailing = s.is_tailing;
     if !s.marks.is_empty() {
         t.marks = s
@@ -1546,16 +1557,6 @@ pub fn select_chosen(app: &mut App, id: &str, v: &str, ctx: Option<String>) {
             }
         }
         _ => {}
-    }
-}
-
-pub fn write_recipe(app: &mut App, path: &str) {
-    let steps = crate::stats::recipe_steps(app);
-    let path = if path.trim().is_empty() { "view.recipe.json".to_string() } else { path.trim().to_string() };
-    let json = serde_json::json!({ "steps": steps });
-    match std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap_or_default()) {
-        Ok(()) => app.notify(format!("Recipe written to {path}"), Severity::Info),
-        Err(e) => app.notify(format!("Could not write {path}: {e}"), Severity::Error),
     }
 }
 

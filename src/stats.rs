@@ -1,11 +1,18 @@
-//! Column aggregations (`a`), row accounting (`=`) and the view recipe (`V`).
+//! Column aggregations (`a`) and row accounting (`=`, accounting.py).
+
+use std::borrow::Cow;
+use std::collections::HashMap;
 
 use rayon::prelude::*;
+use serde_json::{Map, Value as J, json};
 
 use crate::aggregate::{Accumulator, Func};
 use crate::app::{App, Severity, commas};
-use crate::buffer::{Buffer, Data, Src};
-use crate::expr::Value;
+use crate::buffer::{ARRIVAL, Buffer, COUNT, Data, Derive, Filter, SOURCE, Src, is_metadata};
+use crate::delimiter::Delimiter;
+use crate::expr::{Kind, Value};
+use crate::ingest::Parse;
+use crate::pyfmt::{py_repr, py_strip};
 use crate::types::ColumnType;
 
 /// `a`: stats over the cursor column's displayed values.
@@ -83,7 +90,7 @@ pub fn expression_warnings(b: &Buffer, d: &Data) -> Vec<String> {
     for (fi, n) in b.not_evaluated_by_filter(d) {
         out.push(format!(
             "{}: {} row{} could not be evaluated and were left out",
-            accounting_label(&b.filters[fi]),
+            filter_label(&b.filters[fi]),
             commas(n),
             if n != 1 { "s" } else { "" }
         ));
@@ -132,338 +139,749 @@ pub fn expression_warnings(b: &Buffer, d: &Data) -> Vec<String> {
     out
 }
 
-/// `_filter_label`.
-pub fn accounting_label(f: &crate::buffer::Filter) -> String {
-    if let Some(e) = &f.expr {
-        return format!("where {}", e.source);
-    }
-    let p = f.pattern.as_ref().map(|p| p.as_str().trim_start_matches("(?i)").to_string()).unwrap_or_default();
-    format!(
-        "{} {} /{p}/",
-        f.column.as_deref().unwrap_or("any column"),
-        if f.exclude { "!~" } else { "=~" }
-    )
-}
 
-/// The witness recount (data spec §24): split every source line again,
-/// apply the filters in order, and compare with what the view holds.
-pub struct Accounting {
-    pub lines: usize,
-    pub preamble: usize,
-    pub header: usize,
-    pub unparsed: usize,
-    pub blank: usize,
-    pub examples: Vec<String>,
-    pub dropped: Vec<(String, usize)>,
-    pub not_evaluated: usize,
-    pub window: usize,
-    pub kept: usize,
-    pub shown: usize,
-    pub sum_counts: Option<u64>,
-    pub unverified: Vec<String>,
-    pub problems: Vec<String>,
-}
+pub const SOURCE_INPUT: &str = "input";
+pub const SOURCE_VIEW: &str = "view";
+const HEADER_SEARCH_LINES: usize = 1000;
+const MAX_EXAMPLES: usize = 3;
+/// aggregates.py SUM_DIGITS: sums longer than this are rounded.
+const SUM_DIGITS: usize = 200;
+const EXAMPLE_WIDTH: usize = 120;
 
-pub fn account(b: &Buffer, d: &Data, p: &crate::ingest::Parse) -> Accounting {
+/// Where a view's rows come from: (kind, segments of line indexes).
+/// Must agree with accounting's `_source_segments`.
+pub fn source_segments(b: &Buffer, d: &Data, merged: bool) -> (&'static str, Vec<Vec<u32>>) {
     let t = &d.tables[b.table];
-    let lines = d.lines.len();
-    let first = p.start;
-    let preamble = p.preamble.len();
-    let header = usize::from(p.header.is_some());
-    let mut unverified = vec![];
-    // the table's lines, independent of its parse
-    let ids: Vec<u32> = t.plan.clone();
-    let width = t.width;
-    let splitter = &t.splitter;
-    let data_cols: Vec<Option<usize>> = b
-        .columns
-        .iter()
-        .map(|c| if let Src::Data(i) = c.src { Some(i) } else { None })
-        .collect();
-    let any_derived = b.columns.iter().any(|c| matches!(c.src, Src::Derived(_)));
-    for f in &b.filters {
-        let cols: Vec<&str> = match (&f.expr, &f.column) {
-            (Some(e), _) => e.columns.iter().map(String::as_str).collect(),
-            (None, Some(c)) => vec![c.as_str()],
-            _ => vec![],
-        };
-        for c in cols {
-            if b.col_index(c).is_some_and(|i| data_cols[i].is_none() || b.columns[i].substitution.is_some()) {
-                unverified.push(format!("the filter on '{c}' reads a column nless works out"));
-            }
-        }
-        if f.column.is_none() && f.expr.is_none() && any_derived {
-            unverified.push("an any-column filter reads columns nless works out".into());
-        }
+    if !t.follow {
+        return (SOURCE_VIEW, vec![t.plan.clone()]);
     }
-    if b.window.is_some() {
-        unverified.push("a time window is set".into());
-    }
-    struct Part {
-        unparsed: usize,
-        blank: usize,
-        examples: Vec<String>,
-        dropped: Vec<usize>,
-        not_eval: usize,
-        kept: usize,
-    }
-    let nf = b.filters.len();
-    let parts: Vec<Part> = ids
-        .par_chunks(16_384)
-        .map(|ch| {
-            let mut p = Part { unparsed: 0, blank: 0, examples: vec![], dropped: vec![0; nf], not_eval: 0, kept: 0 };
-            for &id in ch {
-                let line = d.lines.get(id as usize);
-                let cells = match splitter.split(line) {
-                    Some(c) if c.len() == width => c,
-                    _ => {
-                        if line.trim().is_empty() {
-                            p.blank += 1;
-                        } else {
-                            p.unparsed += 1;
-                            if p.examples.len() < 3 {
-                                p.examples.push(example(line));
-                            }
-                        }
-                        continue;
-                    }
-                };
-                let get_col = |name: &str| -> Option<&str> {
-                    let i = b.col_index(name)?;
-                    data_cols[i].and_then(|k| cells.get(k)).map(|c| c.as_ref())
-                };
-                let mut dropped = None;
-                for (fi, f) in b.filters.iter().enumerate() {
-                    let keep = if let Some(e) = &f.expr {
-                        let vals: Vec<Option<&str>> = e.columns.iter().map(|c| get_col(c)).collect();
-                        let v = e.matches(&|i| vals.get(i).copied().flatten());
-                        if v.is_none() {
-                            p.not_eval += 1;
-                        }
-                        matches!(v, Some(Value::Bool(true)))
-                    } else if let Some(re) = &f.pattern {
-                        let hit = match &f.column {
-                            Some(c) => get_col(c).is_some_and(|v| re.is_match(v).unwrap_or(false)),
-                            None => cells.iter().any(|v| re.is_match(v.as_ref()).unwrap_or(false)),
-                        };
-                        hit != f.exclude
-                    } else {
-                        true
-                    };
-                    if !keep {
-                        dropped = Some(fi);
-                        break;
-                    }
-                }
-                match dropped {
-                    Some(fi) => p.dropped[fi] += 1,
-                    None => p.kept += 1,
-                }
-            }
-            p
-        })
-        .collect();
-    let mut a = Accounting {
-        lines,
-        preamble,
-        header,
-        unparsed: 0,
-        blank: 0,
-        examples: vec![],
-        dropped: b.filters.iter().map(|f| (accounting_label(f), 0)).collect(),
-        not_evaluated: 0,
-        window: b.skipped_by_window,
-        kept: 0,
-        shown: b.len(),
-        sum_counts: None,
-        unverified,
-        problems: vec![],
-    };
-    for p in parts {
-        a.unparsed += p.unparsed;
-        a.blank += p.blank;
-        for e in p.examples {
-            if a.examples.len() < 3 {
-                a.examples.push(e);
-            }
+    let n = d.lines.len() as u32;
+    if merged && d.lines.sources.len() > 1 {
+        let mut segs: Vec<Vec<u32>> = vec![vec![]; d.lines.sources.len()];
+        for i in 0..n {
+            segs[d.lines.source[i as usize] as usize].push(i);
         }
-        for (i, n) in p.dropped.into_iter().enumerate() {
-            a.dropped[i].1 += n;
-        }
-        a.not_evaluated += p.not_eval;
-        a.kept += p.kept;
+        return (SOURCE_INPUT, segs);
     }
-    let _ = first;
-    if a.unverified.is_empty() {
-        let after_window = a.kept.saturating_sub(a.window);
-        if let Some(g) = &b.view.groups {
-            let sum: u64 = b.view.order.iter().map(|&o| g.list[o as usize].count).sum();
-            a.sum_counts = Some(sum);
-            let has_group_filter = b.filters.iter().any(|f| {
-                f.column.as_ref().and_then(|c| b.col_index(c)).is_some_and(|i| crate::app::per_group(&b.columns[i]))
-            });
-            if !has_group_filter && sum as usize != after_window {
-                a.problems.push(format!(
-                    "the group counts sum to {} but {} rows were kept",
-                    commas(sum as usize),
-                    commas(after_window)
-                ));
-            }
-        } else if a.shown != after_window {
-            a.problems.push(format!(
-                "the view shows {} rows but {} were kept",
-                commas(a.shown),
-                commas(after_window)
-            ));
-        }
-        let accounted = a.unparsed + a.blank + a.kept + a.dropped.iter().map(|d| d.1).sum::<usize>();
-        if accounted != ids.len() {
-            a.problems.push(format!("{} lines were not accounted for", commas(ids.len().abs_diff(accounted))));
-        }
+    (SOURCE_INPUT, vec![(0..n).collect()])
+}
+
+fn delimiter_label(d: Option<&Delimiter>) -> String {
+    match d {
+        Some(Delimiter::Regex { .. }) => "regex".into(),
+        Some(Delimiter::Str(s)) if s == "," => "comma".into(),
+        Some(Delimiter::Str(s)) if s == "\t" => "tab".into(),
+        Some(Delimiter::Str(s)) => s.clone(),
+        Some(Delimiter::Space) => "space".into(),
+        Some(Delimiter::DoubleSpace) => "space-aligned".into(),
+        Some(Delimiter::Raw) => "raw".into(),
+        Some(Delimiter::Json) => "json".into(),
+        None => "None".into(),
     }
-    a
+}
+
+pub fn filter_label(f: &Filter) -> String {
+    if f.expr.is_some() {
+        return format!("where {}", f.text);
+    }
+    let w = f.column.as_deref().unwrap_or("any column");
+    format!("{w} {} /{}/", if f.exclude { "!~" } else { "=~" }, f.text)
 }
 
 fn example(line: &str) -> String {
     let l = line.trim_end_matches(['\r', '\n']);
-    if l.chars().count() > 120 {
-        format!("{}…", l.chars().take(119).collect::<String>())
-    } else {
+    if l.chars().count() <= EXAMPLE_WIDTH {
         l.to_string()
+    } else {
+        format!("{}…", l.chars().take(EXAMPLE_WIDTH - 1).collect::<String>())
     }
 }
 
-impl Accounting {
-    pub fn what(&self) -> String {
-        match self.sum_counts {
-            Some(s) => format!("{} group(s), counts sum to {}", commas(self.shown), commas(s as usize)),
-            None => format!("{} row(s)", commas(self.shown)),
-        }
+fn some(parts: Vec<String>) -> String {
+    let n = parts.len();
+    let mut s = parts.into_iter().take(5).collect::<Vec<_>>().join("; ");
+    if n > 5 {
+        s.push_str(&format!("; and {} more", commas(n - 5)));
     }
+    s
+}
 
-    pub fn summary(&self) -> String {
-        if !self.problems.is_empty() {
-            format!("✗ DOES NOT RECONCILE: {}", self.problems.join("; "))
-        } else if !self.unverified.is_empty() {
-            format!("? not verified ({}): {}", self.what(), self.unverified.join("; "))
-        } else {
-            format!("✓ reconciles: view shows {}", self.what())
-        }
+/// The data lines of the source: (lines, preamble lines, header lines, notes).
+fn strip_non_data(
+    kind: &str,
+    segs: Vec<Vec<u32>>,
+    d: &Data,
+    p: &Parse,
+) -> (Vec<u32>, usize, usize, Vec<String>) {
+    if kind != SOURCE_INPUT {
+        return (segs.into_iter().flatten().collect(), 0, 0, vec![]);
     }
-
-    pub fn body(&self) -> String {
-        let mut out = vec![self.summary(), String::new(), format!("{} input lines", commas(self.lines))];
-        if self.preamble > 0 {
-            out.push(format!("  − {} preamble line(s)", commas(self.preamble)));
+    let headered = p.delimiter().is_some_and(|d| !crate::ingest::headerless(d));
+    let header = p.header.map(|h| py_strip(d.lines.get(h as usize)).to_string()).unwrap_or_default();
+    let (mut data, mut n_pre, mut n_head, mut notes) = (vec![], 0, 0, vec![]);
+    for (i, mut seg) in segs.into_iter().enumerate() {
+        let pre = &p.preamble;
+        if i == 0 && !pre.is_empty() && seg.len() >= pre.len() && seg[..pre.len()] == pre[..] {
+            seg.drain(..pre.len());
+            n_pre = pre.len();
         }
-        if self.header > 0 {
-            out.push("  − 1 header line".into());
-        }
-        if self.unparsed > 0 {
-            out.push(format!("  − {} line(s) did not parse", commas(self.unparsed)));
-            for e in &self.examples {
-                out.push(format!("      {}", crate::markup::escape(e)));
+        if headered && !seg.is_empty() {
+            let at = seg
+                .iter()
+                .take(HEADER_SEARCH_LINES)
+                .position(|&l| py_strip(d.lines.get(l as usize)) == header);
+            match at {
+                Some(a) => {
+                    seg.remove(a);
+                    n_head += 1;
+                }
+                None if i == 0 => notes.push(
+                    "the header line was not found in the input, so every line was counted as data".to_string(),
+                ),
+                None => {}
             }
         }
-        if self.blank > 0 {
-            out.push(format!("  − {} blank line(s)", commas(self.blank)));
-        }
-        for (label, n) in &self.dropped {
-            out.push(format!("  − {} filtered out by {}", commas(*n), crate::markup::escape(label)));
-        }
-        if self.not_evaluated > 0 {
-            out.push(format!("      ({} of them could not be evaluated)", commas(self.not_evaluated)));
-        }
-        if self.window > 0 {
-            out.push(format!("  − {} outside the time window", commas(self.window)));
-        }
-        out.push(format!("= {} kept → view shows {}", commas(self.kept.saturating_sub(self.window)), self.what()));
-        out.join("\n")
+        data.extend(seg);
     }
+    (data, n_pre, n_head, notes)
 }
 
-pub fn row_accounting(app: &mut App) {
-    let Some(t) = app.cur_tab() else { return };
-    let Some(b) = t.buf.as_ref() else { return };
-    let a = account(b, app.data_of(t), &t.parse);
-    let (sev, secs) = if !a.problems.is_empty() {
-        (Severity::Error, 30.0)
-    } else if !a.unverified.is_empty() {
-        (Severity::Warning, 20.0)
-    } else {
-        (Severity::Info, 20.0)
+type Key = Vec<String>;
+
+#[derive(Default)]
+struct Part {
+    unparsed: usize,
+    blank: usize,
+    examples: Vec<String>,
+    drops: Vec<usize>,
+    not_eval: Vec<usize>,
+    not_eval_ex: Vec<Vec<String>>,
+    kept: usize,
+    expr_empty: Vec<usize>,
+    extract_n: Vec<usize>,
+    keys: Vec<Key>,
+    groups: HashMap<Key, (u64, Vec<Accumulator>)>,
+}
+
+/// `account`: recount the view from its source lines and compare with what
+/// it shows (accounting.py `_recount`), as the JSON-ready dict Python
+/// returns.  `streaming`: the input has not reached its end.
+pub fn account(b: &Buffer, d: &Data, p: &Parse, streaming: bool) -> J {
+    let t = &d.tables[b.table];
+    let (kind, segs) = source_segments(b, d, p.merged);
+    let source_lines: usize = segs.iter().map(|s| s.len()).sum();
+    let (data, n_pre, n_head, mut notes) = strip_non_data(kind, segs, d, p);
+    let mut steps: Vec<J> = vec![];
+    let mut unverified: Vec<String> = vec![];
+    let mut problems: Vec<String> = vec![];
+    let mut remaining = source_lines as i64;
+    let mut drop = |steps: &mut Vec<J>, step: &str, detail: String, dropped: usize, extra: Map<String, J>| {
+        let mut m = Map::new();
+        m.insert("step".into(), json!(step));
+        m.insert("detail".into(), json!(detail));
+        m.insert("rows_in".into(), json!(remaining));
+        m.insert("rows_out".into(), json!(remaining - dropped as i64));
+        m.insert("dropped".into(), json!(dropped));
+        m.extend(extra);
+        steps.push(J::Object(m));
+        remaining -= dropped as i64;
     };
-    let title = if a.problems.is_empty() { "Row accounting" } else { "Row accounting: numbers do not add up" };
-    app.notify_titled(title, a.body(), sev, secs);
-}
+    if n_pre > 0 {
+        drop(&mut steps, "preamble", "lines before the header".into(), n_pre, Map::new());
+    }
+    if n_head > 0 {
+        drop(&mut steps, "header", "column names".into(), n_head, Map::new());
+    }
 
-/// The steps that built the current view, in order.
-pub fn recipe_steps(app: &App) -> Vec<String> {
-    let Some(t) = app.cur_tab() else { return vec![] };
-    let Some(b) = t.buf.as_ref() else { return vec![] };
-    let mut steps = vec![];
-    let src = &app.group().name;
-    steps.push(format!("Read {src}"));
-    if let Some(n) = &t.parse.name {
-        steps.push(format!("Parse as {n}"));
-    } else {
-        steps.push(format!("Split on {}", t.parse.label().unwrap_or_default()));
-    }
-    for c in &b.columns {
-        match &c.src {
-            Src::Derived(d) => steps.push(format!("Add column {} = {}", c.name, describe_derive(d))),
-            Src::Aggregate(a) => steps.push(format!("Aggregate {}", a.name())),
-            _ => {}
-        }
-        if let Some((re, r)) = &c.substitution {
-            steps.push(format!("Substitute s/{}/{}/ in {}", re.as_str(), r, c.name));
-        }
-        if let Some(ty) = c.type_override {
-            steps.push(format!("Treat {} as {}", c.name, ty.name()));
-        }
-    }
+    // Filters on what nless adds are reported, not recounted.
+    let filter_meta = |f: &Filter| -> bool {
+        f.expr.is_none() && f.column.as_deref().is_some_and(|c| is_metadata(c) || b.col_index(c).is_some_and(|i| matches!(b.columns[i].src, Src::Aggregate(_))))
+    };
+    let mut countable: Vec<&Filter> = b.filters.iter().filter(|f| !filter_meta(f)).collect();
     for f in &b.filters {
-        steps.push(format!("Keep {}", crate::actions::filter_label(f)));
+        if filter_meta(f) {
+            unverified.push(format!(
+                "a filter on '{}' cannot be recounted from the source lines",
+                f.column.as_deref().unwrap_or("")
+            ));
+        } else if f.expr.is_some() && b.on_groups(f) {
+            unverified.push(format!("a filter on '{}' cannot be recounted from the source lines", f.text));
+        }
     }
-    if let Some(w) = &b.window {
-        steps.push(format!("Time window {}", crate::actions::format_window(Some(w))));
+    countable.retain(|f| f.expr.is_none() || !b.on_groups(f));
+    let meta_on_screen: Vec<&str> = b
+        .columns
+        .iter()
+        .filter(|c| (c.name == ARRIVAL || c.name == SOURCE) && !c.hidden)
+        .map(|c| c.name.as_str())
+        .collect();
+    let is_any = |f: &Filter| f.expr.is_none() && f.column.is_none();
+    if !meta_on_screen.is_empty() && b.filters.iter().any(is_any) {
+        countable.retain(|f| !is_any(f));
+        unverified.push(format!(
+            "an any-column filter also searches {}, which cannot be recounted from the source lines",
+            meta_on_screen.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(" and ")
+        ));
     }
-    if !b.unique.is_empty() {
-        steps.push(format!("Group by {}", b.unique.join(", ")));
+    if b.window.is_some() {
+        unverified.push("a time window is active, and arrival times are not part of the source lines".into());
     }
-    if let Some((c, desc)) = &b.sort {
-        steps.push(format!("Sort by {c} {}", if *desc { "descending" } else { "ascending" }));
+
+    let resolved = b.resolve_filters(false);
+    let fcols: Vec<(&Filter, Vec<Option<usize>>)> = countable
+        .iter()
+        .map(|f| {
+            let cols = resolved
+                .iter()
+                .find(|(g, _)| std::ptr::eq(*g, *f))
+                .map(|(_, c)| c.clone())
+                .unwrap_or_else(|| f.columns().iter().map(|n| b.col_index(n)).collect());
+            (*f, cols)
+        })
+        .collect();
+    let refs = b.derive_refs();
+    // computed columns: (name, expr, column, ask again when empty)
+    let exprs: Vec<(&str, &crate::expr::Expr, usize, bool)> = b
+        .columns
+        .iter()
+        .enumerate()
+        .filter_map(|(j, c)| match &c.src {
+            Src::Derived(Derive::Expr(e)) => Some((c.name.as_str(), &**e, j, !matches!(e.kind, Kind::Num | Kind::Bool))),
+            _ => None,
+        })
+        .collect();
+    // extracts, one per (pattern, source column)
+    let mut extracts: Vec<(String, String, usize, Vec<String>, fancy_regex::Regex)> = vec![];
+    for (j, c) in b.columns.iter().enumerate() {
+        if let Src::Derived(Derive::Regex { column, pattern, .. }) = &c.src {
+            let Some(src) = refs[j].first().copied().flatten() else { continue };
+            match extracts.iter_mut().find(|e| &e.0 == pattern && &e.1 == column) {
+                Some(e) => e.3.push(c.name.clone()),
+                None => {
+                    let Ok(re) = fancy_regex::Regex::new(&format!("^(?:{})", crate::delimiter::to_rust_regex(pattern)))
+                    else {
+                        continue;
+                    };
+                    extracts.push((pattern.clone(), column.clone(), src, vec![c.name.clone()], re));
+                }
+            }
+        }
     }
-    let hidden: Vec<&str> = b.columns.iter().filter(|c| c.hidden && !c.is_metadata()).map(|c| c.name.as_str()).collect();
-    if !hidden.is_empty() {
-        steps.push(format!("Hide {}", hidden.join(", ")));
+    let unique = !b.unique.is_empty();
+    let key_cols: Vec<usize> = b.unique.iter().filter_map(|n| b.col_index(n)).collect();
+    let (plan, targets) = if unique { b.group_plan() } else { (vec![], vec![]) };
+    let nf = fcols.len();
+    let width = t.width;
+    let splitter = &t.splitter;
+
+    let parts: Vec<Part> = data
+        .par_chunks(16_384)
+        .map(|ch| {
+            let mut pt = Part {
+                drops: vec![0; nf],
+                not_eval: vec![0; nf],
+                not_eval_ex: vec![vec![]; nf],
+                expr_empty: vec![0; exprs.len()],
+                extract_n: vec![0; extracts.len()],
+                ..Default::default()
+            };
+            for &l in ch {
+                let line = d.lines.get(l as usize);
+                let parts = match splitter.split(line) {
+                    Some(c) if c.len() == width => c,
+                    _ => {
+                        pt.unparsed += 1;
+                        if py_strip(line).is_empty() {
+                            pt.blank += 1;
+                        } else if pt.examples.len() < MAX_EXAMPLES {
+                            pt.examples.push(example(line));
+                        }
+                        continue;
+                    }
+                };
+                let cells = b.recount_cells(d, &refs, &parts, l as usize);
+                let cell = |c: usize| -> Cow<str> { Cow::Borrowed(cells[c].as_str()) };
+                let mut rejected = None;
+                for (fi, (f, cols)) in fcols.iter().enumerate() {
+                    let matched = if let Some(e) = &f.expr {
+                        let get = |i: usize| cols.get(i).copied().flatten().map(|c| cells[c].as_str());
+                        matches!(e.matches(&get), Some(Value::Bool(true)))
+                    } else if let Some(re) = &f.pattern {
+                        match &f.column {
+                            None => cols.iter().flatten().any(|&c| re.is_match(cell(c).as_ref()).unwrap_or(false)),
+                            Some(_) => cols[0].is_some_and(|c| re.is_match(cell(c).as_ref()).unwrap_or(false)),
+                        }
+                    } else {
+                        true
+                    };
+                    if matched == f.exclude {
+                        rejected = Some(fi);
+                        break;
+                    }
+                }
+                if let Some(fi) = rejected {
+                    pt.drops[fi] += 1;
+                    let (f, cols) = &fcols[fi];
+                    if let Some(e) = &f.expr {
+                        let get = |i: usize| cols.get(i).copied().flatten().map(|c| cells[c].as_str());
+                        if e.matches(&get).is_none() {
+                            pt.not_eval[fi] += 1;
+                            if pt.not_eval_ex[fi].len() < MAX_EXAMPLES {
+                                pt.not_eval_ex[fi].push(example(line));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                pt.kept += 1;
+                for (n, (_, e, j, ask)) in exprs.iter().enumerate() {
+                    if cells[*j].is_empty() && {
+                        let r = &refs[*j];
+                        let get = |i: usize| r.get(i).copied().flatten().map(|c| cells[c].as_str());
+                        !*ask || e.eval(&get).is_none()
+                    } {
+                        pt.expr_empty[n] += 1;
+                    }
+                }
+                for (n, e) in extracts.iter().enumerate() {
+                    if !matches!(e.4.find(&cells[e.2]), Ok(Some(_))) {
+                        pt.extract_n[n] += 1;
+                    }
+                }
+                if unique {
+                    let key: Key = key_cols.iter().map(|&c| cells[c].clone()).collect();
+                    let entry = match pt.groups.get_mut(&key) {
+                        Some(e) => e,
+                        None => {
+                            pt.keys.push(key.clone());
+                            pt.groups
+                                .entry(key)
+                                .or_insert_with(|| (0, plan.iter().map(|&(_, track)| Accumulator::new(track)).collect()))
+                        }
+                    };
+                    entry.0 += 1;
+                    for (acc, &(c, _)) in entry.1.iter_mut().zip(&plan) {
+                        acc.add(&cells[c]);
+                    }
+                }
+            }
+            pt
+        })
+        .collect();
+
+    // fold the chunks in order
+    let mut tot = Part {
+        drops: vec![0; nf],
+        not_eval: vec![0; nf],
+        not_eval_ex: vec![vec![]; nf],
+        expr_empty: vec![0; exprs.len()],
+        extract_n: vec![0; extracts.len()],
+        ..Default::default()
+    };
+    for pt in parts {
+        tot.unparsed += pt.unparsed;
+        tot.blank += pt.blank;
+        for e in pt.examples {
+            if tot.examples.len() < MAX_EXAMPLES {
+                tot.examples.push(e);
+            }
+        }
+        for i in 0..nf {
+            tot.drops[i] += pt.drops[i];
+            tot.not_eval[i] += pt.not_eval[i];
+            for e in &pt.not_eval_ex[i] {
+                if tot.not_eval_ex[i].len() < MAX_EXAMPLES {
+                    tot.not_eval_ex[i].push(e.clone());
+                }
+            }
+        }
+        tot.kept += pt.kept;
+        for (a, b) in tot.expr_empty.iter_mut().zip(pt.expr_empty) {
+            *a += b;
+        }
+        for (a, b) in tot.extract_n.iter_mut().zip(pt.extract_n) {
+            *a += b;
+        }
+        let mut g = pt.groups;
+        for k in pt.keys {
+            let (n, accs) = g.remove(&k).unwrap();
+            match tot.groups.get_mut(&k) {
+                Some(e) => {
+                    e.0 += n;
+                    for (a, o) in e.1.iter_mut().zip(accs) {
+                        a.merge(o);
+                    }
+                }
+                None => {
+                    tot.keys.push(k.clone());
+                    tot.groups.insert(k, (n, accs));
+                }
+            }
+        }
     }
-    steps
+    let kept = tot.kept;
+
+    let mut extra = Map::new();
+    if tot.blank > 0 {
+        extra.insert("blank".into(), json!(tot.blank));
+    }
+    if !tot.examples.is_empty() {
+        extra.insert("examples".into(), json!(tot.examples));
+    }
+    drop(&mut steps, "parse", format!("split on {}", delimiter_label(p.delimiter())), tot.unparsed, extra);
+    for (i, (f, _)) in fcols.iter().enumerate() {
+        let mut extra = Map::new();
+        if tot.not_eval[i] > 0 {
+            extra.insert("not_evaluated".into(), json!(tot.not_eval[i]));
+            extra.insert("examples".into(), json!(tot.not_eval_ex[i]));
+        }
+        drop(&mut steps, "filter", filter_label(f), tot.drops[i], extra);
+    }
+    for ((name, e, _, _), n) in exprs.iter().zip(&tot.expr_empty) {
+        if *n > 0 {
+            notes.push(format!(
+                "column '{name}' = {}: could not be evaluated for {} of {} rows, which have an empty value",
+                e.source,
+                commas(*n),
+                commas(kept)
+            ));
+        }
+    }
+    for (e, n) in extracts.iter().zip(&tot.extract_n) {
+        if *n > 0 {
+            let cols: Vec<String> = e.3.iter().map(|c| format!("'{c}'")).collect();
+            notes.push(format!(
+                "extract {}: {} of {} rows did not match the pattern and have an empty value",
+                cols.join(", "),
+                commas(*n),
+                commas(kept)
+            ));
+        }
+    }
+
+    let shown_rows = b.len();
+    let count_col = b.visible().into_iter().find(|&c| b.columns[c].name == COUNT && matches!(b.columns[c].src, Src::Count));
+    let shown_count_sum: Option<u64> = if unique {
+        count_col.map(|_| match &b.view.groups {
+            Some(g) => b.view.order.iter().map(|&o| g.list[o as usize].count).sum(),
+            None => 0,
+        })
+    } else {
+        None
+    };
+    let mut expected_rows = kept;
+    if b.window.is_some() {
+        let after = if unique { shown_count_sum.map(|s| s as usize) } else { Some(shown_rows) };
+        if let Some(after) = after {
+            steps.push(json!({
+                "step": "time_window",
+                "detail": "rows outside the window",
+                "rows_in": kept,
+                "rows_out": after,
+                "dropped": kept as i64 - after as i64,
+                "verified": false,
+            }));
+        }
+    }
+    let live_keys = b.group_keys();
+    let live: HashMap<&Key, u64> = match &b.view.groups {
+        Some(g) => live_keys.iter().zip(&g.list).filter(|(_, gr)| gr.count > 0).map(|(k, gr)| (k, gr.count)).collect(),
+        None => HashMap::new(),
+    };
+    if unique {
+        expected_rows = tot.groups.len();
+        steps.push(json!({
+            "step": "group",
+            "detail": format!("by {}", b.unique.join(", ")),
+            "rows_in": kept,
+            "groups": tot.groups.len(),
+        }));
+    }
+    if unverified.is_empty() {
+        if shown_rows != expected_rows {
+            problems.push(format!(
+                "the view shows {} {}, the recount gives {}",
+                commas(shown_rows),
+                if unique { "groups" } else { "rows" },
+                commas(expected_rows)
+            ));
+        }
+        if unique {
+            if let Some(s) = shown_count_sum {
+                if s as usize != kept {
+                    problems.push(format!(
+                        "the counts on screen sum to {}, but {} rows reached the grouping step",
+                        commas(s as usize),
+                        commas(kept)
+                    ));
+                }
+            }
+            let mut all: Vec<&Key> = live.keys().copied().chain(tot.groups.keys()).collect();
+            all.sort();
+            all.dedup();
+            let differing: Vec<String> = all
+                .into_iter()
+                .filter(|k| live.get(k).copied().unwrap_or(0) != tot.groups.get(*k).map_or(0, |g| g.0))
+                .map(|k| {
+                    format!(
+                        "'{}': view {}, recount {}",
+                        k.join(", "),
+                        commas(live.get(k).copied().unwrap_or(0) as usize),
+                        commas(tot.groups.get(k).map_or(0, |g| g.0) as usize)
+                    )
+                })
+                .collect();
+            if !differing.is_empty() {
+                problems.push(format!("group counts differ: {}", some(differing)));
+            }
+        }
+    }
+
+    let mut aggregates: Vec<J> = vec![];
+    if unique && !targets.is_empty() {
+        // numeric aggregates by plan index, in column order
+        let mut by_plan: Vec<(usize, Vec<String>)> = vec![];
+        for (c, p) in &targets {
+            let Src::Aggregate(a) = &b.columns[*c].src else { continue };
+            if a.func == Func::Distinct {
+                continue;
+            }
+            let Some(p) = p else { continue };
+            match by_plan.iter_mut().find(|e| e.0 == *p) {
+                Some(e) => e.1.push(b.columns[*c].name.clone()),
+                None => by_plan.push((*p, vec![b.columns[*c].name.clone()])),
+            }
+        }
+        for (p, names) in by_plan {
+            let (mut empty, mut other, mut groups, mut ex) = (0u64, 0u64, 0u64, None::<String>);
+            for k in &tot.keys {
+                let acc = &tot.groups[k].1[p];
+                empty += acc.blank;
+                other += acc.other;
+                groups += u64::from(acc.other > 0);
+                if ex.is_none() {
+                    ex = acc.example.clone();
+                }
+            }
+            if empty > 0 || other > 0 {
+                let entry = json!({
+                    "aggregates": names,
+                    "empty": empty,
+                    "not_numbers": other,
+                    "groups": groups,
+                    "example": ex,
+                    "rounded": 0,
+                });
+                notes.extend(left_out_messages(&entry));
+                aggregates.push(entry);
+            }
+        }
+        if unverified.is_empty() {
+            let g = b.view.groups.as_ref();
+            for (c, p) in &targets {
+                let Src::Aggregate(a) = &b.columns[*c].src else { continue };
+                let shown: HashMap<&Key, String> = match g {
+                    Some(g) => live_keys
+                        .iter()
+                        .zip(&g.list)
+                        .map(|(k, gr)| (k, b.group_target(*c).map(|t| gr.acc[t].text(a.func)).unwrap_or_default()))
+                        .collect(),
+                    None => HashMap::new(),
+                };
+                let recount: HashMap<&Key, String> = tot
+                    .groups
+                    .iter()
+                    .map(|(k, (_, accs))| (k, p.map(|p| accs[p].text(a.func)).unwrap_or_default()))
+                    .collect();
+                let mut all: Vec<&Key> = shown.keys().chain(recount.keys()).copied().collect();
+                all.sort();
+                all.dedup();
+                let differing: Vec<String> = all
+                    .into_iter()
+                    .filter(|k| shown.get(k) != recount.get(k))
+                    .map(|k| {
+                        format!(
+                            "'{}': view {}, recount {}",
+                            k.join(", "),
+                            py_repr(shown.get(k).map_or("", |s| s)),
+                            py_repr(recount.get(k).map_or("", |s| s))
+                        )
+                    })
+                    .collect();
+                if !differing.is_empty() {
+                    problems.push(format!("{} differs: {}", b.columns[*c].name, some(differing)));
+                }
+            }
+        }
+    }
+    if kind == SOURCE_VIEW {
+        notes.push(
+            "this view is not tied to an input, so only the rows it still holds were recounted; rows removed before it was built are not traced".into(),
+        );
+    }
+    let mut reconciles = if unverified.is_empty() { json!(problems.is_empty()) } else { J::Null };
+    if reconciles == json!(false) && streaming {
+        reconciles = J::Null;
+        unverified = vec![format!("input was still arriving while counting ({})", problems.join("; "))];
+        problems.clear();
+    }
+    let mut r = json!({
+        "source": {"kind": kind, "lines": source_lines},
+        "steps": steps,
+        "expected": {"rows": expected_rows},
+        "shown": {"rows": shown_rows},
+        "reconciles": reconciles,
+        "problems": problems,
+        "unverified": unverified,
+        "notes": notes,
+    });
+    if !aggregates.is_empty() {
+        r["aggregates"] = J::Array(aggregates);
+    }
+    if unique {
+        r["expected"]["sum_of_counts"] = json!(kept);
+        r["shown"]["sum_of_counts"] = json!(shown_count_sum);
+    }
+    r
 }
 
-fn describe_derive(d: &crate::buffer::Derive) -> String {
-    use crate::buffer::Derive::*;
-    match d {
-        Expr(e) => e.source.clone(),
-        Json { column, path } => format!("{column}.{}", path.join(".")),
-        Kv { column, key } => format!("{column}[{key}]"),
-        Regex { column, re, group } => format!("{column} =~ {} ({group})", re.as_str()),
-        Split { column, index, .. } => format!("{column} part {}", index + 1),
+/// `left_out_messages`: what an aggregate could not use.
+pub fn left_out_messages(e: &J) -> Vec<String> {
+    let names: Vec<&str> = e["aggregates"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    let names = names.join(", ");
+    let mut out = vec![];
+    let n = e["not_numbers"].as_u64().unwrap_or(0) as usize;
+    if n > 0 {
+        let groups = e["groups"].as_u64().unwrap_or(0) as usize;
+        let cells = if n == 1 { "1 cell is not a number".to_string() } else { format!("{} cells are not numbers", commas(n)) };
+        out.push(format!(
+            "{names}: {cells} and {} left out (in {} group{}, e.g. '{}')",
+            if n == 1 { "is" } else { "are" },
+            commas(groups),
+            if groups != 1 { "s" } else { "" },
+            e["example"].as_str().unwrap_or("None")
+        ));
+    }
+    let rounded = e["rounded"].as_u64().unwrap_or(0) as usize;
+    if rounded > 0 {
+        out.push(format!(
+            "{names}: the sum of {} group{} has more than {} digits and is rounded",
+            commas(rounded),
+            if rounded != 1 { "s" } else { "" },
+            SUM_DIGITS
+        ));
+    }
+    let empty = e["empty"].as_u64().unwrap_or(0) as usize;
+    if empty > 0 {
+        out.push(format!("{names}: {} empty cell{} left out", commas(empty), if empty != 1 { "s" } else { "" }));
+    }
+    out
+}
+
+fn n_of(c: u64, w: &str) -> String {
+    if c == 1 { format!("{} {w}", commas(c as usize)) } else { format!("{} {w}s", commas(c as usize)) }
+}
+
+fn int(v: &J) -> i64 {
+    v.as_i64().unwrap_or(0)
+}
+
+fn fmt_i(n: i64) -> String {
+    if n < 0 { format!("-{}", commas((-n) as usize)) } else { commas(n as usize) }
+}
+
+/// `summary`: one line.
+pub fn summary(r: &J) -> String {
+    let shown = &r["shown"];
+    let rows = shown["rows"].as_u64().unwrap_or(0);
+    let what = match shown.get("sum_of_counts") {
+        Some(J::Number(s)) => format!("{}, counts sum to {}", n_of(rows, "group"), fmt_i(s.as_i64().unwrap_or(0))),
+        _ => n_of(rows, "row"),
+    };
+    let strs = |k: &str| -> Vec<String> {
+        r[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    };
+    match &r["reconciles"] {
+        J::Bool(true) => format!("✓ reconciles: view shows {what}"),
+        J::Bool(false) => format!("✗ DOES NOT RECONCILE: {}", strs("problems").join("; ")),
+        _ => format!("? not verified ({what}): {}", strs("unverified").join("; ")),
     }
 }
 
-pub fn view_recipe(app: &mut App) {
-    let name = app.cur_tab().map(|t| t.name.clone()).unwrap_or_default();
-    let steps = recipe_steps(app);
-    let body: Vec<String> =
-        steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, crate::markup::escape(s))).collect();
-    let acc = app
-        .cur_tab()
-        .and_then(|t| t.buf.as_ref().map(|b| account(b, app.data_of(t), &t.parse).summary()))
-        .unwrap_or_default();
-    app.notify_for(
-        format!("[bold]How this view was built[/bold]  {}\n{}\n\n{}", crate::markup::escape(&name), body.join("\n"), acc),
-        Severity::Info,
-        20.0,
-    );
+/// `format_accounting`: the breakdown, one string per line.
+pub fn format_accounting(r: &J) -> Vec<String> {
+    let lines = int(&r["source"]["lines"]);
+    let mut origin = match r["source"]["kind"].as_str() {
+        Some("input") => "lines read from the input".to_string(),
+        Some("parent") => "rows in the parent view".to_string(),
+        _ => "rows held by this view".to_string(),
+    };
+    if lines == 1 {
+        origin = origin.replace("lines", "line").replace("rows", "row");
+    }
+    let mut out = vec![format!("{} {origin}", fmt_i(lines))];
+    for s in r["steps"].as_array().cloned().unwrap_or_default() {
+        let step = s["step"].as_str().unwrap_or("");
+        let detail = s["detail"].as_str().unwrap_or("");
+        if step == "group" {
+            out.push(format!(
+                "  {} → {} {detail}",
+                n_of(int(&s["rows_in"]) as u64, "row"),
+                n_of(int(&s["groups"]) as u64, "group")
+            ));
+            continue;
+        }
+        if step == "parse" && int(&s["dropped"]) == 0 {
+            continue;
+        }
+        let mut label = match step {
+            "preamble" => "preamble".to_string(),
+            "header" => "header".to_string(),
+            "parse" => "not parsed into columns".to_string(),
+            "filter" => format!("filter {detail}"),
+            "time_window" => "outside the time window (not verified)".to_string(),
+            _ => detail.to_string(),
+        };
+        if let Some(n) = s.get("blank") {
+            label.push_str(&format!(", {} of them blank", fmt_i(int(n))));
+        }
+        if let Some(n) = s.get("not_evaluated") {
+            label.push_str(&format!(", {} of them could not be evaluated", fmt_i(int(n))));
+        }
+        out.push(format!("  −{} {label}  → {} left", fmt_i(int(&s["dropped"])), fmt_i(int(&s["rows_out"]))));
+        for ex in s["examples"].as_array().cloned().unwrap_or_default() {
+            out.push(format!("      e.g. {}", ex.as_str().unwrap_or("")));
+        }
+    }
+    for n in r["notes"].as_array().cloned().unwrap_or_default() {
+        out.push(format!("  note: {}", n.as_str().unwrap_or("")));
+    }
+    out.push(summary(r));
+    out
+}
+
+/// `_show_accounting`.
+pub fn show_accounting(app: &mut App, r: &J, full: bool) {
+    let breakdown = format_accounting(r).join("\n");
+    match &r["reconciles"] {
+        J::Bool(false) => app.notify_titled("Row accounting: numbers do not add up", &breakdown, Severity::Error, 30.0),
+        rec => {
+            let sev = if *rec == J::Bool(true) { Severity::Info } else { Severity::Warning };
+            let text = if full { breakdown } else { summary(r) };
+            app.notify_titled("Row accounting", &text, sev, if full { 20.0 } else { 8.0 });
+        }
+    }
+}
+
+/// The accounting of the current tab.
+pub fn account_tab(app: &App, t: &crate::app::Tab) -> Option<J> {
+    let b = t.buf.as_ref()?;
+    let streaming = !app.streams[t.stream].done;
+    Some(account(b, app.data_of(t), &t.parse, streaming))
+}
+
+/// `=`: the breakdown for the current view.
+pub fn row_accounting(app: &mut App) {
+    let Some(r) = app.cur_tab().and_then(|t| account_tab(app, t)) else { return };
+    show_accounting(app, &r, true);
 }

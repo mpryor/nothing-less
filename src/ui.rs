@@ -99,6 +99,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     crate::screens::draw_menu(f, app, area);
     draw_caption(f, app, area);
+    if app.recipe_panel.is_some() {
+        draw_recipe(f, app, area);
+    }
     HITS.with(|h| *h.borrow_mut() = hits);
 }
 
@@ -259,19 +262,63 @@ fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
 /// A span of a cell: (text, style).
 type Seg = (String, Style);
 
+/// A compiled highlight: regex, color, the column it looks in (None: any)
+/// and whether it colors the whole row.
+type Hl = (fancy_regex::Regex, Color, Option<usize>, bool);
+
+fn compile_highlights(t: &Tab, b: &crate::buffer::Buffer) -> Vec<Hl> {
+    let vis = b.visible();
+    t.highlights
+        .iter()
+        .filter_map(|h| {
+            let col = match &h.column {
+                Some(n) => Some(vis.iter().copied().find(|&c| &b.columns[c].name == n)?),
+                None => None,
+            };
+            Some((h.regex()?, parse_color(&h.color)?, col, h.whole_row))
+        })
+        .collect()
+}
+
+/// The color of row `i` from the whole-row highlights (the last that
+/// matches wins), checked against every visible cell.
+fn row_color(hls: &[Hl], b: &crate::buffer::Buffer, d: &crate::buffer::Data, i: usize, vis: &[usize]) -> Option<Color> {
+    let mut out = None;
+    for (re, color, col, whole) in hls {
+        if !whole {
+            continue;
+        }
+        let hit = match col {
+            Some(c) => re.is_match(b.cell(d, i, *c).as_ref()).unwrap_or(false),
+            None => vis.iter().any(|&c| re.is_match(b.cell(d, i, c).as_ref()).unwrap_or(false)),
+        };
+        if hit {
+            out = Some(*color);
+        }
+    }
+    out
+}
+
+/// `cell`: the column index and whether it is pinned, for highlights on
+/// one column and any-column ones (which skip pinned columns).
 fn cell_segments(
     text: &str,
     base: Style,
     search: Option<&fancy_regex::Regex>,
     search_style: Style,
-    highlights: &[(fancy_regex::Regex, Color)],
+    highlights: &[Hl],
+    cell: (usize, bool),
 ) -> Vec<Seg> {
-    if search.is_none() && highlights.is_empty() {
+    let applies = |h: &&Hl| !h.3 && match h.2 {
+        Some(c) => c == cell.0,
+        None => !cell.1,
+    };
+    if search.is_none() && !highlights.iter().any(|h| applies(&h)) {
         return vec![(text.to_string(), base)];
     }
     // per-byte style overrides
     let mut marks: Vec<(usize, usize, Style)> = vec![];
-    for (re, c) in highlights {
+    for (re, c, _, _) in highlights.iter().filter(applies) {
         for m in re.find_iter(text).flatten() {
             if m.end() > m.start() {
                 marks.push((m.start(), m.end(), base.fg(*c)));
@@ -441,14 +488,8 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
     hits.header = true;
     // rows
     let search = t.search.as_ref().map(|s| &s.re);
-    let highlights: Vec<(fancy_regex::Regex, Color)> = t
-        .highlights
-        .iter()
-        .filter_map(|(p, c)| {
-            let re = fancy_regex::Regex::new(&format!("(?i){}", crate::delimiter::py_regex(p))).ok()?;
-            Some((re, parse_color(c)?))
-        })
-        .collect();
+    let highlights = compile_highlights(t, b);
+    let any_whole = highlights.iter().any(|h| h.3);
     let marked: Vec<usize> = t.marks.values().copied().collect();
     let sm_style = Style::default().fg(sm_fg).bg(sm_bg);
     for i in t.scroll_y..(t.scroll_y + rows_h).min(n) {
@@ -456,6 +497,7 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
         let is_cur_row = i == t.row;
         let is_marked = !is_cur_row && marked.contains(&i);
         let fresh = t.fresh_since.is_some_and(|f| b.row_of(i) >= f) || (b.grouped() && is_fresh_group(b, i, t));
+        let rc = if any_whole { row_color(&highlights, b, d, i, &vis) } else { None };
         let mut spans: Vec<Span> = vec![];
         let style_for = |c: usize, k: usize, pinned: bool| -> (Style, Style) {
             let is_cur = is_cur_row && Some(c) == cur_c;
@@ -475,6 +517,9 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
             if fresh {
                 s = s.fg(new_fg);
             }
+            if let Some(rc) = rc {
+                s = s.fg(rc);
+            }
             (s, Style::default().bg(bg))
         };
         for (k, &c) in vis.iter().enumerate() {
@@ -484,7 +529,7 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
             let (st, sep) = style_for(c, k, true);
             let text = b.cell(d, i, c);
             let w = width_of(c);
-            let mut segs = cell_segments(&text, st, None, sm_style, &highlights);
+            let mut segs = cell_segments(&text, st, None, sm_style, &highlights, (c, true));
             let tw = text.width();
             segs.push((" ".repeat(w.saturating_sub(tw) + SEP), sep));
             spans.extend(crop(segs, 0, w + SEP));
@@ -501,7 +546,7 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
             let k = vis.iter().position(|&v| v == c).unwrap();
             let (st, sep) = style_for(c, k, false);
             let text = b.cell(d, i, c);
-            segs.extend(cell_segments(&text, st, search, sm_style, &highlights));
+            segs.extend(cell_segments(&text, st, search, sm_style, &highlights, (c, false)));
             segs.push((" ".repeat(w.saturating_sub(text.width())), st));
             segs.push(("   ".into(), sep));
         }
@@ -548,19 +593,21 @@ fn draw_raw(f: &mut Frame, app: &mut App, r: Rect) {
     }
     let c = b.visible().first().copied().unwrap_or(0);
     let search = t.search.as_ref().map(|s| &s.re);
-    let highlights: Vec<(fancy_regex::Regex, Color)> = t
-        .highlights
-        .iter()
-        .filter_map(|(p, c)| Some((fancy_regex::Regex::new(&format!("(?i){}", crate::delimiter::py_regex(p))).ok()?, parse_color(c)?)))
-        .collect();
+    let highlights = compile_highlights(t, b);
+    let vis = b.visible();
     let mut lines = vec![];
     for i in t.scroll_y..(t.scroll_y + h).min(n) {
         let mut st = if i == t.row { cursor } else { normal };
         if i != t.row && t.fresh_since.is_some_and(|f| b.row_of(i) >= f) {
             st = st.fg(new_fg);
         }
+        if i != t.row {
+            if let Some(rc) = row_color(&highlights, b, d, i, &vis) {
+                st = st.fg(rc);
+            }
+        }
         let text = b.cell(d, i, c);
-        let segs = cell_segments(&text, st, search, sm, &highlights);
+        let segs = cell_segments(&text, st, search, sm, &highlights, (c, false));
         let mut spans = crop(segs, t.scroll_x, r.width as usize);
         let used: usize = spans.iter().map(|s| s.content.width()).sum();
         spans.push(Span::styled(" ".repeat((r.width as usize).saturating_sub(used)), st));
@@ -707,6 +754,43 @@ fn prompt_mouse(app: &mut App, m: &MouseEvent, hits: &Hits) -> bool {
 // ------------------------------------------------------------------- help
 
 pub use crate::screens::{HelpState, draw_help, help_key};
+
+/// The `V` panel (recipepanel.py `RecipeScreen`): centered, 90% wide up
+/// to 110 columns, as tall as its text up to 85% of the screen.
+fn draw_recipe(f: &mut Frame, app: &App, area: Rect) {
+    use ratatui::widgets::{Padding, Wrap};
+    let p = app.recipe_panel.as_ref().unwrap();
+    let accent = Style::default().fg(color(app, "accent"));
+    let muted = Style::default().fg(color(app, "muted"));
+    let mut lines = vec![Line::from(vec![
+        Span::styled("How this view was built", accent.add_modifier(Modifier::BOLD)),
+        Span::styled(if p.recipe.view.is_empty() { String::new() } else { format!("  {}", p.recipe.view) }, muted),
+    ])];
+    for (heading, body) in crate::recipe::sections(&p.recipe, p.rows.as_deref()) {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(heading, accent.add_modifier(Modifier::BOLD)));
+        for l in body {
+            lines.push(Line::raw(format!("  {l}")));
+        }
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled("y copy · j/k scroll · q close", muted));
+    let w = ((area.width as usize * 9 / 10).min(110) as u16).max(10).min(area.width);
+    let inner_w = w.saturating_sub(6).max(1) as usize;
+    let text_h: usize = lines.iter().map(|l| l.width().max(1).div_ceil(inner_w)).sum();
+    let max_h = (area.height as usize * 85 / 100).max(5);
+    let h = (text_h + 4).min(max_h) as u16;
+    let a = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
+    f.render_widget(Clear, a);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Thick)
+        .border_style(accent)
+        .padding(Padding::new(2, 2, 1, 1));
+    let max_scroll = text_h.saturating_sub(h.saturating_sub(4) as usize);
+    let scroll = p.scroll.min(max_scroll) as u16;
+    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }).scroll((scroll, 0)), a);
+}
 
 // ------------------------------------------------------------------ mouse
 
