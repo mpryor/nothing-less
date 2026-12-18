@@ -297,7 +297,7 @@ pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>) 
                     Some(child)
                 }
                 Err(e) => {
-                    let _ = tx.send(Event::Done { source, error: Some(e.to_string()) });
+                    let _ = tx.send(Event::Done { source, error: Some(format!("Error running command: {e}")) });
                     None
                 }
             }

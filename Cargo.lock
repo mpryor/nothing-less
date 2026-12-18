@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "nless"
-version = "0.1.0"
+version = "1.18.0"
 dependencies = [
  "ahash",
  "anyhow",

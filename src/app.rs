@@ -595,7 +595,8 @@ impl App {
                         st.done = true;
                     }
                     if let Some(e) = error {
-                        self.notify(format!("Error reading input: {e}"), Severity::Error);
+                        let msg = if e.starts_with("Error running command: ") { e } else { format!("Error reading input: {e}") };
+                        self.notify(msg, Severity::Error);
                     }
                 }
             }

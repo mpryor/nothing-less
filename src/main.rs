@@ -37,6 +37,11 @@ use std::io::IsTerminal;
 use clap::Parser;
 
 fn main() {
+    // argparse's version action prints the bare version
+    if std::env::args().skip(1).take_while(|a| a != "--").any(|a| a == "--version") {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let args = cli::Args::parse();
     let opts = match cli::validate(args) {
         Ok(o) => o,
