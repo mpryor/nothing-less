@@ -344,9 +344,6 @@ fn merge_buffers(app: &mut App) {
             if gi == app.cur_group && ti == g.cur {
                 continue;
             }
-            if gi == app.cur_group {
-                continue;
-            }
             opts.push((format!("📄 {} / buffer{}", g.name, t.pane_id), format!("{}:{}", g.id, t.pane_id)));
         }
     }
@@ -1510,24 +1507,91 @@ pub fn filter_columns(app: &mut App, v: &str) {
     layout(app, move |b| b.columns = cols);
 }
 
+/// `_on_merge_select` / `init_as_merged`: a "merged" tab in the current
+/// group with both views' parsed rows, interleaved by arrival, a pinned
+/// `_source` column naming each row's group, and the current view's columns.
 fn merge_with(app: &mut App, v: &str) {
     let Some((gid, pane)) = v.split_once(':') else { return };
     let (Ok(gid), Ok(pane)) = (gid.parse::<usize>(), pane.parse::<usize>()) else { return };
-    let found = app.groups.iter().any(|g| g.id == gid && g.tabs.iter().any(|t| t.pane_id == pane));
-    if !found {
-        app.notify("Buffer not found", Severity::Info);
+    let target = app.groups.iter().enumerate().find_map(|(gi, g)| {
+        (g.id == gid).then(|| g.tabs.iter().position(|t| t.pane_id == pane).map(|ti| (gi, ti))).flatten()
+    });
+    let Some((tgi, tti)) = target else {
+        app.notify("Buffer not found", Severity::Error);
+        return;
+    };
+    let cgi = app.cur_group;
+    let cti = app.groups[cgi].cur;
+    let gather = |app: &App, gi: usize, ti: usize, src: u16| -> Vec<(f64, u16, String)> {
+        let t = &app.groups[gi].tabs[ti];
+        let Some(b) = t.buf.as_ref() else { return vec![] };
+        let d = &app.streams[t.stream].data;
+        let tb = &d.tables[b.table];
+        tb.row_line
+            .iter()
+            .map(|&l| (d.lines.arrival[l as usize], src, d.lines.get(l as usize).to_string()))
+            .collect()
+    };
+    let cur = &app.groups[cgi].tabs[cti];
+    if cur.buf.is_none() {
         return;
     }
-    // A merged view reads both sources' files again as one merged stream.
-    let paths: Vec<String> = [app.groups[app.cur_group].stream, app.groups.iter().find(|g| g.id == gid).unwrap().stream]
-        .iter()
-        .filter_map(|&s| app.stream_path(s))
-        .collect();
-    if paths.len() < 2 {
-        app.notify("Merging works on file sources", Severity::Warning);
-        return;
+    let header = {
+        let d = &app.streams[cur.stream].data;
+        cur.parse.header.map(|h| d.lines.get(h as usize).to_string())
+    };
+    let mut state = crate::sessions::capture_tab(cur, &app.streams[cur.stream].data, true);
+    state.filters.clear();
+    state.sort_column = None;
+    state.unique_column_names.clear();
+    state.aggregates.clear();
+    state.search_term = None;
+    state.time_window = None;
+    state.marks.clear();
+    state.highlights.clear();
+    state.cursor_row = 0;
+    state.cursor_column = 0;
+    let forced = state.delimiter.clone();
+    let mut rows = gather(app, cgi, cti, 0);
+    rows.extend(gather(app, tgi, tti, 1));
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let names = vec![app.groups[cgi].name.clone(), app.groups[tgi].name.clone()];
+
+    let s = app.new_stream(true);
+    let st = &mut app.streams[s];
+    st.data.lines.sources = names;
+    let first = rows.first().map(|r| r.0).unwrap_or_else(crate::input::now);
+    if let Some(h) = &header {
+        st.data.lines.push(h, first, 0);
     }
-    app.open_merged(paths);
+    for (at, src, text) in &rows {
+        st.data.lines.push(text, *at, *src);
+    }
+    st.first_at = Some(first);
+    st.done = true;
+    let pane_id = app.next_pane;
+    app.next_pane += 1;
+    let mut t = crate::app::Tab::new_pub(pane_id, "merged".to_string(), s, 0, true);
+    t.forced = forced;
+    t.pending = Some(Box::new(state));
+    let g = &mut app.groups[cgi];
+    g.tabs.push(t);
+    g.cur = g.tabs.len() - 1;
+    let ti = g.cur;
+    app.setup_tab(cgi, ti, crate::input::now());
+    layout(app, |b| {
+        let Some(si) = b.col_index(buffer::SOURCE) else { return };
+        for c in b.columns.iter_mut() {
+            if c.render != FAR_RIGHT {
+                c.render += 1;
+            }
+        }
+        let c = &mut b.columns[si];
+        c.hidden = false;
+        c.pinned = true;
+        c.render = 0;
+    });
+    app.dirty = true;
 }
 
 #[allow(dead_code)]

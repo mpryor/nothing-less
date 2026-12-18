@@ -239,7 +239,7 @@ pub struct App {
     pub quit: bool,
     /// Write the current view to stdout at exit.
     pub pipe_out: bool,
-    next_pane: usize,
+    pub next_pane: usize,
     next_gid: usize,
     mark_state: bool,
     pub size: (u16, u16),
@@ -300,7 +300,7 @@ impl App {
 
     // ------------------------------------------------------------ sources
 
-    fn new_stream(&mut self, merged: bool) -> usize {
+    pub fn new_stream(&mut self, merged: bool) -> usize {
         self.streams.push(Stream {
             data: Data::default(),
             done: false,
@@ -487,7 +487,7 @@ impl App {
     }
 
     /// Set a tab up once its first batch is in.
-    fn setup_tab(&mut self, gi: usize, ti: usize, now: f64) -> bool {
+    pub fn setup_tab(&mut self, gi: usize, ti: usize, now: f64) -> bool {
         let t = &self.groups[gi].tabs[ti];
         if t.buf.is_some() {
             return false;
