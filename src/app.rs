@@ -283,14 +283,66 @@ pub struct Select {
     pub filter: String,
     pub sel: usize,
     pub ctx: Option<String>,
+    /// While tab cycles, the options stay as they were before the filter
+    /// took the highlighted label.
+    pub frozen: Option<Vec<usize>>,
 }
 
 impl Select {
+    /// `on_input_changed`: separators only while nothing is typed.
     pub fn shown(&self) -> Vec<usize> {
+        if let Some(f) = &self.frozen {
+            return f.clone();
+        }
         let f = self.filter.to_lowercase();
         (0..self.options.len())
-            .filter(|&i| f.is_empty() || crate::markup::plain(&self.options[i].0).to_lowercase().contains(&f))
+            .filter(|&i| {
+                if self.is_sep(i) {
+                    return f.is_empty();
+                }
+                f.is_empty() || crate::markup::plain(&self.options[i].0).to_lowercase().contains(&f)
+            })
             .collect()
+    }
+
+    pub fn is_sep(&self, i: usize) -> bool {
+        self.options[i].1 == "separator"
+    }
+
+    /// Move the highlight by `dir`, wrapping, past separators.
+    pub fn step(&mut self, dir: isize) {
+        let shown = self.shown();
+        let n = shown.len() as isize;
+        if n == 0 {
+            return;
+        }
+        let mut i = (self.sel as isize + dir).rem_euclid(n);
+        for _ in 0..n {
+            if !self.is_sep(shown[i as usize]) {
+                break;
+            }
+            i = (i + dir).rem_euclid(n);
+        }
+        self.sel = i as usize;
+    }
+
+    /// The filter changed: back to the top, past a leading separator.
+    pub fn refilter(&mut self) {
+        self.frozen = None;
+        self.sel = 0;
+        let shown = self.shown();
+        if shown.first().is_some_and(|&i| self.is_sep(i)) {
+            self.step(1);
+        }
+    }
+
+    /// Tab: put the highlighted label in the filter without filtering.
+    pub fn preview(&mut self) {
+        let shown = self.shown();
+        if let Some(&i) = shown.get(self.sel) {
+            self.filter = crate::markup::plain(&self.options[i].0);
+            self.frozen = Some(shown);
+        }
     }
 }
 
@@ -786,7 +838,7 @@ impl App {
             p.input.paste(text);
         } else if let Some(s) = self.select.as_mut() {
             s.filter.push_str(text.split(['\r', '\n']).next().unwrap_or(""));
-            s.sel = 0;
+            s.refilter();
         }
     }
 
@@ -917,7 +969,11 @@ impl App {
 
     pub fn open_select(&mut self, id: &str, title: impl Into<String>, options: Vec<(String, String)>, ctx: Option<String>) {
         self.prompt = None;
-        self.select = Some(Select { id: id.into(), title: title.into(), options, filter: String::new(), sel: 0, ctx });
+        self.select =
+            Some(Select { id: id.into(), title: title.into(), options, filter: String::new(), sel: 0, ctx, frozen: None });
+        if let Some(s) = self.select.as_mut() {
+            s.refilter();
+        }
     }
 
     fn prompt_key(&mut self, k: KeyEvent) {
@@ -928,16 +984,19 @@ impl App {
                 let p = self.prompt.take().unwrap();
                 crate::actions::prompt_cancelled(self, p);
             }
-            O::Submitted(v) => {
-                let p = self.prompt.take().unwrap();
-                if p.save_history && !v.trim().is_empty() {
-                    self.history.add(&p.id, &v);
-                    let _ = self.history.save();
-                }
-                crate::actions::prompt_submitted(self, p, v);
-            }
+            O::Submitted(v) => self.prompt_submitted(v),
             _ => {}
         }
+    }
+
+    /// The open prompt was submitted with `v`: record history, run it.
+    pub fn prompt_submitted(&mut self, v: String) {
+        let p = self.prompt.take().unwrap();
+        if p.save_history && !v.trim().is_empty() {
+            self.history.add(&p.id, &v);
+            let _ = self.history.save();
+        }
+        crate::actions::prompt_submitted(self, p, v);
     }
 
     fn select_key(&mut self, key: &str) {
@@ -949,21 +1008,30 @@ impl App {
                 crate::actions::select_cancelled(self, s);
             }
             "enter" => {
-                let s = self.select.take().unwrap();
-                if let Some(&i) = shown.get(s.sel) {
-                    let v = s.options[i].1.clone();
-                    crate::actions::select_chosen(self, s, v);
+                if shown.get(s.sel).is_none_or(|&i| s.is_sep(i)) {
+                    return;
                 }
+                let s = self.select.take().unwrap();
+                let v = s.options[shown[s.sel]].1.clone();
+                crate::actions::select_chosen(self, s, v);
             }
-            "up" | "ctrl+p" => s.sel = s.sel.saturating_sub(1),
-            "down" | "ctrl+n" | "tab" => s.sel = (s.sel + 1).min(shown.len().saturating_sub(1)),
+            "up" | "ctrl+p" => s.step(-1),
+            "down" | "ctrl+n" => s.step(1),
+            "tab" => {
+                s.step(1);
+                s.preview();
+            }
+            "shift+tab" | "backtab" => {
+                s.step(-1);
+                s.preview();
+            }
             "backspace" => {
                 s.filter.pop();
-                s.sel = 0;
+                s.refilter();
             }
             k if k.chars().count() == 1 => {
                 s.filter.push_str(k);
-                s.sel = 0;
+                s.refilter();
             }
             _ => {}
         }

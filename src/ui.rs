@@ -563,9 +563,10 @@ fn draw_toasts(f: &mut Frame, app: &App, r: Rect) {
 
 fn draw_select(f: &mut Frame, app: &App, s: &crate::app::Select, view: Rect) -> Rect {
     let shown = s.shown();
+    let title = format!(" {} - Type to filter, Enter to select, Up/Down to navigate ", s.title);
     let h = (shown.len() as u16 + 3).min(view.height).max(4);
     let w = view.width.min(
-        (shown.iter().map(|&i| crate::markup::plain(&s.options[i].0).width()).max().unwrap_or(10).max(s.title.width()) + 6)
+        (shown.iter().map(|&i| crate::markup::plain(&s.options[i].0).width()).max().unwrap_or(10).max(title.width()) + 4)
             as u16,
     );
     let area = Rect::new(view.x + (view.width - w) / 2, view.y + view.height.saturating_sub(h) / 2, w, h);
@@ -574,7 +575,7 @@ fn draw_select(f: &mut Frame, app: &App, s: &crate::app::Select, view: Rect) -> 
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(color(app, "accent")))
-        .title(format!(" {} ", s.title));
+        .title(title);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let filter = Line::from(vec![Span::styled("> ", Style::default().fg(color(app, "accent"))), Span::raw(s.filter.clone())]);
@@ -591,6 +592,64 @@ fn draw_select(f: &mut Frame, app: &App, s: &crate::app::Select, view: Rect) -> 
     }
     f.render_widget(Paragraph::new(lines), Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1)));
     area
+}
+
+/// The select popup's option under (x, y), as an index into `shown()`.
+fn select_row(s: &crate::app::Select, area: Rect, x: u16, y: u16) -> Option<usize> {
+    if x <= area.x || x + 1 >= area.right() || y < area.y + 2 || y + 1 >= area.bottom() {
+        return None;
+    }
+    let list_h = area.height.saturating_sub(3) as usize;
+    let top = s.sel.saturating_sub(list_h.saturating_sub(1));
+    let k = top + (y - area.y - 2) as usize;
+    (k < s.shown().len()).then_some(k)
+}
+
+/// Hover highlights, a left click picks (separators excepted), as `_SelectLog`.
+fn select_mouse(app: &mut App, m: &MouseEvent, hits: &Hits) -> bool {
+    let (Some(s), Some(area)) = (app.select.as_mut(), hits.select) else { return false };
+    let Some(k) = select_row(s, area, m.column, m.row) else { return false };
+    let shown = s.shown();
+    match m.kind {
+        MouseEventKind::Moved => {
+            if !s.is_sep(shown[k]) {
+                s.sel = k;
+            }
+            true
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if s.is_sep(shown[k]) {
+                return true;
+            }
+            let s = app.select.take().unwrap();
+            let v = s.options[shown[k]].1.clone();
+            crate::actions::select_chosen(app, s, v);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The prompt's suggestion dropdown: hover highlights, a click accepts and submits.
+fn prompt_mouse(app: &mut App, m: &MouseEvent, hits: &Hits) -> bool {
+    let (Some(p), Some(r)) = (app.prompt.as_mut(), hits.prompt) else { return false };
+    if r.height < 2 || m.row <= r.y || m.row + 2 > r.bottom() {
+        return false;
+    }
+    let Some(i) = p.input.item_at_row((m.row - r.y - 1) as usize) else { return false };
+    match m.kind {
+        MouseEventKind::Moved => {
+            p.input.hover(i);
+            true
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let crate::prompt::PromptOutcome::Submitted(v) = p.input.click(i) {
+                app.prompt_submitted(v);
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 // ------------------------------------------------------------------- help
@@ -614,6 +673,9 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
     }
     if app.getting_started {
         crate::screens::getting_started_mouse(&m);
+        return;
+    }
+    if select_mouse(app, &m, &hits) || prompt_mouse(app, &m, &hits) {
         return;
     }
     match m.kind {

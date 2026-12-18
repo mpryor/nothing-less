@@ -846,7 +846,7 @@ fn navigate_highlight(app: &mut App) {
     let mut opts = vec![];
     for (i, (p, color)) in t.highlights.iter().enumerate() {
         if i > 0 {
-            opts.push(("────".into(), String::new()));
+            opts.push(("────".into(), "separator".into()));
         }
         let count = match (b, fancy_regex::Regex::new(&format!("(?i){}", py_regex(p)))) {
             (Some(b), Ok(re)) => find_matches(b, d, &re).len(),
