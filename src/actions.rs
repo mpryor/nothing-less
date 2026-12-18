@@ -1141,6 +1141,10 @@ pub fn do_switch(app: &mut App, value: &str) {
         t.row = 0;
         t.col = 0;
         t.search = None;
+        let rows = t.rows();
+        if rows > 0 {
+            t.flash(format!("Loaded {} rows", crate::app::commas(rows)));
+        }
         if had_filters {
             t.flash("Filters cleared — delimiter changed");
         }
@@ -1496,6 +1500,15 @@ pub fn apply_theme(app: &mut App, name: &str) {
             app.config.theme = name.to_string();
             let _ = app.config.save();
             app.notify(format!("Theme: {name}"), Severity::Info);
+            // every buffer rebuilds with the new colours
+            for g in app.groups.iter_mut() {
+                for t in g.tabs.iter_mut() {
+                    let rows = t.rows();
+                    if rows > 0 {
+                        t.flash(format!("Loaded {} rows", crate::app::commas(rows)));
+                    }
+                }
+            }
         }
     }
 }

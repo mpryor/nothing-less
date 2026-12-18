@@ -82,6 +82,7 @@ fn open_with(app: &mut App, value: &str) {
     let mut input = crate::prompt::Prompt::new(":", PLACEHOLDER, hist, Some(Box::new(provider)));
     if !value.is_empty() {
         input.set_value(format!(":{value}"));
+        input.cursor = input.len();
     }
     app.prompt =
         Some(Ask { id: "exmode_input".into(), title: PLACEHOLDER.into(), ctx: None, save_history: true, input });
@@ -148,7 +149,7 @@ fn dispatch(app: &mut App, text: &str) -> bool {
         "bucket" => cmd_bucket(app, args),
         "type" => cmd_type(app, args),
         "clear" => {
-            app.in_place(|t, _| {
+            app.in_place_as("Sorted", |t, _| {
                 t.search = None;
                 if let Some(b) = t.buf.as_mut() {
                     set_sort(b, None);
@@ -373,7 +374,7 @@ fn cmd_sort(app: &mut App, args: &str) -> bool {
         not_found(app, &col);
         return false;
     };
-    app.in_place(|t, _| {
+    app.in_place_as("Sorted", |t, _| {
         if let Some(b) = t.buf.as_mut() {
             let next = match dir.as_deref() {
                 Some(d) => Some((name.clone(), d == "desc")),
@@ -386,9 +387,6 @@ fn cmd_sort(app: &mut App, args: &str) -> bool {
             set_sort(b, next);
         }
     });
-    if let Some(t) = app.cur_tab_mut() {
-        t.flash("Sorted");
-    }
     true
 }
 
@@ -662,7 +660,9 @@ fn cmd_type(app: &mut App, args: &str) -> bool {
             return false;
         }
     };
-    app.in_place(|t, _| {
+    // Python rebuilds only when the view is sorted by this column
+    let sorted = app.cur_tab().and_then(|t| t.buf.as_ref()).is_some_and(|b| b.sort.as_ref().is_some_and(|(c, _)| *c == name));
+    app.in_place_as(if sorted { "Sorted" } else { "" }, |t, _| {
         if let Some(b) = t.buf.as_mut() {
             if let Some(i) = b.col_index(&name) {
                 b.columns[i].type_override = over;

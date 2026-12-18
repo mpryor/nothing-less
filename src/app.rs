@@ -1336,7 +1336,8 @@ impl App {
     }
 
     /// As `in_place`, flashing `{done} N rows` when the view has rows, as
-    /// Python's `_deferred_update_table` does when its rebuild lands.
+    /// Python's `_deferred_update_table` does when its rebuild lands; an
+    /// empty `done` flashes nothing.
     pub fn in_place_as(&mut self, done: &str, f: impl FnOnce(&mut Tab, &Data)) {
         let App { groups, streams, cur_group, .. } = self;
         let g = &mut groups[*cur_group];
@@ -1351,7 +1352,7 @@ impl App {
         t.row = t.row.min(rows.saturating_sub(1));
         let nv = t.visible().len();
         t.col = t.col.min(nv.saturating_sub(1));
-        if rows > 0 {
+        if rows > 0 && !done.is_empty() {
             t.flash(format!("{done} {} rows", commas(rows)));
         }
     }

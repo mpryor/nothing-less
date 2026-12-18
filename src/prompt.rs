@@ -56,7 +56,7 @@ pub struct Prompt {
     pub placeholder: String,
     value: String,
     /// Cursor as a char index into `value`.
-    cursor: usize,
+    pub cursor: usize,
     /// This prompt's history, oldest first.
     pub history: Vec<String>,
     /// −1 ..= len(history); starts at len(history).
@@ -368,7 +368,7 @@ impl Prompt {
 
     // ---- internals -------------------------------------------------------
 
-    fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.value.chars().count()
     }
 
