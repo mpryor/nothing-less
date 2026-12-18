@@ -577,6 +577,13 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
     if had_filters {
         notes.flash = Some("Filters cleared — delimiter changed".into());
     }
+    let n = p.preamble.len();
+    if n > 0 {
+        notes.warnings.push(format!(
+            "{n} line{} not matching delimiter, skipped (press ~ to view)",
+            if n == 1 { "" } else { "s" }
+        ));
+    }
     Some(nb)
 }
 
