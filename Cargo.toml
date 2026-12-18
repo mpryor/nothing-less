@@ -7,6 +7,10 @@ edition = "2024"
 name = "nless"
 path = "src/main.rs"
 
+[[bin]]
+name = "nless-mcp"
+path = "src/bin/nless-mcp.rs"
+
 [dependencies]
 ahash = "0.8.17"
 anyhow = "1.0.105"

@@ -1,0 +1,336 @@
+[
+ {
+  "name": "nless_list_sessions",
+  "description": "List running nless sessions (started with --listen), their groups and tabs with row counts.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "nless_get_view",
+  "description": "Describe a tab: columns (name, type, hidden), active filters, unique keys, sort, search, highlights, row count, and the user's cursor position. No row data. 'accounting' is an independent recount from the source lines: every line is either a header, not parsed, removed by a named filter, or in the view. 'steps' gives rows in / out / dropped for each; 'notes' names rows an extract pattern did not match. 'reconciles' is true when the recount agrees with what the tab shows, false when it does not (see 'problems'), null when it could not be checked (see 'unverified'). Report counts to the user only from a view that reconciles, and say so when it does not.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+    },
+    "accounting": {
+     "type": "boolean",
+     "default": true,
+     "description": "Recount the view from its source lines. Costs one pass over the input the first time; set false to skip on very large inputs."
+    }
+   }
+  }
+ },
+ {
+  "name": "nless_get_rows",
+  "description": "Read rows from a tab exactly as displayed (after filters/sort/grouping). Keep 'limit' small; create a grouped view instead of reading many rows.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "default": 0
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1000,
+     "default": 50
+    },
+    "columns": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Subset of visible columns to return"
+    }
+   }
+  }
+ },
+ {
+  "name": "nless_create_view",
+  "description": "Open a new tab in the user's nless, derived from a source tab. Filters are ADDED to the source tab's filters (views only narrow; derive from tab 0 to start broad). 'unique' groups rows by those columns into a composite key and adds a 'count' column (sorted by count desc unless 'sort' is given). Patterns are case-insensitive regexes. Returns the new tab's state, warnings for anything skipped, and a preview of rows. The tab is marked ✦ so the user knows an agent made it. 'accounting' is an independent recount from the source lines: every line is either a header, not parsed, removed by a named filter, or in the view. 'steps' gives rows in / out / dropped for each; 'notes' names rows an extract pattern did not match. 'reconciles' is true when the recount agrees with what the tab shows, false when it does not (see 'problems'), null when it could not be checked (see 'unverified'). Report counts to the user only from a view that reconciles, and say so when it does not.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "source_tab": {
+     "type": "integer",
+     "description": "Tab to derive from; defaults to the tab the user is viewing"
+    },
+    "name": {
+     "type": "string",
+     "description": "Short tab label"
+    },
+    "extract": {
+     "type": "array",
+     "description": "Derive new columns from an existing one, applied before filters/unique/sort. Each named group in the regex becomes a column, which you can then filter, group or sort by. E.g. group by email domain: extract [{column: 'email', pattern: '.*@(?P<domain>.+)'}], unique ['domain']. The regex is matched from the start of the cell.",
+     "items": {
+      "type": "object",
+      "properties": {
+       "column": {
+        "type": "string",
+        "description": "Source column"
+       },
+       "pattern": {
+        "type": "string",
+        "description": "Regex with named groups (?P<name>...); no unnamed groups"
+       }
+      },
+      "required": [
+       "column",
+       "pattern"
+      ]
+     }
+    },
+    "compute": {
+     "type": "array",
+     "description": "Add columns computed from the row's other columns, applied after extract and before filters. E.g. [{name: 'kb', expr: 'bytes / 1024'}]. Expression syntax: column names (in `backticks` if they have spaces or punctuation), numbers, 'quoted text'; + - * /; == != < <= > >=; =~ and !~ with a quoted case-insensitive regex; && || ! (or and/or/not); contains(a, b), startswith(a, b), endswith(a, b), len(a), upper(a), lower(a), abs(x), round(x, digits), bucket(time, '5m'). bucket gives the start of the time bucket a timestamp falls in, as text such as '2026-03-09 14:05:00': compute it and list it under 'unique' to count rows per bucket (sizes: a number and s, m, h or d that divides a day evenly, such as 10s, 1m, 5m, 1h, 1d; the cell's own clock time and UTC offset are kept, Unix times are read as UTC). When no column holds an absolute time, bucket(_arrival, '1m') goes by when nless read each row, in UTC: use it for live streams, not for a file, whose rows were all read when it was opened; say that these are arrival times when you report them. Arithmetic is exact decimal. A row whose cells cannot be evaluated (text or an empty cell where a number is needed, division by zero) is left out by 'where' and gets an empty value from 'compute'; the accounting reports how many rows that was as 'not_evaluated'. Quote a value to compare it as text: zip == '01234'.",
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string",
+        "description": "New column"
+       },
+       "expr": {
+        "type": "string",
+        "description": "Expression"
+       }
+      },
+      "required": [
+       "name",
+       "expr"
+      ]
+     }
+    },
+    "where": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Conditions a row must meet, e.g. ['latency > 500 && status != 200']. Use this for numeric comparisons and compound conditions; use 'filters' for a plain regex on one column. Expression syntax: column names (in `backticks` if they have spaces or punctuation), numbers, 'quoted text'; + - * /; == != < <= > >=; =~ and !~ with a quoted case-insensitive regex; && || ! (or and/or/not); contains(a, b), startswith(a, b), endswith(a, b), len(a), upper(a), lower(a), abs(x), round(x, digits), bucket(time, '5m'). bucket gives the start of the time bucket a timestamp falls in, as text such as '2026-03-09 14:05:00': compute it and list it under 'unique' to count rows per bucket (sizes: a number and s, m, h or d that divides a day evenly, such as 10s, 1m, 5m, 1h, 1d; the cell's own clock time and UTC offset are kept, Unix times are read as UTC). When no column holds an absolute time, bucket(_arrival, '1m') goes by when nless read each row, in UTC: use it for live streams, not for a file, whose rows were all read when it was opened; say that these are arrival times when you report them. Arithmetic is exact decimal. A row whose cells cannot be evaluated (text or an empty cell where a number is needed, division by zero) is left out by 'where' and gets an empty value from 'compute'; the accounting reports how many rows that was as 'not_evaluated'. Quote a value to compare it as text: zip == '01234'."
+    },
+    "filters": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "column": {
+        "type": "string",
+        "description": "Column name, or omit / 'any' for all columns"
+       },
+       "pattern": {
+        "type": "string",
+        "description": "Case-insensitive regex"
+       },
+       "exclude": {
+        "type": "boolean",
+        "default": false
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    },
+    "unique": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Columns forming a composite key to group by"
+    },
+    "aggregates": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "With 'unique': a column per group besides the count, e.g. ['sum(amount)', 'avg(amount)', 'distinct(region)']. Functions: sum, avg, min, max, distinct. sum/avg/min/max use the cells that are numbers, in exact decimal arithmetic; cells that are not numbers are left out and reported in the accounting ('aggregates'), so check it before quoting a total. A group with no number shows an empty cell. distinct counts different cell texts, an empty cell being one. Sort by one with 'sort'. Filter rows with 'filters'/'where' first: an aggregate cannot be filtered on."
+    },
+    "sort": {
+     "type": "string",
+     "description": "Column to sort by ('count' after grouping)"
+    },
+    "sort_desc": {
+     "type": "boolean",
+     "default": false
+    },
+    "columns": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Show only these columns"
+    },
+    "search": {
+     "type": "string",
+     "description": "Regex the user can step through with n/p. To color rows or text, use nless_highlight on the new tab instead."
+    },
+    "focus": {
+     "type": "boolean",
+     "default": true,
+     "description": "Switch the user to the new tab"
+    }
+   }
+  }
+ },
+ {
+  "name": "nless_close_tab",
+  "description": "Close a tab you created (marked ✦, agent_created=true in nless_list_sessions). Tabs the user made cannot be closed. Indexes of later tabs shift down by one; the result lists the remaining tabs.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the active group"
+    }
+   },
+   "required": [
+    "tab"
+   ]
+  }
+ },
+ {
+  "name": "nless_highlight",
+  "description": "Color rows, or just the matching text, in a tab and keep every row visible. Use this when the user asks to highlight, mark or color something; it is not a filter or a search. Works on any tab, the user's own included, and changes colors only; new streamed rows are colored as they arrive. Several highlights can be active with different colors. Calling again with the same pattern and column changes its color or scope. Look at the columns and a few rows first to choose a pattern: 'highlight error rows' may be column 'status' with '^5', or column 'type' with 'Warning'. Returns how many of the rows now shown match; if that is 0, say so.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+    },
+    "pattern": {
+     "type": "string",
+     "description": "Case-insensitive regex"
+    },
+    "column": {
+     "type": "string",
+     "description": "Visible column to match in; omit for any column"
+    },
+    "color": {
+     "type": "string",
+     "enum": [
+      "red",
+      "orange",
+      "yellow",
+      "green",
+      "cyan",
+      "purple",
+      "pink",
+      "blue-grey"
+     ],
+     "default": "red"
+    },
+    "scope": {
+     "type": "string",
+     "enum": [
+      "row",
+      "match"
+     ],
+     "default": "row",
+     "description": "Color the whole row, or only the matching text"
+    },
+    "remove": {
+     "type": "boolean",
+     "default": false,
+     "description": "Remove the highlight with this pattern and column"
+    }
+   },
+   "required": [
+    "pattern"
+   ]
+  }
+ },
+ {
+  "name": "nless_rename_tab",
+  "description": "Rename a tab in the active group, the user's own included. Rename a tab the user made only when they ask. Tabs you created keep their ✦ mark.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the active group"
+    },
+    "name": {
+     "type": "string",
+     "description": "New name, without the ✦"
+    }
+   },
+   "required": [
+    "tab",
+    "name"
+   ]
+  }
+ },
+ {
+  "name": "nless_export_recipe",
+  "description": "Export a tab's view as a recipe: a JSON document that rebuilds the view from its input without the TUI. Save the result to a file and run `nless --replay <file> [input]`; replay checks the input against the recorded line count and sha256, recounts the rows from the input, and compares the output with the recorded row count and sha256 before writing the table. The recipe holds the delimiter, the view spec, the accounting and those fingerprints, and no rows. Use it to hand a result to someone who needs to reproduce it. Fails, saying why, for a view the spec cannot express (JSON or split columns, substitutions, time windows, merged inputs).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+    }
+   }
+  }
+ },
+ {
+  "name": "nless_focus_tab",
+  "description": "Switch the user's nless to a tab in the active group.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+    }
+   },
+   "required": [
+    "tab"
+   ]
+  }
+ }
+]
