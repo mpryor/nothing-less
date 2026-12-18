@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::app::{Ask, App, Search, Select, Severity, Tab, commas};
+use crate::app::{Ask, App, Search, Select, Severity, Tab};
 use crate::buffer::{self, Buffer, COUNT, Column, Data, Derive, FAR_RIGHT, Filter, Src, UNIQUE_LABEL};
 use crate::delimiter::{Delimiter, Splitter, py_regex};
 use crate::ingest;
@@ -956,6 +956,7 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
         return;
     };
     let cell = app.cell_at_cursor().unwrap_or_default();
+    let mut literal: Vec<String> = vec![];
     let cols: Vec<(String, Derive)> = if v == "json" {
         let parsed: Option<serde_json::Value> = serde_json::from_str(&cell).ok();
         let keys: Vec<String> = match &parsed {
@@ -1011,6 +1012,7 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
             app.notify("Delimiter did not split cell into multiple parts", Severity::Info);
             return;
         }
+        literal = sp.split(&cell).map(|p| p.into_iter().map(|c| c.to_string()).collect()).unwrap_or_default();
         let sp = Arc::new(sp);
         (0..parts)
             .map(|i| (format!("{col}-{}", i + 1), Derive::Split { column: col.clone(), splitter: sp.clone(), index: i }))
@@ -1025,6 +1027,10 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
                 "  " | "space+" => "'  '".to_string(),
                 _ => format!("\"{v}\""),
             };
+            if !literal.is_empty() {
+                crate::screens::start_column_naming(app, names, literal, col, d);
+                return;
+            }
             let list = if names.len() <= 4 {
                 names.join(", ")
             } else {
@@ -1236,8 +1242,10 @@ fn mark_shown(b: &Buffer, d: &Data, shown: &mut [bool]) {
 // --------------------------------------------------- prompts and selects
 
 pub fn prompt_cancelled(app: &mut App, p: Ask) {
-    if p.id == "save_log_format_input" {
-        // the pattern is already applied
+    match p.id.as_str() {
+        "regex_wizard_name_input" => app.wizard = None,
+        "column_naming_input" => crate::screens::finish_naming(app),
+        _ => {}
     }
 }
 
@@ -1293,10 +1301,15 @@ pub fn prompt_submitted(app: &mut App, p: Ask, v: String) {
         "time_window_input" => apply_time_window(app, &v_trim),
         "search_input" => perform_search(app, &v),
         "delimiter_input" => {
-            if !v.is_empty() {
+            if !v.is_empty()
+                && (matches!(v.as_str(), "raw" | "json" | "\\t" | "space" | "space+")
+                    || !crate::screens::maybe_start_wizard(app, &v, "delimiter"))
+            {
                 switch_delimiter(app, &v)
             }
         }
+        "regex_wizard_name_input" => crate::screens::wizard_submitted(app, &v),
+        "column_naming_input" => crate::screens::naming_submitted(app, &v),
         "save_log_format_input" => {
             if v_trim.is_empty() {
                 return;
@@ -1311,7 +1324,10 @@ pub fn prompt_submitted(app: &mut App, p: Ask, v: String) {
             }
         }
         "column_delimiter_input" => {
-            if !v.is_empty() {
+            if !v.is_empty()
+                && (matches!(v.as_str(), "json" | "kv" | "\\t" | "space" | "space+")
+                    || !crate::screens::maybe_start_wizard(app, &v, "column_delimiter"))
+            {
                 apply_column_delimiter(app, &v)
             }
         }

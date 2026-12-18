@@ -17,6 +17,7 @@ mod markup;
 mod output;
 mod prompt;
 mod pyfmt;
+mod screens;
 mod sessions;
 mod stats;
 mod statusbar;

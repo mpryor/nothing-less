@@ -11,7 +11,7 @@ use fancy_regex::Regex;
 use serde_json::Value;
 
 use crate::pyfmt::{
-    is_py_space, py_csv_row, py_expandtabs, py_json_cell, py_rstrip_chars, py_split_ws,
+    is_py_space, py_expandtabs, py_json_cell, py_rstrip_chars, py_split_ws,
     py_strip,
 };
 

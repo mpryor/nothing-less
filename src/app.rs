@@ -240,6 +240,10 @@ pub struct App {
     pub help: Option<crate::ui::HelpState>,
     /// The loaded or saved session's name.
     pub session: Option<String>,
+    pub menu: Option<crate::screens::Menu>,
+    pub getting_started: bool,
+    pub wizard: Option<crate::screens::RegexWizard>,
+    pub naming: Option<crate::screens::ColumnNaming>,
 }
 
 impl App {
@@ -275,6 +279,10 @@ impl App {
             dirty: true,
             help: None,
             session: None,
+            menu: None,
+            getting_started: false,
+            wizard: None,
+            naming: None,
         }
     }
 
@@ -323,6 +331,19 @@ impl App {
         }
         let mut files: Vec<String> = o.filename.iter().cloned().collect();
         files.extend(o.filenames.iter().cloned());
+        if files.is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            // run bare: an empty buffer under the getting-started dialog
+            let s = self.new_stream(false);
+            let id = self.inputs.len();
+            let si = self.streams[s].data.lines.source_index("stdin");
+            self.inputs.push((s, si));
+            self.input_paths.push(None);
+            self.streams[s].open += 1;
+            let _ = self.tx.send(Event::Done { source: id, error: None });
+            self.add_group("stdin".into(), s, true);
+            self.getting_started = self.config.show_getting_started;
+            return;
+        }
         if files.is_empty() || files[0] == "-" {
             let s = self.new_stream(false);
             self.start_input(s, Source::Stdin, "stdin");
@@ -637,6 +658,12 @@ impl App {
         let Some(key) = keymap::event_key(&k) else { return };
         if self.help.is_some() {
             crate::ui::help_key(self, &key);
+            return;
+        }
+        if self.menu.is_some() && crate::screens::menu_key(self, &key) {
+            return;
+        }
+        if self.getting_started && crate::screens::getting_started_key(self, &key) {
             return;
         }
         if self.select.is_some() {

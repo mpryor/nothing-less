@@ -16,7 +16,7 @@ use crate::markup::{parse_color, to_line};
 
 const SEP: usize = 3;
 
-fn color(app: &App, slot: &str) -> Color {
+pub fn color(app: &App, slot: &str) -> Color {
     parse_color(app.theme.get(slot)).unwrap_or(Color::Reset)
 }
 
@@ -75,7 +75,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         return;
     }
     let raw = app.cur_tab().is_some_and(|t| t.raw());
-    if app.cur_tab().is_some_and(|t| t.buf.is_none()) {
+    if app.cur_tab().is_some_and(|t| t.buf.is_none() && app.streams[t.stream].done && app.streams[t.stream].data.lines.len() == 0) {
+        // empty input: nothing to show
+    } else if app.cur_tab().is_some_and(|t| t.buf.is_none()) {
         let frame = SPINNER[app.frame as usize % SPINNER.len()];
         let n = app.cur_tab().map_or(0, |t| app.streams[t.stream].data.lines.len());
         let msg = format!("{frame} Loading… ({} lines)", crate::markup::commas(n));
@@ -90,9 +92,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(s) = &app.select {
         hits.select = Some(draw_select(f, app, s, view));
     }
+    crate::screens::draw_getting_started(f, app, area);
     if app.help.is_some() {
         draw_help(f, app, area);
     }
+    crate::screens::draw_menu(f, app, area);
     HITS.with(|h| *h.borrow_mut() = hits);
 }
 
@@ -582,87 +586,30 @@ fn draw_select(f: &mut Frame, app: &App, s: &crate::app::Select, view: Rect) -> 
 
 // ------------------------------------------------------------------- help
 
-#[derive(Default, Clone, Debug)]
-pub struct HelpState {
-    pub scroll: usize,
-    pub query: String,
-    pub searching: bool,
-}
-
-pub fn help_lines(app: &App, q: &str) -> Vec<(String, String)> {
-    let q = q.to_lowercase();
-    crate::keymap::DEFAULTS
-        .iter()
-        .map(|(id, _, desc)| {
-            let keys = app.bindings.keys_of(id).iter().map(|k| crate::keymap::display(k)).collect::<Vec<_>>().join(", ");
-            (keys, desc.to_string())
-        })
-        .filter(|(k, d)| q.is_empty() || k.to_lowercase().contains(&q) || d.to_lowercase().contains(&q))
-        .collect()
-}
-
-fn draw_help(f: &mut Frame, app: &App, area: Rect) {
-    let h = app.help.as_ref().unwrap();
-    let a = Rect::new(area.x + 2, area.y + 1, area.width.saturating_sub(4), area.height.saturating_sub(2));
-    f.render_widget(Clear, a);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(color(app, "accent")))
-        .title(" nless help — / to search, esc to close ");
-    let inner = block.inner(a);
-    f.render_widget(block, a);
-    let rows = help_lines(app, &h.query);
-    let kw = rows.iter().map(|(k, _)| k.width()).max().unwrap_or(4).min(24);
-    let mut lines = vec![Line::from(vec![
-        Span::styled("Search: ", Style::default().fg(color(app, "muted"))),
-        Span::raw(h.query.clone()),
-        Span::raw(if h.searching { "▏" } else { "" }),
-    ])];
-    for (k, d) in rows.iter().skip(h.scroll) {
-        lines.push(Line::from(vec![
-            Span::styled(pad(k, kw + 2), Style::default().fg(color(app, "accent")).add_modifier(Modifier::BOLD)),
-            Span::raw(d.clone()),
-        ]));
-    }
-    f.render_widget(Paragraph::new(lines), inner);
-}
-
-pub fn help_key(app: &mut App, key: &str) {
-    let h = app.help.as_mut().unwrap();
-    if h.searching {
-        match key {
-            "escape" | "enter" => h.searching = false,
-            "backspace" => {
-                h.query.pop();
-            }
-            "space" => h.query.push(' '),
-            k if k.chars().count() == 1 => {
-                h.query.push_str(k);
-                h.scroll = 0;
-            }
-            _ => {}
-        }
-        return;
-    }
-    match key {
-        "escape" | "q" | "?" => app.help = None,
-        "/" => h.searching = true,
-        "j" | "down" => h.scroll += 1,
-        "k" | "up" => h.scroll = h.scroll.saturating_sub(1),
-        "ctrl+d" | "pagedown" => h.scroll += 10,
-        "ctrl+u" | "pageup" => h.scroll = h.scroll.saturating_sub(10),
-        "g" => h.scroll = 0,
-        _ => {}
-    }
-}
+pub use crate::screens::{HelpState, draw_help, help_key};
 
 // ------------------------------------------------------------------ mouse
 
 pub fn on_mouse(app: &mut App, m: MouseEvent) {
     let hits = HITS.with(|h| h.borrow().clone());
     let (x, y) = (m.column, m.row);
+    if app.help.is_some() {
+        crate::screens::help_mouse(app, &m);
+        return;
+    }
+    if crate::screens::menu_mouse(app, &m, &hits) {
+        return;
+    }
+    if app.getting_started {
+        crate::screens::getting_started_mouse(&m);
+        return;
+    }
     match m.kind {
+        MouseEventKind::Down(MouseButton::Right) => {
+            if app.select.is_none() && app.prompt.is_none() {
+                crate::screens::right_click(app, &hits, x, y);
+            }
+        }
         MouseEventKind::ScrollDown => {
             if let Some(t) = app.cur_tab_mut() {
                 t.row = (t.row + 3).min(t.rows().saturating_sub(1));
@@ -681,6 +628,8 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
             if y == 0 {
                 if x >= hits.help_hint.0 && x < hits.help_hint.1 {
                     app.run("app.help");
+                } else {
+                    crate::screens::bar_click(app, &hits, x);
                 }
                 return;
             }
