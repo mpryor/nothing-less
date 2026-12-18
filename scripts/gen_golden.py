@@ -1,7 +1,9 @@
 """Write the golden files the Rust tests compare against (src/golden.rs and tests/golden_batch.rs),
-from the Python original.  Run it with the Python repo's interpreter:
+from the Python original, the python-1.x branch:
 
-    PYTHONPATH=<nothing-less checkout> <its venv>/bin/python scripts/gen_golden.py [--only NAME,...]
+    git worktree add ../nless-python python-1.x
+    (cd ../nless-python && poetry install)
+    PYTHONPATH=../nless-python <its venv>/bin/python scripts/gen_golden.py [--only NAME,...]
 
 It reads tests/golden/batch.cases and tests/golden/tui.cases and writes
 tests/golden/expected/{batch,tui}/NAME.txt.  A case listed in

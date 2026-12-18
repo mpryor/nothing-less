@@ -1,6 +1,6 @@
 # nless — Keybindings & Actions Behavioral Spec
 
-Source of truth: the Python repo `/home/matt/projects/nothing-less` (branch `spike/polars`, commit `b003078`).
+Source of truth: the Python version (branch `spike/polars`, commit `b003078`).
 All `file:line` refs are relative to `nless/` in that repo. Strings in `"…"` are verbatim (Rich markup kept where present).
 Line numbers are approximate (±5) where marked `~`.
 

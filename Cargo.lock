@@ -369,6 +369,7 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
+ "filedescriptor",
  "mio",
  "parking_lot",
  "rustix",
@@ -991,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "nless"
-version = "1.18.0"
+version = "2.0.0-rc.1"
 dependencies = [
  "ahash",
  "anyhow",

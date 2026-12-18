@@ -1,7 +1,14 @@
 [package]
 name = "nless"
-version = "1.18.0"
+version = "2.0.0-rc.1"
 edition = "2024"
+description = "A TUI pager for exploring and analyzing tabular data with vi-like keybindings"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/mpryor/nothing-less"
+homepage = "https://mpryor.github.io/nothing-less/"
+publish = false
+default-run = "nless"
 
 [[bin]]
 name = "nless"
@@ -32,6 +39,11 @@ sha2 = "0.10"
 num-bigint = "0.5.1"
 num-integer = "0.1.47"
 num-traits = "0.2.19"
+
+# kqueue cannot wait on /dev/tty, which is where keys come from when the data
+# is piped in; this reads it with poll() instead.
+[target.'cfg(target_os = "macos")'.dependencies]
+crossterm = { version = "0.29.0", features = ["use-dev-tty"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

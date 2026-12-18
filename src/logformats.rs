@@ -955,8 +955,8 @@ mod tests {
     }
 
     /// Differential check against Python.  Generate the cases from the Python
-    /// checkout (`cd nothing-less && poetry run python
-    /// <rust>/scripts/logformats_diff.py /path/cases.json 20000`), then run
+    /// checkout (`cd ../nless-python && poetry run python
+    /// ../nothing-less/scripts/logformats_diff.py /path/cases.json 20000`), then run
     /// `NLESS_LOGFORMAT_CASES=/path/cases.json cargo test --release
     /// differential -- --include-ignored`.
     #[test]

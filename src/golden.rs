@@ -166,7 +166,7 @@ fn screen_text(app: &mut App, term: &mut Term) -> String {
     term.draw(|f| crate::ui::draw(f, app)).unwrap();
     let buf = term.backend().buffer().clone();
     let config = crate::config::config_dir().display().to_string();
-    let inputs = golden_dir().join("inputs").display().to_string();
+    let inputs = std::env::current_dir().unwrap().display().to_string();
     let mut rows = vec![];
     for y in 0..SIZE.1 {
         let mut line = String::new();
@@ -238,8 +238,15 @@ fn names_env(var: &str) -> Option<Vec<String>> {
 fn tui_goldens() {
     // SAFETY: set before any case runs; every reader wants UTC
     unsafe { std::env::set_var("TZ", "UTC") };
+    // Screens show the input's full path and wrap it, so read the inputs from
+    // a short path, whatever the checkout's is.
     let inputs = golden_dir().join("inputs");
-    std::env::set_current_dir(&inputs).unwrap();
+    let short = tempfile::tempdir_in("/tmp").unwrap();
+    for f in std::fs::read_dir(&inputs).unwrap() {
+        let f = f.unwrap();
+        std::fs::copy(f.path(), short.path().join(f.file_name())).unwrap();
+    }
+    std::env::set_current_dir(short.path()).unwrap();
     let only = names_env("NLESS_GOLDEN_ONLY");
     let bless = names_env("NLESS_GOLDEN_BLESS");
     let div = divergences();
@@ -265,5 +272,6 @@ fn tui_goldens() {
             failed.push(format!("{name}  (got {})", out.display()));
         }
     }
+    std::env::set_current_dir(&inputs).unwrap();
     assert!(failed.is_empty(), "{} of {} screen goldens differ:\n  {}", failed.len(), cases.len(), failed.join("\n  "));
 }

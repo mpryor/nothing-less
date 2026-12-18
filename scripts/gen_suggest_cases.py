@@ -1,7 +1,8 @@
 """Dump Python suggestion-provider outputs for the Rust differential test
-(src/suggest.rs `suggest_diff`). Run from the Python repo:
+(src/suggest.rs `suggest_diff`). Run from a
+checkout of the python-1.x branch:
 
-    cd nothing-less && poetry run python ../nless-rust/scripts/gen_suggest_cases.py /tmp/x/cases.json
+    cd ../nless-python && poetry run python ../nothing-less/scripts/gen_suggest_cases.py /tmp/x/cases.json
     NLESS_SUGGEST_DIFF=/tmp/x/cases.json cargo test --release suggest_diff -- --ignored --nocapture
 
 Creates a filesystem fixture `fsfix/` next to the output file."""
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 from nless import suggestions as S
 
 if len(sys.argv) != 2:
-    sys.exit("usage: cd <nothing-less> && poetry run python gen_suggest_cases.py OUT.json")
+    sys.exit("usage: cd <python-1.x checkout> && poetry run python gen_suggest_cases.py OUT.json")
 OUT = os.path.abspath(sys.argv[1])
 FIX = os.path.join(os.path.dirname(OUT), "fsfix")
 rng = random.Random(1234)

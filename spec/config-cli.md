@@ -1,7 +1,7 @@
 # nless — Configuration, CLI, Themes, Sessions, Recipes and Log Formats
 
 Compatibility spec for the Rust port. Source of truth: the Python package in
-`/home/matt/projects/nothing-less/nless/` at commit `b003078` (branch
+`nless/` at commit `b003078` (branch
 `spike/polars`, package version **1.18.0**). Every item cites `file:line`
 relative to `nless/` (or repo root for `pyproject.toml`, `docs/`, `tests/`).
 

@@ -1,0 +1,32 @@
+# PyPI packaging only: maturin puts the two programs into wheels, so
+# `pipx install nothing-less` keeps working. The version is Cargo.toml's.
+[project]
+name = "nothing-less"
+dynamic = ["version"]
+description = "A TUI pager for exploring and analyzing tabular data with vi-like keybindings"
+authors = [
+    {name = "Matt Pryor", email = "mapryor1991@yahoo.com"}
+]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.8"
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Rust",
+]
+
+[project.urls]
+Homepage = "https://github.com/mpryor/nothing-less"
+Issues = "https://github.com/mpryor/nothing-less/issues"
+
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+bindings = "bin"
+strip = true
+exclude = ["docs/assets/**", "example_data/**", "nless-shim/**", ".github/**"]

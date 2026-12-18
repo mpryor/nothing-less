@@ -2,7 +2,7 @@
 
 Status: reference spec, derived from the Python source on branch `spike/polars`
 (HEAD `b003078`). Every claim cites `file:line` under
-`/home/matt/projects/nothing-less/nless/` unless it is prefixed `tests/`.
+`nless/` unless it is prefixed `tests/`.
 Where the behaviour was checked by running the Python code, the item says **(verified)**.
 
 Correctness is the product's identity: nless is the tool people reach for when the

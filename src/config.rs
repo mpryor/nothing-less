@@ -528,16 +528,18 @@ pub fn fetch_latest_pypi_version() -> Option<String> {
     v["info"]["version"].as_str().map(str::to_string)
 }
 
-/// `Version(a) > Version(b)` for plain dotted releases; false when either
-/// is not one.
+/// `Version(a) > Version(b)` where `a` is a plain dotted release, and `b` is
+/// one too or a pre-release such as `2.0.0-rc.1`, which comes before its
+/// release; false for anything else.
 pub fn newer_version(a: &str, b: &str) -> bool {
+    let (b, pre) = b.split_once('-').map_or((b, false), |(b, _)| (b, true));
     let parse = |v: &str| v.split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
     match (parse(a), parse(b)) {
         (Some(mut x), Some(mut y)) => {
             let n = x.len().max(y.len());
             x.resize(n, 0);
             y.resize(n, 0);
-            x > y
+            x > y || (pre && x == y)
         }
         _ => false,
     }
@@ -557,5 +559,8 @@ mod release_tests {
         assert!(newer_version("1.18.1", "1.18"));
         assert!(!newer_version("1.18.0", "1.18.0"));
         assert!(!newer_version("1.18.0rc1", "1.0"));
+        assert!(newer_version("2.0.0", "2.0.0-rc.1"));
+        assert!(!newer_version("1.18.0", "2.0.0-rc.1"));
+        assert!(release_notes(env!("CARGO_PKG_VERSION")).is_some(), "CHANGELOG.md has no section for this version");
     }
 }

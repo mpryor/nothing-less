@@ -1178,7 +1178,7 @@ pub fn panel_key(app: &mut App, key: &str) {
 mod tests {
     use super::*;
 
-    const PEOPLE: &str = "/home/matt/projects/nothing-less/example_data/people-1000.csv";
+    const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/inputs/people-1000.csv");
 
     fn loaded(path: &str) -> App {
         use clap::Parser;
@@ -1297,7 +1297,7 @@ mod tests {
         open_panel(&mut app);
         let p = app.recipe_panel.as_ref().unwrap();
         let text = as_text(&p.recipe, p.rows.as_deref());
-        assert!(text.starts_with("How this view was built: v\n\nSource\n  /home/matt/projects/nothing-less/example_data/people-1000.csv, 1,250 lines, comma-separated\n\nSteps\n  1. filter any column ~ /a/\n  2. group by Sex\n  3. sort by count ▼\n"), "{text}");
+        assert!(text.starts_with(&format!("How this view was built: v\n\nSource\n  {PEOPLE}, 1,250 lines, comma-separated\n\nSteps\n  1. filter any column ~ /a/\n  2. group by Sex\n  3. sort by count ▼\n")), "{text}");
         assert!(text.ends_with("Export\n  :recipe [path] writes this as a replayable file\n"), "{text}");
     }
 }

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Differential test: compare `nless --no-tui` output of the Python original
-# (NLESS_PY, default ../nothing-less) against this port, byte for byte.
+# (NLESS_PY, default ../nless-python: `git worktree add ../nless-python python-1.x`) against this port, byte for byte.
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-PYREPO=${NLESS_PY:-$HERE/../nothing-less}
+PYREPO=${NLESS_PY:-$HERE/../nless-python}
 PYBIN=$(cd "$PYREPO" && poetry env info -p)/bin/nless
 RS=$HERE/target/release/nless
 W=$(mktemp -d); trap 'rm -rf $W' EXIT
-E=$PYREPO/example_data
+E=$HERE/tests/golden/inputs
 fail=0; n=0
 run() {
   local f=$1; shift

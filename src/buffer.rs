@@ -1660,7 +1660,7 @@ mod bench {
     #[test]
     #[ignore]
     fn bench_1m() {
-        let path = "../nothing-less/example_data/people-1000000.csv";
+        let path = "example_data/people-1000000.csv";
         let text = std::fs::read_to_string(path).unwrap();
         let t = Instant::now();
         let mut d = Data::default();
