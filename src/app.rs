@@ -1,0 +1,1062 @@
+//! The TUI: groups of tabs over input streams (spec/keybindings.md §7),
+//! key dispatch (§1) and the actions (§3).
+//!
+//! The UI thread owns everything.  Input threads send lines over a
+//! channel; each frame takes what arrived, parses it (in parallel) and
+//! brings every tab's view up to date before drawing.
+
+use std::collections::HashMap;
+use std::process::Child;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{self, Event as TermEvent, KeyEvent, KeyEventKind, MouseEvent};
+use unicode_width::UnicodeWidthStr;
+
+use crate::buffer::{self, Buffer, COUNT, Data, Filter, Src};
+use crate::cli::Options;
+use crate::config::{self, Config, History, Theme};
+use crate::ingest::{self, Notes, Parse};
+use crate::input::{self, Event, Source};
+use crate::keymap::{self, Bindings};
+use crate::output::{self, Format};
+use crate::types::ColumnType;
+
+pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const FLASH_SECS: f64 = 3.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub severity: Severity,
+    pub until: Instant,
+}
+
+/// One input: stdin, a file, a command, or several merged files.
+pub struct Stream {
+    pub data: Data,
+    pub done: bool,
+    /// Inputs still open.
+    pub open: usize,
+    pub first_at: Option<f64>,
+    pub child: Option<Child>,
+    pub merged: bool,
+    /// Lines that came in during the last frame.
+    pub arrived: usize,
+    pub started: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub struct Search {
+    pub pattern: String,
+    pub re: fancy_regex::Regex,
+    /// (shown row, visible column index)
+    pub matches: Vec<(usize, usize)>,
+    pub idx: Option<usize>,
+}
+
+pub struct Tab {
+    pub pane_id: usize,
+    pub name: String,
+    pub stream: usize,
+    pub parse: Parse,
+    /// None until the first batch is in.
+    pub buf: Option<Buffer>,
+    /// A delimiter given for this tab (CLI or `D`), applied at set-up.
+    pub forced: Option<String>,
+    pub cli: bool,
+    pub row: usize,
+    /// Index into the visible columns.
+    pub col: usize,
+    pub scroll_y: usize,
+    pub scroll_x: usize,
+    pub tailing: bool,
+    pub marks: HashMap<char, usize>,
+    pub search: Option<Search>,
+    pub highlights: Vec<(String, String)>,
+    pub column_history: Vec<Vec<buffer::Column>>,
+    /// Table rows from here on are shown as new (green).
+    pub fresh_since: Option<u32>,
+    pub flash: Option<(String, Instant)>,
+    pub loading: Option<(String, Instant)>,
+    /// Column widths by column index, and how far they are worked out.
+    pub widths: Vec<usize>,
+    pub widths_valid: bool,
+    pub widths_at: Instant,
+    pub prev_row: Option<usize>,
+}
+
+impl Tab {
+    pub fn new_pub(pane_id: usize, name: String, stream: usize, start: usize, merged: bool) -> Tab {
+        Tab {
+            pane_id,
+            name,
+            stream,
+            parse: Parse { start, merged, ..Default::default() },
+            buf: None,
+            forced: None,
+            cli: false,
+            row: 0,
+            col: 0,
+            scroll_y: 0,
+            scroll_x: 0,
+            tailing: false,
+            marks: HashMap::new(),
+            search: None,
+            highlights: vec![],
+            column_history: vec![],
+            fresh_since: None,
+            flash: None,
+            loading: None,
+            widths: vec![],
+            widths_valid: false,
+            widths_at: Instant::now(),
+            prev_row: None,
+        }
+    }
+
+    /// A tab built from this one: same stream and parse, a copy of the
+    /// query, its own view.
+    fn derive(&self, pane_id: usize, name: String, buf: Buffer) -> Tab {
+        let mut t = Tab::new_pub(pane_id, name, self.stream, self.parse.start, self.parse.merged);
+        t.parse = self.parse.clone();
+        t.buf = Some(buf);
+        t.row = self.row;
+        t.col = self.col;
+        t.scroll_y = self.scroll_y;
+        t.scroll_x = self.scroll_x;
+        t.tailing = self.tailing;
+        t.fresh_since = self.fresh_since;
+        t.column_history = self.column_history.clone();
+        t
+    }
+
+    pub fn flash(&mut self, msg: impl Into<String>) {
+        self.flash = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn flash_text(&self) -> Option<&str> {
+        self.flash
+            .as_ref()
+            .filter(|(_, t)| t.elapsed().as_secs_f64() < FLASH_SECS)
+            .map(|(m, _)| m.as_str())
+    }
+
+    pub fn rows(&self) -> usize {
+        self.buf.as_ref().map_or(0, |b| b.len())
+    }
+
+    pub fn visible(&self) -> Vec<usize> {
+        self.buf.as_ref().map_or(vec![], |b| b.visible())
+    }
+
+    /// The column under the cursor (an index into `buf.columns`).
+    pub fn cursor_column(&self) -> Option<usize> {
+        self.visible().get(self.col).copied()
+    }
+
+    pub fn is_fresh(&self, i: usize) -> bool {
+        let (Some(b), Some(f)) = (&self.buf, self.fresh_since) else { return false };
+        b.row_of(i) >= f
+    }
+
+    pub fn raw(&self) -> bool {
+        self.parse.raw_mode()
+    }
+}
+
+pub struct Group {
+    pub id: usize,
+    pub name: String,
+    pub stream: usize,
+    pub tabs: Vec<Tab>,
+    pub cur: usize,
+}
+
+/// An open prompt: which one it is and the input widget.
+pub struct Ask {
+    pub id: String,
+    pub title: String,
+    /// Extra context for the submit handler (a column name, a row).
+    pub ctx: Option<String>,
+    pub save_history: bool,
+    pub input: crate::prompt::Prompt,
+}
+
+#[derive(Clone, Debug)]
+pub struct Select {
+    pub id: String,
+    pub title: String,
+    /// (label markup, value)
+    pub options: Vec<(String, String)>,
+    pub filter: String,
+    pub sel: usize,
+    pub ctx: Option<String>,
+}
+
+impl Select {
+    pub fn shown(&self) -> Vec<usize> {
+        let f = self.filter.to_lowercase();
+        (0..self.options.len())
+            .filter(|&i| f.is_empty() || crate::markup::plain(&self.options[i].0).to_lowercase().contains(&f))
+            .collect()
+    }
+}
+
+pub struct App {
+    pub groups: Vec<Group>,
+    pub cur_group: usize,
+    pub streams: Vec<Stream>,
+    /// Input source id → (stream, source index in its lines).
+    pub inputs: Vec<(usize, u16)>,
+    /// The file each input reads, if it is one.
+    pub input_paths: Vec<Option<String>>,
+    pub tx: Sender<Event>,
+    rx: Receiver<Event>,
+    pub opts: Options,
+    pub config: Config,
+    pub history: History,
+    pub theme: Theme,
+    pub bindings: Bindings,
+    pub toasts: Vec<Toast>,
+    pub prompt: Option<Ask>,
+    pub select: Option<Select>,
+    pub quit: bool,
+    /// Write the current view to stdout at exit.
+    pub pipe_out: bool,
+    next_pane: usize,
+    next_gid: usize,
+    mark_state: bool,
+    pub size: (u16, u16),
+    pub frame: u64,
+    pub started: Instant,
+    pub dirty: bool,
+    pub help: Option<crate::ui::HelpState>,
+    /// The loaded or saved session's name.
+    pub session: Option<String>,
+}
+
+impl App {
+    pub fn new(opts: Options, pipe_out: bool) -> App {
+        let (tx, rx) = channel();
+        let config = Config::load();
+        let theme = config::resolve_theme(opts.args.theme.as_deref(), &config.theme);
+        let km = config::resolve_keymap(opts.args.keymap.as_deref(), &config.keymap);
+        App {
+            groups: vec![],
+            cur_group: 0,
+            streams: vec![],
+            inputs: vec![],
+            input_paths: vec![],
+            tx,
+            rx,
+            opts,
+            config,
+            history: History::load(),
+            theme,
+            bindings: Bindings::new(&km),
+            toasts: vec![],
+            prompt: None,
+            select: None,
+            quit: false,
+            pipe_out,
+            next_pane: 1,
+            next_gid: 1,
+            mark_state: false,
+            size: (80, 24),
+            frame: 0,
+            started: Instant::now(),
+            dirty: true,
+            help: None,
+            session: None,
+        }
+    }
+
+    // ------------------------------------------------------------ sources
+
+    fn new_stream(&mut self, merged: bool) -> usize {
+        self.streams.push(Stream {
+            data: Data::default(),
+            done: false,
+            open: 0,
+            first_at: None,
+            child: None,
+            merged,
+            arrived: 0,
+            started: Instant::now(),
+        });
+        self.streams.len() - 1
+    }
+
+    fn start_input(&mut self, stream: usize, src: Source, label: &str) {
+        let id = self.inputs.len();
+        let si = self.streams[stream].data.lines.source_index(label);
+        self.inputs.push((stream, si));
+        self.input_paths.push(match &src {
+            Source::File(f) => Some(f.clone()),
+            _ => None,
+        });
+        self.streams[stream].open += 1;
+        let json = self.opts.delimiter.as_deref().map(|d| d == "json");
+        if let Some(c) = input::spawn(src, id, json, self.tx.clone()) {
+            self.streams[stream].child = Some(c);
+        }
+    }
+
+    /// Open the sources the command line names (`app.py` start-up).
+    pub fn open_initial(&mut self) {
+        let o = self.opts.clone();
+        if o.merge {
+            let s = self.new_stream(true);
+            for f in &o.filenames {
+                self.start_input(s, Source::File(f.clone()), &basename(f));
+            }
+            let name = format!("⏵ merged ({} files)", o.filenames.len());
+            self.add_group(name, s, true);
+            return;
+        }
+        let mut files: Vec<String> = o.filename.iter().cloned().collect();
+        files.extend(o.filenames.iter().cloned());
+        if files.is_empty() || files[0] == "-" {
+            let s = self.new_stream(false);
+            self.start_input(s, Source::Stdin, "stdin");
+            self.add_group("stdin".into(), s, true);
+            files.retain(|f| f != "-");
+        }
+        for f in files {
+            let s = self.new_stream(false);
+            self.start_input(s, Source::File(f.clone()), &basename(&f));
+            self.add_group(format!("📄 {}", basename(&f)), s, true);
+        }
+        self.cur_group = 0;
+    }
+
+    /// The file a stream reads, when it reads exactly one.
+    pub fn stream_path(&self, s: usize) -> Option<String> {
+        let mut found = None;
+        for (i, (st, si)) in self.inputs.iter().enumerate() {
+            if *st != s {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = self.input_paths.get(i).cloned().flatten().map(|p| (p, *si));
+        }
+        found.map(|(p, _)| p)
+    }
+
+    /// Open `paths` again as one merged stream in a new group.
+    pub fn open_merged(&mut self, paths: Vec<String>) {
+        let s = self.new_stream(true);
+        for f in &paths {
+            self.start_input(s, Source::File(f.clone()), &basename(f));
+        }
+        let name = format!("⏵ merged ({} files)", paths.len());
+        self.add_group(name, s, false);
+        self.cur_group = self.groups.len() - 1;
+    }
+
+    fn add_group(&mut self, name: String, stream: usize, cli: bool) {
+        let id = self.next_gid;
+        self.next_gid += 1;
+        let pane = self.next_pane;
+        self.next_pane += 1;
+        let merged = self.streams[stream].merged;
+        let mut t = Tab::new_pub(pane, name.clone(), stream, 0, merged);
+        t.cli = cli;
+        t.tailing = cli && self.opts.args.tail;
+        if cli {
+            t.forced = self.opts.delimiter.clone();
+        }
+        self.groups.push(Group { id, name, stream, tabs: vec![t], cur: 0 });
+        if self.groups.len() == 2 {
+            let g0 = &mut self.groups[0];
+            g0.tabs[0].name = format!("{} original", icon_of(&g0.name)).trim().to_string();
+        }
+        self.cur_group = self.groups.len() - 1;
+    }
+
+    // -------------------------------------------------------------- frame
+
+    /// Take in what the inputs sent, parse it, update every view.
+    pub fn pump(&mut self) {
+        let mut any = false;
+        let mut n = 0;
+        while let Ok(ev) = self.rx.try_recv() {
+            any = true;
+            match ev {
+                Event::Lines { source, lines, at } => {
+                    let (s, si) = self.inputs[source];
+                    let st = &mut self.streams[s];
+                    st.first_at.get_or_insert(at);
+                    st.arrived += lines.len();
+                    st.data.lines.extend(lines.iter().map(String::as_str), at, si);
+                    n += lines.len();
+                }
+                Event::Done { source, error } => {
+                    let (s, _) = self.inputs[source];
+                    let st = &mut self.streams[s];
+                    st.open = st.open.saturating_sub(1);
+                    if st.open == 0 {
+                        st.done = true;
+                    }
+                    if let Some(e) = error {
+                        self.notify(format!("Error reading input: {e}"), Severity::Error);
+                    }
+                }
+            }
+            // keep a frame from taking too long under a flood
+            if n > 2_000_000 {
+                break;
+            }
+        }
+        let now = input::now();
+        for gi in 0..self.groups.len() {
+            for ti in 0..self.groups[gi].tabs.len() {
+                if self.setup_tab(gi, ti, now) {
+                    any = true;
+                }
+            }
+        }
+        for si in 0..self.streams.len() {
+            let st = &mut self.streams[si];
+            let arrived = std::mem::take(&mut st.arrived);
+            if arrived == 0 && !any {
+                continue;
+            }
+            st.data.catch_up();
+            let quiet = arrived < 4096 || st.done;
+            let old = st.started.elapsed().as_secs_f64() > 1.0;
+            for gi in 0..self.groups.len() {
+                for ti in 0..self.groups[gi].tabs.len() {
+                    if self.groups[gi].tabs[ti].stream != si {
+                        continue;
+                    }
+                    self.update_tab(gi, ti);
+                    let st = &self.streams[si];
+                    let t = &mut self.groups[gi].tabs[ti];
+                    if !t.parse.initial_load_done && t.buf.is_some() && quiet && old {
+                        t.parse.initial_load_done = true;
+                        let rows = st.data.tables[t.buf.as_ref().unwrap().table].rows() as u32;
+                        t.fresh_since = Some(rows);
+                    }
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Set a tab up once its first batch is in.
+    fn setup_tab(&mut self, gi: usize, ti: usize, now: f64) -> bool {
+        let t = &self.groups[gi].tabs[ti];
+        if t.buf.is_some() {
+            return false;
+        }
+        let st = &self.streams[t.stream];
+        if !ingest::first_batch_ready(&st.data.lines, t.parse.start, st.first_at, now, st.done) {
+            return false;
+        }
+        let si = t.stream;
+        let forced = t.forced.clone();
+        let cli = t.cli;
+        let opts = self.opts.clone();
+        let mut notes = Notes::default();
+        let t = &mut self.groups[gi].tabs[ti];
+        let res = ingest::setup(
+            &mut self.streams[si].data,
+            &mut t.parse,
+            cli.then_some(&opts),
+            forced.as_deref(),
+            Some(crate::logformats::on_load_detector),
+            &mut notes,
+        );
+        match res {
+            Ok(mut b) => {
+                let st = &mut self.streams[si];
+                st.data.catch_up();
+                b.rebuild(&st.data);
+                t.buf = Some(b);
+                t.widths_valid = false;
+                if t.tailing {
+                    t.row = t.rows().saturating_sub(1);
+                }
+            }
+            Err(e) => {
+                notes.errors.push(e);
+                t.forced = None;
+            }
+        }
+        self.show_notes(notes);
+        true
+    }
+
+    fn update_tab(&mut self, gi: usize, ti: usize) {
+        let t = &mut self.groups[gi].tabs[ti];
+        let Some(b) = t.buf.as_mut() else { return };
+        let st = &mut self.streams[t.stream];
+        let before = b.len();
+        if t.parse.inferred && !t.parse.mismatch_warned {
+            let mut notes = Notes::default();
+            if let Some(mut nb) = ingest::try_auto_switch(&mut st.data, &mut t.parse, b, &mut notes) {
+                st.data.catch_up();
+                nb.rebuild(&st.data);
+                *b = nb;
+                t.widths_valid = false;
+                if let Some(f) = notes.flash.take() {
+                    t.flash(f);
+                }
+                self.show_notes(notes);
+                return;
+            }
+            let t = &mut self.groups[gi].tabs[ti];
+            if let Some(f) = notes.flash.take() {
+                t.flash(f);
+            }
+            self.show_notes(notes);
+        }
+        let t = &mut self.groups[gi].tabs[ti];
+        let b = t.buf.as_mut().unwrap();
+        let st = &self.streams[t.stream];
+        b.update(&st.data);
+        if b.len() != before && t.tailing {
+            t.row = b.len().saturating_sub(1);
+        }
+        if b.grouped() || b.sort.is_some() {
+            // order changes in place; widths are worked out again lazily
+            t.widths_valid = false;
+        }
+    }
+
+    fn show_notes(&mut self, n: Notes) {
+        for m in n.info {
+            self.notify(m, Severity::Info);
+        }
+        for m in n.warnings {
+            self.notify(m, Severity::Warning);
+        }
+        for m in n.errors {
+            self.notify(m, Severity::Error);
+        }
+        if let Some(f) = n.flash {
+            if let Some(t) = self.cur_tab_mut() {
+                t.flash(f);
+            }
+        }
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>, severity: Severity) {
+        self.notify_for(text, severity, 5.0);
+    }
+
+    pub fn notify_for(&mut self, text: impl Into<String>, severity: Severity, secs: f64) {
+        self.toasts.push(Toast { text: text.into(), severity, until: Instant::now() + Duration::from_secs_f64(secs) });
+        self.dirty = true;
+    }
+
+    // ----------------------------------------------------------- accessors
+
+    pub fn group(&self) -> &Group {
+        &self.groups[self.cur_group]
+    }
+
+    pub fn cur_tab(&self) -> Option<&Tab> {
+        let g = self.groups.get(self.cur_group)?;
+        g.tabs.get(g.cur)
+    }
+
+    pub fn cur_tab_mut(&mut self) -> Option<&mut Tab> {
+        let g = self.groups.get_mut(self.cur_group)?;
+        g.tabs.get_mut(g.cur)
+    }
+
+    pub fn data_of(&self, t: &Tab) -> &Data {
+        &self.streams[t.stream].data
+    }
+
+    /// The tab and its stream's data.
+    pub fn tab_and_data(&mut self) -> Option<(&mut Tab, &mut Data)> {
+        let App { groups, streams, cur_group, .. } = self;
+        let g = groups.get_mut(*cur_group)?;
+        let t = g.tabs.get_mut(g.cur)?;
+        let d = &mut streams[t.stream].data;
+        Some((t, d))
+    }
+
+    pub fn cell_at_cursor(&self) -> Option<String> {
+        let t = self.cur_tab()?;
+        let b = t.buf.as_ref()?;
+        if t.row >= b.len() {
+            return None;
+        }
+        let c = t.cursor_column()?;
+        Some(b.cell(self.data_of(t), t.row, c).into_owned())
+    }
+
+    pub fn table_height(&self) -> usize {
+        // title, tabs (2), status; group bar 3 when >1 group; prompt
+        let mut used = 1 + 2 + 1;
+        if self.groups.len() > 1 {
+            used += 3;
+        }
+        if self.prompt.is_some() || self.select.is_some() {
+            used += 2;
+        }
+        (self.size.1 as usize).saturating_sub(used)
+    }
+
+    /// Data rows that fit under the header.
+    pub fn page(&self) -> usize {
+        let h = self.table_height();
+        if self.cur_tab().is_some_and(|t| t.raw()) { h.max(1) } else { h.saturating_sub(1).max(1) }
+    }
+
+    // ----------------------------------------------------------- keys
+
+    pub fn on_event(&mut self, ev: TermEvent) {
+        self.dirty = true;
+        match ev {
+            TermEvent::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
+            TermEvent::Mouse(m) => self.on_mouse(m),
+            TermEvent::Resize(w, h) => self.size = (w, h),
+            _ => {}
+        }
+    }
+
+    fn on_key(&mut self, k: KeyEvent) {
+        if self.prompt.is_some() && self.help.is_none() {
+            self.prompt_key(k);
+            return;
+        }
+        let Some(key) = keymap::event_key(&k) else { return };
+        if self.help.is_some() {
+            crate::ui::help_key(self, &key);
+            return;
+        }
+        if self.select.is_some() {
+            self.select_key(&key);
+            return;
+        }
+        if self.mark_state {
+            self.mark_state = false;
+            self.jump_mark(&key);
+            return;
+        }
+        match key.as_str() {
+            "'" => {
+                self.mark_state = true;
+                self.notify("jump to mark: ", Severity::Info);
+                return;
+            }
+            "escape" => return,
+            "enter" => {
+                crate::actions::drill_down(self);
+                return;
+            }
+            "ctrl+c" => {
+                self.quit = true;
+                return;
+            }
+            "home" => return self.run("table.scroll_top"),
+            "end" => return self.run("table.scroll_bottom"),
+            "pagedown" => return self.run("table.page_down"),
+            "pageup" => return self.run("table.page_up"),
+            _ => {}
+        }
+        if key.len() == 1 && ('1'..='9').contains(&key.chars().next().unwrap()) {
+            let n = key.parse::<usize>().unwrap() - 1;
+            let g = &mut self.groups[self.cur_group];
+            if n < g.tabs.len() {
+                g.cur = n;
+            }
+            return;
+        }
+        if let Some(id) = self.bindings.resolve(&key) {
+            self.run(id);
+        }
+    }
+
+    fn jump_mark(&mut self, key: &str) {
+        let Some(t) = self.cur_tab_mut() else { return };
+        if key == "'" {
+            match t.prev_row {
+                Some(p) => {
+                    t.prev_row = Some(t.row);
+                    t.row = p.min(t.rows().saturating_sub(1));
+                }
+                None => self.notify("no previous position", Severity::Warning),
+            }
+            return;
+        }
+        let c = key.chars().next().unwrap_or(' ');
+        if key.chars().count() != 1 || !c.is_ascii_lowercase() {
+            return;
+        }
+        match t.marks.get(&c).copied() {
+            None => self.notify(format!("mark '{c}' not set"), Severity::Warning),
+            Some(r) if r >= t.rows() => {
+                self.notify(format!("mark '{c}' invalid (beyond row count)"), Severity::Warning)
+            }
+            Some(r) => {
+                t.prev_row = Some(t.row);
+                t.row = r;
+            }
+        }
+    }
+
+    /// Run a binding id.
+    pub fn run(&mut self, id: &str) {
+        if let Some(t) = self.cur_tab() {
+            if t.buf.is_none() && !id.starts_with("app.") && id != "buffer.quit" {
+                self.notify("Data loading, please wait…", Severity::Info);
+                return;
+            }
+        }
+        let name = id.split_once('.').map_or(id, |(_, n)| n);
+        if crate::actions::run(self, name).is_none() {
+            self.notify(format!("{name}: not available yet in nless-rust"), Severity::Warning);
+        }
+    }
+
+    // ----------------------------------------------------------- prompts
+
+    pub fn open_prompt(&mut self, id: &str, title: impl Into<String>, ctx: Option<String>) {
+        self.open_prompt_with(id, title, ctx, None);
+    }
+
+    /// A prompt with its own suggestion provider (history otherwise).
+    pub fn open_prompt_with(
+        &mut self,
+        id: &str,
+        title: impl Into<String>,
+        ctx: Option<String>,
+        provider: Option<Box<dyn crate::suggest::Provider>>,
+    ) {
+        if self.prompt.as_ref().is_some_and(|p| p.id == id) {
+            return;
+        }
+        self.select = None;
+        let title = title.into();
+        let hist: Vec<String> = self.history.for_prompt(id).map(str::to_string).collect();
+        let input = crate::prompt::Prompt::new(String::new(), title.clone(), hist, provider);
+        self.prompt = Some(Ask { id: id.into(), title, ctx, save_history: true, input });
+    }
+
+    pub fn open_select(&mut self, id: &str, title: impl Into<String>, options: Vec<(String, String)>, ctx: Option<String>) {
+        self.prompt = None;
+        self.select = Some(Select { id: id.into(), title: title.into(), options, filter: String::new(), sel: 0, ctx });
+    }
+
+    fn prompt_key(&mut self, k: KeyEvent) {
+        use crate::prompt::PromptOutcome as O;
+        let p = self.prompt.as_mut().unwrap();
+        match p.input.handle_key(k) {
+            O::Cancel => {
+                let p = self.prompt.take().unwrap();
+                crate::actions::prompt_cancelled(self, p);
+            }
+            O::Submitted(v) => {
+                let p = self.prompt.take().unwrap();
+                if p.save_history && !v.trim().is_empty() {
+                    self.history.add(&p.id, &v);
+                    let _ = self.history.save();
+                }
+                crate::actions::prompt_submitted(self, p, v);
+            }
+            _ => {}
+        }
+    }
+
+    fn select_key(&mut self, key: &str) {
+        let s = self.select.as_mut().unwrap();
+        let shown = s.shown();
+        match key {
+            "escape" => {
+                let s = self.select.take().unwrap();
+                crate::actions::select_cancelled(self, s);
+            }
+            "enter" => {
+                let s = self.select.take().unwrap();
+                if let Some(&i) = shown.get(s.sel) {
+                    let v = s.options[i].1.clone();
+                    crate::actions::select_chosen(self, s, v);
+                }
+            }
+            "up" | "ctrl+p" => s.sel = s.sel.saturating_sub(1),
+            "down" | "ctrl+n" | "tab" => s.sel = (s.sel + 1).min(shown.len().saturating_sub(1)),
+            "backspace" => {
+                s.filter.pop();
+                s.sel = 0;
+            }
+            k if k.chars().count() == 1 => {
+                s.filter.push_str(k);
+                s.sel = 0;
+            }
+            _ => {}
+        }
+    }
+
+    // ----------------------------------------------------------- mouse
+
+    fn on_mouse(&mut self, m: MouseEvent) {
+        crate::ui::on_mouse(self, m);
+    }
+
+    // ----------------------------------------------------------- tabs
+
+    pub fn alloc_pane(&mut self) -> usize {
+        let p = self.next_pane;
+        self.next_pane += 1;
+        p
+    }
+
+    /// `_copy_buffer_async`: a new tab from the current one, changed by
+    /// `setup`.  The parent is never changed.
+    pub fn derive_tab(
+        &mut self,
+        name: &str,
+        done: &str,
+        setup: impl FnOnce(&mut Buffer, &Data) -> Result<(), String>,
+    ) -> bool {
+        let pane = self.alloc_pane();
+        let g = &self.groups[self.cur_group];
+        let idx = g.cur;
+        let t = &g.tabs[idx];
+        let Some(src) = t.buf.as_ref() else { return false };
+        let src_rows = src.len();
+        let data = &self.streams[t.stream].data;
+        let mut nb = src.derive_tab();
+        if let Err(e) = setup(&mut nb, data) {
+            self.notify(format!("Error: {e}"), Severity::Error);
+            return false;
+        }
+        nb.rebuild(data);
+        let rows = nb.len();
+        let mut nt = t.derive(pane, format!("{}{}", idx + 1, name), nb);
+        nt.row = nt.row.min(rows.saturating_sub(1));
+        nt.flash(format!("{done} {} → {} rows", commas(src_rows), commas(rows)));
+        let g = &mut self.groups[self.cur_group];
+        g.tabs.push(nt);
+        g.cur = g.tabs.len() - 1;
+        true
+    }
+
+    /// Change the current tab in place and rebuild it.
+    pub fn in_place(&mut self, f: impl FnOnce(&mut Tab, &Data)) {
+        let App { groups, streams, cur_group, .. } = self;
+        let g = &mut groups[*cur_group];
+        let t = &mut g.tabs[g.cur];
+        let d = &streams[t.stream].data;
+        f(t, d);
+        if let Some(b) = t.buf.as_mut() {
+            b.rebuild(d);
+        }
+        t.widths_valid = false;
+        let rows = t.rows();
+        t.row = t.row.min(rows.saturating_sub(1));
+        let nv = t.visible().len();
+        t.col = t.col.min(nv.saturating_sub(1));
+    }
+
+    pub fn close_tab(&mut self) {
+        let ng = self.groups.len();
+        let g = &mut self.groups[self.cur_group];
+        if g.tabs.len() > 1 {
+            g.tabs.remove(g.cur);
+            if g.cur >= g.tabs.len() {
+                g.cur = g.tabs.len() - 1;
+            }
+            return;
+        }
+        if ng > 1 {
+            self.close_group();
+        } else {
+            self.quit = true;
+        }
+    }
+
+    pub fn close_group(&mut self) {
+        if self.groups.len() <= 1 {
+            return;
+        }
+        let g = self.groups.remove(self.cur_group);
+        if let Some(mut c) = self.streams[g.stream].child.take() {
+            let _ = c.kill();
+        }
+        self.cur_group = self.cur_group.min(self.groups.len() - 1);
+        if self.groups.len() == 1 {
+            let g0 = &mut self.groups[0];
+            g0.tabs[0].name = g0.name.clone();
+        }
+    }
+
+    pub fn open_source(&mut self, src: Source, name: String, label: &str) {
+        let s = self.new_stream(false);
+        self.start_input(s, src, label);
+        self.add_group(name, s, false);
+    }
+
+    // ----------------------------------------------------------- output
+
+    /// The current view as headers and rows (visible columns only).
+    pub fn view_rows(&self, t: &Tab) -> (Vec<String>, Vec<Vec<String>>) {
+        let Some(b) = t.buf.as_ref() else { return (vec![], vec![]) };
+        let d = self.data_of(t);
+        let vis = b.visible();
+        let headers = vis.iter().map(|&c| b.columns[c].name.clone()).collect();
+        use rayon::prelude::*;
+        let rows = (0..b.len())
+            .into_par_iter()
+            .map(|i| vis.iter().map(|&c| b.cell(d, i, c).into_owned()).collect())
+            .collect();
+        (headers, rows)
+    }
+
+    pub fn write_view(&self, path: &str) -> std::io::Result<()> {
+        let Some(t) = self.cur_tab() else { return Ok(()) };
+        let (h, rows) = self.view_rows(t);
+        let fmt = Format::from_path(path);
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+        output::write(&mut f, &h, &rows, fmt)
+    }
+
+    // ----------------------------------------------------------- widths
+
+    /// Column widths for the current tab, worked out when stale.
+    pub fn ensure_widths(&mut self) {
+        let App { groups, streams, cur_group, .. } = self;
+        let Some(g) = groups.get_mut(*cur_group) else { return };
+        let Some(t) = g.tabs.get_mut(g.cur) else { return };
+        let Some(b) = t.buf.as_ref() else { return };
+        let d = &streams[t.stream].data;
+        let n = b.columns.len();
+        // under a flood, big views are measured at most twice a second
+        let big = b.len() > 200_000;
+        if t.widths_valid && t.widths.len() == n {
+            return;
+        }
+        if big && t.widths.len() == n && t.widths_at.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        t.widths = column_widths(b, d);
+        t.widths_valid = true;
+        t.widths_at = Instant::now();
+    }
+
+    // ----------------------------------------------------------- main loop
+
+    pub fn run_loop<B: ratatui::backend::Backend>(&mut self, term: &mut ratatui::Terminal<B>) -> std::io::Result<()> {
+        if let Ok(s) = term.size() {
+            self.size = (s.width, s.height);
+        }
+        let mut last_draw = Instant::now() - Duration::from_secs(1);
+        let mut last_spin = Instant::now();
+        while !self.quit {
+            let wait = Duration::from_millis(30);
+            if event::poll(wait)? {
+                loop {
+                    let ev = event::read()?;
+                    self.on_event(ev);
+                    if !event::poll(Duration::ZERO)? || self.quit {
+                        break;
+                    }
+                }
+            }
+            self.pump();
+            if last_spin.elapsed() >= Duration::from_millis(100) {
+                last_spin = Instant::now();
+                self.frame += 1;
+                let now = Instant::now();
+                let before = self.toasts.len();
+                self.toasts.retain(|t| t.until > now);
+                if before != self.toasts.len()
+                    || self.cur_tab().is_some_and(|t| t.flash.is_some() || t.buf.is_none())
+                {
+                    self.dirty = true;
+                }
+            }
+            if self.dirty && last_draw.elapsed() >= Duration::from_millis(16) {
+                self.ensure_widths();
+                term.draw(|f| crate::ui::draw(f, self)).map_err(|e| std::io::Error::other(e.to_string()))?;
+                self.dirty = false;
+                last_draw = Instant::now();
+            }
+        }
+        for s in self.streams.iter_mut() {
+            if let Some(mut c) = s.child.take() {
+                let _ = c.kill();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Display width of every column over the shown rows, header included.
+pub fn column_widths(b: &Buffer, d: &Data) -> Vec<usize> {
+    use rayon::prelude::*;
+    let vis = b.visible();
+    let mut w = vec![0usize; b.columns.len()];
+    for &c in &vis {
+        w[c] = b.columns[c].header().width();
+    }
+    let n = b.len();
+    let per: Vec<usize> = vis
+        .par_iter()
+        .map(|&c| {
+            (0..n)
+                .into_par_iter()
+                .with_min_len(4096)
+                .map(|i| {
+                    let s = b.cell(d, i, c);
+                    if s.is_ascii() { s.len() } else { s.width() }
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    for (k, &c) in vis.iter().enumerate() {
+        w[c] = w[c].max(per[k]);
+    }
+    w
+}
+
+pub fn basename(p: &str) -> String {
+    std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
+}
+
+/// `📄` / `⏵` at the front of a group name.
+pub fn icon_of(name: &str) -> &str {
+    for i in ["📄", "⏵", "✓"] {
+        if name.starts_with(i) {
+            return i;
+        }
+    }
+    ""
+}
+
+pub fn commas(n: usize) -> String {
+    crate::markup::commas(n)
+}
+
+/// Whether a column holds counts worked out per group.
+pub fn per_group(c: &buffer::Column) -> bool {
+    matches!(c.src, Src::Count | Src::Aggregate(_))
+}
+
+pub fn is_count(c: &buffer::Column) -> bool {
+    c.name == COUNT && matches!(c.src, Src::Count)
+}
+
+pub fn is_datetime(c: &buffer::Column) -> bool {
+    c.effective_type() == Some(ColumnType::Datetime)
+}
+
+pub fn make_filter(col: Option<String>, pat: &str, exclude: bool) -> Result<Filter, String> {
+    Filter::regex(col, pat, exclude)
+}

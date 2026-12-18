@@ -334,6 +334,9 @@ pub fn apply_cli(buf: &mut Buffer, o: &Options, notes: &mut Notes) {
     for k in &keys {
         buf.toggle_unique(k);
     }
+    // Python adds every key to the set before marking each, so no key
+    // hides a later one.
+    buf.show_keys();
     buf.sort = sort;
     if let Some(spec) = &o.args.columns {
         apply_column_filter(&mut buf.columns, spec);

@@ -140,6 +140,23 @@ pub fn to_line(markup: &str, base: Style) -> Line<'static> {
     Line::from(spans)
 }
 
+/// `rich.markup.escape`: text shown as-is inside markup.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let b = text.as_bytes();
+    for (i, ch) in text.char_indices() {
+        if ch == '[' {
+            // only `[` that could open a tag: `[` followed by a letter, `/`, `@` or `#`
+            let next = b.get(i + 1).copied().unwrap_or(b' ');
+            if next.is_ascii_alphabetic() || matches!(next, b'/' | b'@' | b'#') {
+                out.push('\\');
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// The text of markup with the tags taken out.
 pub fn plain(markup: &str) -> String {
     to_line(markup, Style::default()).spans.iter().map(|s| s.content.as_ref()).collect()

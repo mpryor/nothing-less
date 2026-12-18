@@ -318,7 +318,7 @@ pub struct Buffer {
     pivot_hidden: Vec<String>,
     pub view: View,
     /// Table rows taken in so far.
-    seen: usize,
+    pub seen: usize,
     /// Rows parsed and kept (before filters), for the status bar.
     pub skipped_by_window: usize,
 }
@@ -773,6 +773,17 @@ impl Buffer {
             }
             self.pivot_hidden.clear();
         }
+    }
+
+    /// Every key column of a composite key is shown.
+    pub fn show_keys(&mut self) {
+        for c in self.columns.iter_mut() {
+            if self.unique.contains(&c.name) {
+                c.hidden = false;
+            }
+        }
+        let keys = self.unique.clone();
+        self.pivot_hidden.retain(|n| !keys.contains(n));
     }
 
     /// New data shows the columns grouping hid (`_pivot_hidden_columns`).

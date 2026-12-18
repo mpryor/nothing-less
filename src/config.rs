@@ -321,6 +321,10 @@ pub fn builtin_keymaps() -> IndexMap<String, Keymap> {
     v.into_iter().map(|(n, bindings)| (n.clone(), Keymap { name: n, bindings })).collect()
 }
 
+pub fn all_keymaps() -> IndexMap<String, Keymap> {
+    all_keymaps_in(&config_dir().join("keymaps"))
+}
+
 /// `keymaps/*.json`: `{"name", "extends" (vim), "bindings"}`.
 pub fn all_keymaps_in(dir: &Path) -> IndexMap<String, Keymap> {
     let mut all = builtin_keymaps();

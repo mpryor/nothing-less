@@ -1,0 +1,771 @@
+//! Drawing (spec/ui-and-interfaces.md §2), the mouse (§9.3) and the help
+//! screen.
+
+use std::time::Instant;
+
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::app::{App, SPINNER, Severity, Tab};
+use crate::markup::{parse_color, to_line};
+
+const SEP: usize = 3;
+
+fn color(app: &App, slot: &str) -> Color {
+    parse_color(app.theme.get(slot)).unwrap_or(Color::Reset)
+}
+
+/// Where things were drawn, for the mouse.
+#[derive(Default, Clone, Debug)]
+pub struct Hits {
+    pub view: Rect,
+    pub tabs: Vec<(u16, u16, usize)>,
+    pub tab_row: u16,
+    pub groups: Vec<(u16, u16, usize)>,
+    pub group_row: Option<u16>,
+    /// x ranges of visible columns on the header line: (x0, x1, visible index)
+    pub cols: Vec<(u16, u16, usize)>,
+    pub header: bool,
+    pub help_hint: (u16, u16),
+    pub menus: Vec<(u16, u16, &'static str)>,
+    pub select: Option<Rect>,
+    pub prompt: Option<Rect>,
+}
+
+thread_local! {
+    static HITS: std::cell::RefCell<Hits> = Default::default();
+    static LAST_CLICK: std::cell::Cell<Option<(Instant, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    app.size = (area.width, area.height);
+    let mut hits = Hits::default();
+    let mut y = area.y;
+    // title bar
+    draw_title(f, app, Rect::new(area.x, y, area.width, 1), &mut hits);
+    y += 1;
+    if app.groups.len() > 1 {
+        draw_groups(f, app, Rect::new(area.x, y, area.width, 3), &mut hits);
+        y += 3;
+    }
+    draw_tabs(f, app, Rect::new(area.x, y, area.width, 2), &mut hits);
+    y += 2;
+    let status_y = area.bottom().saturating_sub(1);
+    let mut bottom = status_y;
+    if let Some(p) = &app.prompt {
+        let h = p.input.height().min(bottom.saturating_sub(y));
+        bottom -= h;
+        let r = Rect::new(area.x, bottom, area.width, h);
+        f.render_widget(Clear, r);
+        let st = prompt_styles(app);
+        if let Some((cx, cy)) = p.input.render(r, f.buffer_mut(), &st) {
+            f.set_cursor_position((cx, cy));
+        }
+        hits.prompt = Some(r);
+    }
+    let view = Rect::new(area.x, y, area.width, bottom.saturating_sub(y));
+    hits.view = view;
+    if app.groups.is_empty() {
+        return;
+    }
+    let raw = app.cur_tab().is_some_and(|t| t.raw());
+    if app.cur_tab().is_some_and(|t| t.buf.is_none()) {
+        let frame = SPINNER[app.frame as usize % SPINNER.len()];
+        let n = app.cur_tab().map_or(0, |t| app.streams[t.stream].data.lines.len());
+        let msg = format!("{frame} Loading… ({} lines)", crate::markup::commas(n));
+        f.render_widget(Paragraph::new(msg).style(Style::default().fg(color(app, "muted"))), view);
+    } else if raw {
+        draw_raw(f, app, view);
+    } else {
+        draw_table(f, app, view, &mut hits);
+    }
+    draw_status(f, app, Rect::new(area.x, status_y, area.width, 1));
+    draw_toasts(f, app, Rect::new(area.x, y, area.width, status_y.saturating_sub(y)));
+    if let Some(s) = &app.select {
+        hits.select = Some(draw_select(f, app, s, view));
+    }
+    if app.help.is_some() {
+        draw_help(f, app, area);
+    }
+    HITS.with(|h| *h.borrow_mut() = hits);
+}
+
+fn prompt_styles(app: &App) -> crate::prompt::PromptStyles {
+    let mut st = crate::prompt::PromptStyles::default();
+    st.muted = Style::default().fg(color(app, "muted"));
+    st.placeholder = Style::default().fg(color(app, "muted"));
+    st.highlight = Style::default().fg(color(app, "cursor_fg")).bg(color(app, "cursor_bg"));
+    st.border = Style::default().fg(Color::Green);
+    st
+}
+
+const MENUS: [&str; 4] = ["File", "View", "Data", "Search"];
+
+fn draw_title(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
+    let brand = color(app, "brand");
+    let muted = Style::default().fg(color(app, "muted"));
+    let mut spans = vec![Span::raw(" "), Span::styled("nless", Style::default().fg(brand)), Span::raw("  ")];
+    let mut x = r.x + 8;
+    for m in MENUS {
+        let label = format!(" {m} ");
+        let w = label.width() as u16;
+        hits.menus.push((x, x + w, m));
+        x += w;
+        spans.push(Span::styled(label, muted));
+    }
+    let key = app.bindings.first_key("app.help").unwrap_or_else(|| "?".into());
+    let hint = format!("{} help", crate::keymap::display(&key));
+    let used: usize = spans.iter().map(|s| s.content.width()).sum();
+    let pad = (r.width as usize).saturating_sub(used + hint.width());
+    spans.push(Span::raw(" ".repeat(pad)));
+    hits.help_hint = (r.x + (used + pad) as u16, r.right());
+    spans.push(Span::styled(hint, muted));
+    f.render_widget(Paragraph::new(Line::from(spans)), r);
+}
+
+fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
+    let accent = color(app, "accent");
+    let muted = color(app, "muted");
+    let block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::default().fg(color(app, "border")));
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let mut spans = vec![Span::raw(" ")];
+    let mut x = inner.x + 2;
+    for (i, g) in app.groups.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("   "));
+            x += 3;
+        }
+        let name = group_label(app, g);
+        let (text, style) = if i == app.cur_group {
+            (format!("[{name}]"), Style::default().fg(accent).add_modifier(Modifier::BOLD))
+        } else {
+            (name, Style::default().fg(muted))
+        };
+        let w = text.width() as u16;
+        hits.groups.push((x, x + w, i));
+        x += w;
+        spans.push(Span::styled(text, style));
+    }
+    hits.group_row = Some(inner.y);
+    f.render_widget(Paragraph::new(Line::from(spans)), Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(1), 1));
+}
+
+/// The group's name, its `⏵` turned `✓` once the stream ends.
+fn group_label(app: &App, g: &crate::app::Group) -> String {
+    let done = app.streams.get(g.stream).is_some_and(|s| s.done);
+    if done && g.name.starts_with('⏵') {
+        format!("✓{}", &g.name['⏵'.len_utf8()..])
+    } else {
+        g.name.clone()
+    }
+}
+
+fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
+    let accent = color(app, "accent");
+    let g = app.group();
+    let mut spans = vec![];
+    let mut under = vec![];
+    let mut x = r.x;
+    for (i, t) in g.tabs.iter().enumerate() {
+        let name = if i == 0 && app.groups.len() == 1 { group_label(app, g) } else { t.name.clone() };
+        let num = format!(" {} ", i + 1);
+        let label = format!("{name} ");
+        let w = (num.width() + label.width()) as u16;
+        hits.tabs.push((x, x + w, i));
+        let cur = i == g.cur;
+        let st = if cur { Style::default().add_modifier(Modifier::BOLD) } else { Style::default().fg(color(app, "muted")) };
+        spans.push(Span::styled(num, Style::default().fg(accent)));
+        spans.push(Span::styled(label, st));
+        under.push(Span::styled(
+            if cur { "━".repeat(w as usize) } else { "─".repeat(w as usize) },
+            Style::default().fg(if cur { accent } else { color(app, "muted") }),
+        ));
+        x += w;
+    }
+    hits.tab_row = r.y;
+    f.render_widget(Paragraph::new(Line::from(spans)), Rect::new(r.x, r.y, r.width, 1));
+    f.render_widget(Paragraph::new(Line::from(under)), Rect::new(r.x, r.y + 1, r.width, 1));
+}
+
+// ------------------------------------------------------------------ table
+
+/// A span of a cell: (text, style).
+type Seg = (String, Style);
+
+fn cell_segments(
+    text: &str,
+    base: Style,
+    search: Option<&fancy_regex::Regex>,
+    search_style: Style,
+    highlights: &[(fancy_regex::Regex, Color)],
+) -> Vec<Seg> {
+    if search.is_none() && highlights.is_empty() {
+        return vec![(text.to_string(), base)];
+    }
+    // per-byte style overrides
+    let mut marks: Vec<(usize, usize, Style)> = vec![];
+    for (re, c) in highlights {
+        for m in re.find_iter(text).flatten() {
+            if m.end() > m.start() {
+                marks.push((m.start(), m.end(), base.fg(*c)));
+            }
+        }
+    }
+    if let Some(re) = search {
+        for m in re.find_iter(text).flatten() {
+            if m.end() > m.start() {
+                marks.push((m.start(), m.end(), search_style));
+            }
+        }
+    }
+    if marks.is_empty() {
+        return vec![(text.to_string(), base)];
+    }
+    let mut style_at: Vec<Option<Style>> = vec![None; text.len()];
+    for (s, e, st) in marks {
+        for x in style_at.iter_mut().take(e).skip(s) {
+            *x = Some(st);
+        }
+    }
+    let mut out: Vec<Seg> = vec![];
+    for (i, ch) in text.char_indices() {
+        let st = style_at[i].unwrap_or(base);
+        match out.last_mut() {
+            Some((s, l)) if *l == st => s.push(ch),
+            _ => out.push((ch.to_string(), st)),
+        }
+    }
+    out
+}
+
+/// Drop `skip` display cells from the front and keep at most `width`.
+fn crop(segs: Vec<Seg>, mut skip: usize, width: usize) -> Vec<Span<'static>> {
+    let mut out = vec![];
+    let mut used = 0;
+    for (s, st) in segs {
+        if used >= width {
+            break;
+        }
+        let mut t = String::new();
+        for ch in s.chars() {
+            let w = ch.width().unwrap_or(0);
+            if skip > 0 {
+                if w > skip {
+                    // a wide char cut in half becomes a space
+                    t.push(' ');
+                    used += w - skip;
+                    skip = 0;
+                } else {
+                    skip -= w;
+                }
+                continue;
+            }
+            if used + w > width {
+                used = width;
+                break;
+            }
+            t.push(ch);
+            used += w;
+        }
+        if !t.is_empty() {
+            out.push(Span::styled(t, st));
+        }
+    }
+    out
+}
+
+fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
+    let theme_style = |slot: &str| color(app, slot);
+    let (cursor_bg, cursor_fg) = (theme_style("cursor_bg"), theme_style("cursor_fg"));
+    let (header_bg, header_fg) = (theme_style("header_bg"), theme_style("header_fg"));
+    let fixed_bg = theme_style("fixed_column_bg");
+    let (odd_bg, even_bg) = (theme_style("row_odd_bg"), theme_style("row_even_bg"));
+    let (odd_fg, even_fg) = (theme_style("col_odd_fg"), theme_style("col_even_fg"));
+    let (sm_bg, sm_fg) = (theme_style("search_match_bg"), theme_style("search_match_fg"));
+    let mark_bg = theme_style("mark_bg");
+    let new_fg = theme_style("highlight");
+    let height = r.height as usize;
+    let rows_h = height.saturating_sub(1);
+
+    let App { groups, streams, cur_group, .. } = app;
+    let g = &mut groups[*cur_group];
+    let t: &mut Tab = &mut g.tabs[g.cur];
+    let d = &streams[t.stream].data;
+    let Some(b) = t.buf.as_ref() else { return };
+    let vis = b.visible();
+    let n = b.len();
+    if n > 0 {
+        t.row = t.row.min(n - 1);
+    } else {
+        t.row = 0;
+    }
+    t.col = t.col.min(vis.len().saturating_sub(1));
+    // vertical scroll
+    if t.tailing && n > 0 {
+        t.row = n - 1;
+    }
+    if t.row < t.scroll_y {
+        t.scroll_y = t.row;
+    } else if rows_h > 0 && t.row >= t.scroll_y + rows_h {
+        t.scroll_y = t.row + 1 - rows_h;
+    }
+    t.scroll_y = t.scroll_y.min(n.saturating_sub(rows_h.max(1)).max(0));
+    let width_of = |c: usize| t.widths.get(c).copied().unwrap_or_else(|| b.columns[c].header().width());
+    let fixed: Vec<usize> = vis.iter().copied().filter(|&c| b.columns[c].pinned).collect();
+    let scroll: Vec<usize> = vis.iter().copied().filter(|&c| !b.columns[c].pinned).collect();
+    let fixed_w: usize = fixed.iter().map(|&c| width_of(c) + SEP).sum();
+    let avail = (r.width as usize).saturating_sub(fixed_w);
+    // horizontal scroll: keep the cursor column in view
+    let cur_c = vis.get(t.col).copied();
+    let mut xs = vec![];
+    let mut acc = 0;
+    for &c in &scroll {
+        xs.push(acc);
+        acc += width_of(c) + SEP;
+    }
+    if let Some(cc) = cur_c {
+        if let Some(k) = scroll.iter().position(|&c| c == cc) {
+            let (x0, x1) = (xs[k], xs[k] + width_of(cc) + SEP);
+            if x0 < t.scroll_x {
+                t.scroll_x = x0;
+            } else if x1 > t.scroll_x + avail {
+                t.scroll_x = x1.saturating_sub(avail).min(x0);
+            }
+        } else {
+            // pinned
+        }
+    }
+    let sx = t.scroll_x;
+    // header
+    let mut header: Vec<Span> = vec![];
+    let hstyle = Style::default().fg(header_fg).bg(header_bg).add_modifier(Modifier::BOLD);
+    let mut hx = r.x;
+    for (k, &c) in vis.iter().enumerate() {
+        if !b.columns[c].pinned {
+            continue;
+        }
+        let w = width_of(c);
+        let st = if Some(c) == cur_c { hstyle.add_modifier(Modifier::REVERSED) } else { hstyle };
+        header.push(Span::styled(pad(&b.columns[c].header(), w + SEP), st));
+        hits.cols.push((hx, hx + (w + SEP) as u16, k));
+        hx += (w + SEP) as u16;
+    }
+    let mut hsegs = vec![];
+    for (j, &c) in scroll.iter().enumerate() {
+        let w = width_of(c);
+        if xs[j] + w + SEP <= sx || xs[j] >= sx + avail {
+            continue;
+        }
+        let st = if Some(c) == cur_c { hstyle.add_modifier(Modifier::REVERSED) } else { hstyle };
+        hsegs.push((pad(&b.columns[c].header(), w + SEP), st));
+        let k = vis.iter().position(|&v| v == c).unwrap();
+        let x0 = hx as isize + xs[j] as isize - sx as isize;
+        hits.cols.push((x0.max(hx as isize) as u16, (x0 + (w + SEP) as isize) as u16, k));
+    }
+    let first_skip = scroll
+        .iter()
+        .enumerate()
+        .find(|(j, c)| xs[*j] + width_of(**c) + SEP > sx)
+        .map_or(0, |(j, _)| sx - xs[j]);
+    header.extend(crop(hsegs, first_skip, avail));
+    let used: usize = header.iter().map(|s| s.content.width()).sum();
+    header.push(Span::styled(" ".repeat((r.width as usize).saturating_sub(used)), Style::default().bg(header_bg)));
+    let mut lines = vec![Line::from(header)];
+    hits.header = true;
+    // rows
+    let search = t.search.as_ref().map(|s| &s.re);
+    let highlights: Vec<(fancy_regex::Regex, Color)> = t
+        .highlights
+        .iter()
+        .filter_map(|(p, c)| {
+            let re = fancy_regex::Regex::new(&format!("(?i){}", crate::delimiter::py_regex(p))).ok()?;
+            Some((re, parse_color(c)?))
+        })
+        .collect();
+    let marked: Vec<usize> = t.marks.values().copied().collect();
+    let sm_style = Style::default().fg(sm_fg).bg(sm_bg);
+    for i in t.scroll_y..(t.scroll_y + rows_h).min(n) {
+        let zebra = if i % 2 != 0 { odd_bg } else { even_bg };
+        let is_cur_row = i == t.row;
+        let is_marked = !is_cur_row && marked.contains(&i);
+        let fresh = t.fresh_since.is_some_and(|f| b.row_of(i) >= f) || (b.grouped() && is_fresh_group(b, i, t));
+        let mut spans: Vec<Span> = vec![];
+        let style_for = |c: usize, k: usize, pinned: bool| -> (Style, Style) {
+            let is_cur = is_cur_row && Some(c) == cur_c;
+            if is_cur {
+                let s = Style::default().fg(cursor_fg).bg(cursor_bg).add_modifier(Modifier::BOLD);
+                return (s, s);
+            }
+            let fg = if k % 2 == 1 { odd_fg } else { even_fg };
+            let mut bg = if pinned { fixed_bg } else { zebra };
+            if Some(c) == cur_c && !pinned {
+                bg = header_bg;
+            }
+            if is_marked {
+                bg = mark_bg;
+            }
+            let mut s = Style::default().fg(fg).bg(bg);
+            if fresh {
+                s = s.fg(new_fg);
+            }
+            (s, Style::default().bg(bg))
+        };
+        for (k, &c) in vis.iter().enumerate() {
+            if !b.columns[c].pinned {
+                continue;
+            }
+            let (st, sep) = style_for(c, k, true);
+            let text = b.cell(d, i, c);
+            let w = width_of(c);
+            let mut segs = cell_segments(&text, st, None, sm_style, &highlights);
+            let tw = text.width();
+            segs.push((" ".repeat(w.saturating_sub(tw) + SEP), sep));
+            spans.extend(crop(segs, 0, w + SEP));
+        }
+        let mut segs: Vec<Seg> = vec![];
+        for (j, &c) in scroll.iter().enumerate() {
+            let w = width_of(c);
+            if xs[j] + w + SEP <= sx {
+                continue;
+            }
+            if xs[j] >= sx + avail {
+                break;
+            }
+            let k = vis.iter().position(|&v| v == c).unwrap();
+            let (st, sep) = style_for(c, k, false);
+            let text = b.cell(d, i, c);
+            segs.extend(cell_segments(&text, st, search, sm_style, &highlights));
+            segs.push((" ".repeat(w.saturating_sub(text.width())), st));
+            segs.push(("   ".into(), sep));
+        }
+        spans.extend(crop(segs, first_skip, avail));
+        let used: usize = spans.iter().map(|s| s.content.width()).sum();
+        spans.push(Span::styled(" ".repeat((r.width as usize).saturating_sub(used)), Style::default().bg(zebra)));
+        lines.push(Line::from(spans));
+    }
+    f.render_widget(Paragraph::new(lines), r);
+}
+
+fn is_fresh_group(b: &crate::buffer::Buffer, i: usize, t: &Tab) -> bool {
+    if t.fresh_since.is_none() {
+        return false;
+    }
+    b.view.groups.as_ref().and_then(|g| g.list.get(b.view.order[i] as usize)).is_some_and(|g| g.fresh)
+}
+
+fn pad(s: &str, w: usize) -> String {
+    let sw = s.width();
+    if sw >= w { s.to_string() } else { format!("{s}{}", " ".repeat(w - sw)) }
+}
+
+fn draw_raw(f: &mut Frame, app: &mut App, r: Rect) {
+    let cursor = Style::default().fg(color(app, "cursor_fg")).bg(color(app, "cursor_bg")).add_modifier(Modifier::BOLD);
+    let normal = Style::default().fg(color(app, "col_even_fg")).bg(color(app, "row_even_bg"));
+    let new_fg = color(app, "highlight");
+    let sm = Style::default().fg(color(app, "search_match_fg")).bg(color(app, "search_match_bg"));
+    let App { groups, streams, cur_group, .. } = app;
+    let g = &mut groups[*cur_group];
+    let t = &mut g.tabs[g.cur];
+    let d = &streams[t.stream].data;
+    let Some(b) = t.buf.as_ref() else { return };
+    let n = b.len();
+    let h = r.height as usize;
+    t.row = t.row.min(n.saturating_sub(1));
+    if t.tailing && n > 0 {
+        t.row = n - 1;
+    }
+    if t.row < t.scroll_y {
+        t.scroll_y = t.row;
+    } else if h > 0 && t.row >= t.scroll_y + h {
+        t.scroll_y = t.row + 1 - h;
+    }
+    let c = b.visible().first().copied().unwrap_or(0);
+    let search = t.search.as_ref().map(|s| &s.re);
+    let highlights: Vec<(fancy_regex::Regex, Color)> = t
+        .highlights
+        .iter()
+        .filter_map(|(p, c)| Some((fancy_regex::Regex::new(&format!("(?i){}", crate::delimiter::py_regex(p))).ok()?, parse_color(c)?)))
+        .collect();
+    let mut lines = vec![];
+    for i in t.scroll_y..(t.scroll_y + h).min(n) {
+        let mut st = if i == t.row { cursor } else { normal };
+        if i != t.row && t.fresh_since.is_some_and(|f| b.row_of(i) >= f) {
+            st = st.fg(new_fg);
+        }
+        let text = b.cell(d, i, c);
+        let segs = cell_segments(&text, st, search, sm, &highlights);
+        let mut spans = crop(segs, t.scroll_x, r.width as usize);
+        let used: usize = spans.iter().map(|s| s.content.width()).sum();
+        spans.push(Span::styled(" ".repeat((r.width as usize).saturating_sub(used)), st));
+        lines.push(Line::from(spans));
+    }
+    f.render_widget(Paragraph::new(lines).style(normal), r);
+}
+
+// ------------------------------------------------------------------ status
+
+fn draw_status(f: &mut Frame, app: &App, r: Rect) {
+    let text = crate::statusbar::build(app);
+    f.render_widget(Paragraph::new(to_line(&text, Style::default())), r);
+}
+
+fn draw_toasts(f: &mut Frame, app: &App, r: Rect) {
+    let mut y = r.bottom();
+    let w = (r.width / 2).clamp(20, 60);
+    for t in app.toasts.iter().rev() {
+        let line = to_line(&t.text, Style::default());
+        let inner_w = w.saturating_sub(4) as usize;
+        let text_w = line.width();
+        let rows = text_w.div_ceil(inner_w.max(1)).max(1) as u16;
+        let h = rows + 2;
+        if y < r.y + h {
+            break;
+        }
+        y -= h;
+        let (title, c) = match t.severity {
+            Severity::Info => ("", color(app, "accent")),
+            Severity::Warning => (" warning ", Color::Yellow),
+            Severity::Error => (" error ", Color::Red),
+        };
+        let area = Rect::new(r.right().saturating_sub(w + 1), y, w, h);
+        f.render_widget(Clear, area);
+        let block = Block::default()
+            .borders(Borders::LEFT | Borders::TOP | Borders::BOTTOM | Borders::RIGHT)
+            .border_type(BorderType::Thick)
+            .border_style(Style::default().fg(c))
+            .title(title);
+        f.render_widget(
+            Paragraph::new(line).block(block).wrap(ratatui::widgets::Wrap { trim: false }),
+            area,
+        );
+    }
+}
+
+fn draw_select(f: &mut Frame, app: &App, s: &crate::app::Select, view: Rect) -> Rect {
+    let shown = s.shown();
+    let h = (shown.len() as u16 + 3).min(view.height).max(4);
+    let w = view.width.min(
+        (shown.iter().map(|&i| crate::markup::plain(&s.options[i].0).width()).max().unwrap_or(10).max(s.title.width()) + 6)
+            as u16,
+    );
+    let area = Rect::new(view.x + (view.width - w) / 2, view.y + view.height.saturating_sub(h) / 2, w, h);
+    f.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(color(app, "accent")))
+        .title(format!(" {} ", s.title));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let filter = Line::from(vec![Span::styled("> ", Style::default().fg(color(app, "accent"))), Span::raw(s.filter.clone())]);
+    f.render_widget(Paragraph::new(filter), Rect::new(inner.x, inner.y, inner.width, 1));
+    let list_h = inner.height.saturating_sub(1) as usize;
+    let top = s.sel.saturating_sub(list_h.saturating_sub(1));
+    let mut lines = vec![];
+    for (k, &i) in shown.iter().enumerate().skip(top).take(list_h) {
+        let mut l = to_line(&s.options[i].0, Style::default());
+        if k == s.sel {
+            l = l.style(Style::default().add_modifier(Modifier::REVERSED));
+        }
+        lines.push(l);
+    }
+    f.render_widget(Paragraph::new(lines), Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1)));
+    area
+}
+
+// ------------------------------------------------------------------- help
+
+#[derive(Default, Clone, Debug)]
+pub struct HelpState {
+    pub scroll: usize,
+    pub query: String,
+    pub searching: bool,
+}
+
+pub fn help_lines(app: &App, q: &str) -> Vec<(String, String)> {
+    let q = q.to_lowercase();
+    crate::keymap::DEFAULTS
+        .iter()
+        .map(|(id, _, desc)| {
+            let keys = app.bindings.keys_of(id).iter().map(|k| crate::keymap::display(k)).collect::<Vec<_>>().join(", ");
+            (keys, desc.to_string())
+        })
+        .filter(|(k, d)| q.is_empty() || k.to_lowercase().contains(&q) || d.to_lowercase().contains(&q))
+        .collect()
+}
+
+fn draw_help(f: &mut Frame, app: &App, area: Rect) {
+    let h = app.help.as_ref().unwrap();
+    let a = Rect::new(area.x + 2, area.y + 1, area.width.saturating_sub(4), area.height.saturating_sub(2));
+    f.render_widget(Clear, a);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(color(app, "accent")))
+        .title(" nless help — / to search, esc to close ");
+    let inner = block.inner(a);
+    f.render_widget(block, a);
+    let rows = help_lines(app, &h.query);
+    let kw = rows.iter().map(|(k, _)| k.width()).max().unwrap_or(4).min(24);
+    let mut lines = vec![Line::from(vec![
+        Span::styled("Search: ", Style::default().fg(color(app, "muted"))),
+        Span::raw(h.query.clone()),
+        Span::raw(if h.searching { "▏" } else { "" }),
+    ])];
+    for (k, d) in rows.iter().skip(h.scroll) {
+        lines.push(Line::from(vec![
+            Span::styled(pad(k, kw + 2), Style::default().fg(color(app, "accent")).add_modifier(Modifier::BOLD)),
+            Span::raw(d.clone()),
+        ]));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+pub fn help_key(app: &mut App, key: &str) {
+    let h = app.help.as_mut().unwrap();
+    if h.searching {
+        match key {
+            "escape" | "enter" => h.searching = false,
+            "backspace" => {
+                h.query.pop();
+            }
+            "space" => h.query.push(' '),
+            k if k.chars().count() == 1 => {
+                h.query.push_str(k);
+                h.scroll = 0;
+            }
+            _ => {}
+        }
+        return;
+    }
+    match key {
+        "escape" | "q" | "?" => app.help = None,
+        "/" => h.searching = true,
+        "j" | "down" => h.scroll += 1,
+        "k" | "up" => h.scroll = h.scroll.saturating_sub(1),
+        "ctrl+d" | "pagedown" => h.scroll += 10,
+        "ctrl+u" | "pageup" => h.scroll = h.scroll.saturating_sub(10),
+        "g" => h.scroll = 0,
+        _ => {}
+    }
+}
+
+// ------------------------------------------------------------------ mouse
+
+pub fn on_mouse(app: &mut App, m: MouseEvent) {
+    let hits = HITS.with(|h| h.borrow().clone());
+    let (x, y) = (m.column, m.row);
+    match m.kind {
+        MouseEventKind::ScrollDown => {
+            if let Some(t) = app.cur_tab_mut() {
+                t.row = (t.row + 3).min(t.rows().saturating_sub(1));
+            }
+        }
+        MouseEventKind::ScrollUp => {
+            if let Some(t) = app.cur_tab_mut() {
+                t.row = t.row.saturating_sub(3);
+                t.tailing = false;
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if app.select.is_some() || app.prompt.is_some() || app.help.is_some() {
+                return;
+            }
+            if y == 0 {
+                if x >= hits.help_hint.0 && x < hits.help_hint.1 {
+                    app.run("app.help");
+                }
+                return;
+            }
+            if Some(y) == hits.group_row {
+                if let Some(&(_, _, i)) = hits.groups.iter().find(|(a, b, _)| x >= *a && x < *b) {
+                    app.cur_group = i;
+                }
+                return;
+            }
+            if y == hits.tab_row {
+                if let Some(&(_, _, i)) = hits.tabs.iter().find(|(a, b, _)| x >= *a && x < *b) {
+                    app.groups[app.cur_group].cur = i;
+                }
+                return;
+            }
+            let v = hits.view;
+            if !(y >= v.y && y < v.bottom()) {
+                return;
+            }
+            let raw = app.cur_tab().is_some_and(|t| t.raw());
+            let line = (y - v.y) as usize;
+            let col = hits.cols.iter().find(|(a, b, _)| x >= *a && x < *b).map(|c| c.2);
+            if !raw && line == 0 {
+                if let Some(k) = col {
+                    if let Some(t) = app.cur_tab_mut() {
+                        t.col = k;
+                    }
+                    app.run("buffer.sort");
+                }
+                return;
+            }
+            let Some(t) = app.cur_tab_mut() else { return };
+            let row = t.scroll_y + line - usize::from(!raw);
+            if row >= t.rows() {
+                return;
+            }
+            t.row = row;
+            t.tailing = false;
+            if let Some(k) = col {
+                t.col = k;
+            }
+            let now = Instant::now();
+            let dbl = LAST_CLICK.with(|c| {
+                let prev = c.get();
+                c.set(Some((now, row)));
+                prev.is_some_and(|(t0, r0)| r0 == row && now.duration_since(t0).as_secs_f64() < 0.4)
+            });
+            if dbl {
+                crate::actions::drill_down(app);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Copy text to the clipboard through the terminal (OSC 52).
+pub fn osc52(text: &str) {
+    use std::io::Write;
+    let enc = base64(text.as_bytes());
+    let seq = format!("\x1b]52;c;{enc}\x07");
+    if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
+        let _ = tty.write_all(seq.as_bytes());
+        let _ = tty.flush();
+    }
+}
+
+fn base64(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for ch in b.chunks(3) {
+        let n = (ch[0] as u32) << 16 | (*ch.get(1).unwrap_or(&0) as u32) << 8 | *ch.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if ch.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if ch.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_matches() {
+        assert_eq!(super::base64(b"hello"), "aGVsbG8=");
+        assert_eq!(super::base64(b"hi"), "aGk=");
+        assert_eq!(super::base64(b"abc"), "YWJj");
+    }
+}
