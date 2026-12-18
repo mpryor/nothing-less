@@ -104,7 +104,7 @@ impl LineSplitter {
     }
 }
 
-fn looks_like_json(lines: &[String]) -> bool {
+pub(crate) fn looks_like_json(lines: &[String]) -> bool {
     let Some(first) = lines.iter().map(|l| crate::pyfmt::py_strip(l)).find(|l| !l.is_empty())
     else {
         return false;
@@ -121,7 +121,7 @@ fn looks_like_json(lines: &[String]) -> bool {
 /// `handle_input`'s JSON step: lines that are one JSON document become a
 /// line per object; JSON lines pass as they are.  None: hold the lines,
 /// the document is not complete yet.
-fn json_batch(lines: &mut Vec<String>, eof: bool) -> Option<Vec<String>> {
+pub(crate) fn json_batch(lines: &mut Vec<String>, eof: bool) -> Option<Vec<String>> {
     if crate::pyfmt::json_loads(&lines[0]).is_ok() {
         return Some(std::mem::take(lines));
     }

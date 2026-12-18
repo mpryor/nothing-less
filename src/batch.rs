@@ -86,7 +86,19 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
     if opts.args.output_format == "raw" || opts.args.raw {
         return echo(lines, w);
     }
-    let raw_lines = lines;
+    // a JSON document over many lines (an array, pretty-printed objects)
+    // becomes a line per object, as the TUI's reader regroups it
+    let regrouped;
+    let raw_lines = if matches!(opts.delimiter.as_deref(), None | Some("json"))
+        && crate::input::looks_like_json(lines)
+        && crate::pyfmt::json_loads(&lines[0]).is_err()
+    {
+        let mut held = lines.to_vec();
+        regrouped = crate::input::json_batch(&mut held, true).unwrap_or_else(|| lines.to_vec());
+        &regrouped[..]
+    } else {
+        lines
+    };
     let lines: Vec<&str> = raw_lines.iter().map(|l| crate::pyfmt::py_rstrip_chars(l, &['\n', '\r'])).collect();
     let lines = &lines[..];
     let sample: Vec<&str> = lines.iter().take(20).copied().collect();
