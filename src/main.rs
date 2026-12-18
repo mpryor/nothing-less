@@ -1,8 +1,10 @@
 mod batch;
 mod cli;
+mod config;
 mod delimiter;
 mod expr;
 mod input;
+mod markup;
 mod output;
 mod pyfmt;
 mod store;

@@ -1195,3 +1195,667 @@ State: `numbers=0`, `total=Decimal(0)`, `exact=True`, `minimum`, `maximum`, `pla
 and writes the aggregate texts into `cells[target_position]`.
 
 ---
+## 16. Column type inference and header labels
+
+### 16.1 Rebuild path (`buffer.py:1084-1126 _infer_all_column_types`)
+Input: the rows **after filter, time window and dedup**, before sort. Grouped rows
+include the count cell, so `data_position` indexes them directly.
+1. If there are no rows → return (types stay as they were).
+2. Columns with `effective_type == AUTO` whose `name.lower()` is in
+   `{timestamp, time, date, datetime, ts, created_at, updated_at}` (`buffer.py:1060-1070`)
+   → `detected_type = DATETIME`. Metadata columns are skipped.
+3. For each non-metadata column:
+   - `effective_type != AUTO`: if it is DATETIME and `datetime_fmt_hint is None` →
+     `hint = _detect_datetime_format(first 100 cells)` (§19.3). Done.
+   - else: `detected_type = infer_column_type(first 100 cells)` (§16.3). If DATETIME →
+     hint as above.
+4. `_detect_splittable_columns(rows)` (§16.4).
+
+**Types are sticky.** Inference runs only for columns still AUTO. Once a column is
+NUMERIC/DATETIME/STRING it keeps that type for the life of the buffer. Only the ex-mode
+type reset (`app_exmode.py:748`) or a `type_override` changes it. So **a column's type is
+decided by the first 100 rows of the first rebuild (or incremental inference) that sees
+any rows**. A streaming port must decide types at exactly the same moment, on the same
+sample, or sorts and labels diverge. See §27.
+
+### 16.2 Incremental path (`buffer.py:1180-1233 _infer_column_types_from_displayed`)
+The same rules, but:
+- the sample is `displayed_rows[:100]` — **display order (possibly sorted), visible
+  columns only, render-position indexed**;
+- hidden columns stay AUTO.
+
+### 16.3 `infer_column_type(values, threshold=0.8)` (`dataprocessing.py:322-347`)
+1. `ne = [v for v in values if v.strip()][:100]`. If `len(ne) < 3` → STRING.
+2. `numeric = count(_looks_numeric(v))` — **unstripped**, so `" 5"` is not numeric.
+3. `numeric/len ≥ 0.8` → if `count(_looks_like_epoch(v))/len ≥ 0.8` → DATETIME, else NUMERIC.
+4. Else, if `count(_try_parse_datetime(v) is not None)/len ≥ 0.8` → DATETIME.
+5. Else STRING.
+
+Examples (`tests/test_type_detection.py`, `tests/test_dataprocessing.py`):
+`["1,200","3,400","15"]` → NUMERIC; `["1,2","3,4","12,34"]` → STRING.
+`_looks_like_epoch` (`dataprocessing.py:310-319`): `^\d{10,13}(?:\.\d+)?$` on the stripped
+value, and `1e9 ≤ f < 1e10` or `1e12 ≤ f < 1e13`. 11- and 12-digit numbers are NOT epochs.
+
+### 16.4 Splittable label (`buffer.py:1128-1153`)
+- Probe delimiters `["|", ";", "="]`, minus the buffer's own delimiter if it is a `str`.
+- For each column that is non-metadata, **non-computed**, with effective type STRING or
+  AUTO: take the first 100 cells, keep the non-blank ones (need ≥ 3). If
+  `count(len(v.split(d)) ≥ 2)/len ≥ 0.8` for the first probe `d` that qualifies → add
+  label `"⑃"`.
+- The label is never removed by this function.
+- The displayed-rows variant (`buffer.py:1155-1178`) uses the visible columns' render
+  indexes.
+
+### 16.5 Labels and header text
+- `_update_type_label` (`buffer.py:1049-1058`): remove `#` and `@`; add `#` for NUMERIC,
+  `@` for DATETIME.
+- Header text = `f"{name} {' '.join(labels)}".strip()` (`buffer_columns.py:176-181`).
+- **QUIRK:** `labels` is a Python `set`; the join order of several labels (e.g. `#`
+  and `⑃`) follows set iteration order, which for these one-character strings depends on
+  per-process hash randomization. The Rust port should choose a fixed order. A stable
+  choice is `#`/`@` first, then `⑃`. Exported headers include these labels (§22) —
+  flagged in §27.
+
+---
+
+## 17. Sort keys and sorting
+
+### 17.1 Numeric recognition (`dataprocessing.py:26-46`)
+```
+_NUMERIC_RE = ^[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]+)?)$
+```
+- `_looks_numeric(v)`: non-empty, `v[0] in "0123456789+-."`, and the regex matches.
+  - **QUIRK:** `\d` in the first alternative is Unicode (Arabic-Indic and other digits
+    match), but the thousands alternative uses `[0-9]`.
+  - **QUIRK:** `$` matches before a trailing `"\n"`, so `"5\n"` looks numeric. `to_decimal`
+    would then raise — `Decimal("5\n")` is accepted by Python's Decimal (it strips
+    whitespace), **verify**. Cells are stripped in practice, so this needs a regex
+    delimiter with a trailing newline (§1.3).
+- `to_decimal(v) = Decimal(v.replace(",", ""))` (`dataprocessing.py:44-46`).
+
+### 17.2 `natural_sort_key(v)` (`dataprocessing.py:61-64`)
+`parts = re.split(r"(\d+)", v.lower())` → a tuple with `int(p)` at odd indexes and the
+strings at even indexes. Tuples compare element-wise and always alternate str/int, so
+they are always comparable.
+- **QUIRK:** `"a007"` and `"a7"` give equal keys (stable sort keeps input order).
+- Unicode digits: `int()` accepts them.
+- `str.lower()` is full Unicode lowercasing.
+
+### 17.3 `coerce_sort_key(value, column_type, fmt_hint)` (`dataprocessing.py:434-479`)
+1. `column_type == STRING` → `natural_sort_key(value)`.
+2. `column_type == DATETIME`:
+   - `value == ""` → `BLANK`;
+   - `r = coerce_datetime_sort_key(value, fmt_hint)` (§19.2): a float → `r`;
+   - else `TEXT(value)`.
+3. Otherwise (None/AUTO/NUMERIC):
+   1. `value == ""` → `BLANK`. A whitespace-only value is **not** blank (it becomes TEXT).
+   2. If `value[0] in "0123456789+-."`:
+      - if `","` is in value and `_NUMERIC_RE` matches → remove the commas;
+      - try `int(value)`: success and no `"_"` in value and the last char is not
+        whitespace → **int**;
+      - `ValueError` and `_NUMERIC_RE` matches → `float(value)` (→ float; `"1e999"` → `inf`).
+   3. Else → `TEXT(value)`.
+
+Key ordering (`dataprocessing.py:403-431`):
+- `BLANK < everything else`; BLANK == BLANK.
+- Numbers (int and float compared **exactly** by value, as Python does: int vs float
+  comparison is exact, not via float conversion) < TEXT.
+- TEXT vs TEXT → plain code-point string comparison (`str.__lt__`, case-sensitive).
+- **Python int/float exactness:** `9007199254740993` (int) > `9007199254740992.0` (float).
+  The Rust port must compare an i128/bigint with an f64 exactly (no `as f64`). Ints can be
+  arbitrarily large in Python (`int("1"*400)`); use a bigint or a decimal representation.
+  Test: `"9,007,199,254,740,992" < "9,007,199,254,740,993"` keep their order.
+
+Test orders (`tests/test_dataprocessing.py`, ascending):
+- AUTO/NUMERIC mixed: `["", "-1", ".5", "2.50", "+5", "007", "9", "10", "1e3", "Abc", "abc"]`.
+- Thousands: `["", "-1,000", "900", "1100.5", "1,200", "1,000,000", "12,34", "n/a"]`.
+- Text keys that sort after `"1e308"`: `inf`, `-inf`, `+inf`, `nan`, `-nan`, `1_000`,
+  `1_0.5`, `0x10`, `"5 "`.
+- DATETIME: `["", "2023-12-31", "2024-01-15", "2024-03-01", "n/a", "soon"]`.
+- STRING: `["", "A", "a2", "a10", "b"]`.
+
+### 17.4 Rebuild sort (`buffer.py:979-1037 _sort_rows`)
+1. No sort column, or the column is not found → no sort (return None).
+2. Lazy inference: if the sort column's effective type is AUTO and there are rows → infer
+   from `rows[:100]` (§16.3), update the label, set the hint if DATETIME.
+3. `col_type = effective_type` (AUTO → None); `hint = datetime_fmt_hint`.
+4. `keys = [coerce_sort_key(r[idx], col_type, hint) for r in rows]`.
+5. `order = sorted(range(n), key=keys.__getitem__, reverse=sort_reverse)`.
+   **Python's `sorted` with `reverse=True` is stable: equal keys keep their original
+   (first-seen) order, NOT reversed.** The Rust port must do a stable sort with a reversed
+   comparator — not sort ascending and then reverse.
+6. `rows` are reordered. Return the keys in **ascending** order (reversed if
+   sort_reverse), for bisect.
+7. `ValueError`/`IndexError` → return None (rows unsorted).
+   `TypeError` → `rows.sort(key=raw string at idx, reverse)`; failures ignored; return None.
+
+### 17.5 Incremental helpers (`dataprocessing.py:500-626`)
+- `sorted_tie_range(cells, sort_keys, col, reverse, lookup, n, type, hint)`:
+  - no sort → `(0, n)`;
+  - else `k = coerce_sort_key(str(cells[data_idx]))`; `lo = bisect_left(keys, k)`;
+    `hi = bisect_right(keys, k)`;
+  - reverse → `(len−hi, len−lo)` (keys are ascending; the display is descending).
+- `find_sorted_insert_index` → `hi` of the range (the newest tie goes last, in display order).
+- `update_sort_keys_for_line(data_cells, old_row, …)`:
+  - if there is an old row: `old_key` = the key of `old_row[render_idx]` (the displayed
+    text); `ki = bisect_left`; pop if equal;
+  - then `insort_left(new_key)`.
+  - **QUIRK:** the old key is recomputed from the *displayed* cell. If the display text
+    differed from the data text (it does not today — styling keeps the text), keys would
+    drift.
+
+### 17.6 Merge-sorted streaming (`buffer_streaming.py:898-988`)
+`_can_merge_sorted` (`buffer_streaming.py:898-919`) requires all of: a sort is active,
+not grouped, no time window, no search, not loading, displayed rows exist, and
+`len(sort_keys) == len(displayed_rows)`.
+
+`_merge_sorted_rows`:
+1. Parse the new rows (skips counted as usual).
+2. Compute their keys; stable-sort the new rows by key (reverse with the same stable
+   semantics).
+3. For each new row in order: ascending → position `bisect_right(keys, k)` (after equal
+   keys); reverse → `n − bisect_left(keys, k)` (after equal keys in display order).
+4. Insert them (`_merge_into`, `buffer_streaming.py:84-105`), marked new.
+5. `TypeError` → full rebuild.
+
+**Equivalence to the rebuild:** for equal keys the rebuild keeps raw order (stable), and
+new lines are later in raw order, so "after equal keys" matches in both directions.
+
+---
+
+## 18. Time buckets (`timebucket.py`)
+
+### 18.1 `parse_window(text)` (`timebucket.py:71-93`)
+1. `t = text.strip()`. It must fullmatch `(?:\s*\d+\s*[dhms])+\s*` (IGNORECASE), else
+   WindowError `is not a bucket size`.
+2. `seconds = Σ int(n) × {d:86400, h:3600, m:60, s:1}` (summed over every
+   `(\d+)\s*([dhms])` match).
+3. `< 1` → `at least 1s`. `> 86400` or `86400 % seconds != 0` → `does not divide a day`.
+
+Tests (`tests/test_timebucket.py`):
+- Valid: `"1s"`=1, `"30s"`, `"5m"`=300, `"15M"`=900, `"1h"`, `"1h30m"`=5400, `"90s"`,
+  `" 6 h "`=21600, `"1d"`, `"24h"`=86400.
+- Rejected (does not divide a day): `7m`, `2d`, `25h`, `7s`, `1h1s`, `13m`.
+- Not a size: `""`, `"5"`, `"abc"`, `"5 minutes"`, `"m"`, `"1.5h"`, `"-5m"`.
+- `"0s"` → `at least 1s`.
+
+### 18.2 `format_window(s)` (`timebucket.py:96-103`)
+divmod by d, h, m, s; concatenate the non-zero parts; `""` → `"0s"`. `90` → `"1m30s"`.
+
+### 18.3 `bucket_start(cell, window)` (`timebucket.py:138-200`)
+1. `cell = cell.strip()`; empty → None.
+2. If `cell[0].isdigit()` (Unicode):
+   a. `_EPOCH_RE` fullmatch `(\d{10})(?:\.\d+)?|(\d{10})\d{3}` → `secs = int(group)`.
+      Ms are truncated to seconds, fractions dropped. `start = secs // w × w` →
+      `_dated(UTC datetime(start))` → ends with `"Z"`.
+   b. Else `datetime.fromisoformat(cell)` → `_dated(dt, w)` (§25.7 for the accepted
+      forms).
+   c. Else `_SLASHED_RE` `(\d{4})/(\d{2})/(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:[.,]\d+)?`
+      → a naive datetime (invalid → None).
+   d. Else `_CLF_RE` `(\d{2})/([A-Za-z]{3})/(\d{4}):(\d{2}):(\d{2}):(\d{2})(?: ([+-])(\d{2}):?(\d{2}))?`:
+      - the month comes from `_MONTHS` (`timebucket.py:30-49`, a lowercase lookup; check
+        the table for full names);
+      - the date is validated; the clock is floored (`_floor`: h>23/m>59/s>59 → None);
+      - text `YYYY-MM-DD HH:MM:SS`, plus an offset via `_offset`: h>23 or m>59 → None;
+        `00:00` → `"Z"`; else `±HH:MM`.
+   e. Else None.
+3. Else `_SYSLOG_RE` `([A-Za-z]{3}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2})(?:[.,]\d+)?`:
+   - month lookup; day `1..days_in_month` with **Feb = 29** (`_DAYS_IN_MONTH`,
+     `timebucket.py:52`);
+   - output `"{Mon} {DD:02} {clock}"` with the capitalized month name.
+4. Else None.
+
+`_dated(dt, w)` (`timebucket.py:121-135`):
+- `"{Y:04}-{M:02}-{D:02} {floor(h,m,s)}"`;
+- with an offset: `0` → `+"Z"`; else `±HH:MM`, plus `:SS` if there are offset seconds.
+- The date is NOT shifted (flooring happens within the local wall-clock day, which works
+  because `w` divides a day).
+
+Cases (`tests/test_timebucket.py`), at w=300 / w=86400:
+- `"2026-03-09 14:07:31"` → `"2026-03-09 14:05:00"` / `"2026-03-09 00:00:00"`.
+  A `T` separator, `.250` and `,250` fractions give the same.
+- `Z` → `"…14:05:00Z"`; `+00:00` → `Z`; `+02:00` is kept;
+  `"…23:59:59-05:30"` → `"…23:55:00-05:30"`.
+- Date only → `00:00:00`. The slashed form works.
+- CLF `+0200` → `+02:00`; a lowercase month with `+0000` → `Z`; no offset → none.
+- Epoch seconds, fractional seconds and ms → UTC `Z`.
+- Syslog `"Mar  9 14:07:31"` → `"Mar 09 14:05:00"`; `"feb 29 23:59:59"` → `"Feb 29 23:55:00"`.
+- Surrounding blanks are ignored.
+- None: `""`, `"   "`, `"hello"`, `"200"`, `"14:07:31"`, `"2026-02-30 10:00:00"`,
+  `"2026-03-09 24:00:01"`, `"2026/02/30…"`, `"2026/03/09 14:61:00"`, `"31/Feb/2026…"`,
+  `"09/Foo/…"`, hour 25, offset `+9900`, `"Feb 30 10:00:00"`, `"Foo 10…"`,
+  `"Mar 10 10:00:61"`, `"Mar 10"`, `"12345678901"` (11 digits), `"177306525112"` (12),
+  `"2026-03-09 14:07:31 and more"`.
+- Independent of the machine's TZ.
+
+In expressions: `bucket(time,'5m')` has kind text; unparseable → None (→ `""` as text);
+`bucket(time,'1h') == '2026-03-09 14:00:00Z'` matches a cell `"1773065251"`.
+
+---
+
+## 19. Datetime parsing and formatting (`dataprocessing.py:84-293`)
+
+### 19.1 `_try_parse_datetime(v)` (`dataprocessing.py:100-126`)
+1. `s = v.strip()`; empty → None.
+2. `_EPOCH_RE ^\d{10,13}(?:\.\d+)?$` matches → `f = float(s)`:
+   - `1e9 ≤ f < 1e10` → `datetime.fromtimestamp(f)` (**local time, naive**);
+   - `1e12 ≤ f < 1e13` → `fromtimestamp(f/1000)`;
+   - other magnitudes fall through.
+3. `datetime.fromisoformat(s)` (§25.7).
+4. `strptime` with each of `_DATETIME_FORMATS` in order (`dataprocessing.py:84-95`):
+   `%Y-%m-%d %H:%M:%S`, `%Y-%m-%d %H:%M:%S,%f`, `%Y-%m-%d %H:%M:%S.%f`,
+   `%d/%b/%Y:%H:%M:%S %z`, `%b %d %H:%M:%S`, `%Y/%m/%d %H:%M:%S`, `%m/%d/%Y`,
+   `%d/%m/%Y`, `%Y/%m/%d`, `%b %d, %Y`.
+   - **Ambiguous `01/02/2024` is month/day** (the first format wins).
+   - Syslog (`%b %d %H:%M:%S`) gives year 1900 → replaced with the **current year**.
+     **QUIRK:** `"Feb 29 …"` fails to parse (1900 is not a leap year, so strptime raises
+     before the year patch).
+   - `strptime` semantics: `%d`/`%m`/`%H` accept 1 or 2 digits; `%b` is case-insensitive
+     English (C locale); `%f` takes 1–6 digits; `%z` takes `±HHMM`, `±HH:MM`, `Z`; leading
+     and trailing whitespace is not allowed — except that strptime does allow whitespace
+     to match a single space in the format — **verify**.
+5. None.
+
+### 19.2 `coerce_datetime_sort_key(v, hint)` (`dataprocessing.py:350-397`)
+1. Empty or whitespace → return `v` (not a float).
+2. `s = v.strip()`.
+3. `hint == "epoch"` → the epoch rule (seconds, or ms/1000) if `_EPOCH_RE` matches and
+   it is in range.
+4. Another hint → `strptime(s, hint)` (with the syslog year patch) → `.timestamp()`.
+5. Epoch detection (as 3).
+6. `fromisoformat(s).timestamp()`.
+7. Each of `_DATETIME_FORMATS` → `.timestamp()`.
+8. Else return `v`.
+
+**`.timestamp()` on a naive datetime interprets it in the machine's local timezone**
+(including DST, and ambiguous or non-existent local times per Python's `fold=0` rules).
+Aware datetimes (with an offset) are exact. The Rust port must use the system local
+timezone the same way. The order of naive timestamps is unaffected except across DST
+transitions; time windows (§13) and `epoch` formatting are affected.
+
+### 19.3 `_detect_datetime_format(values, threshold=0.7)` (`dataprocessing.py:131-170`)
+1. `ne = [v.strip() for v in values if v.strip()][:100]`; fewer than 3 → None.
+2. If the fraction parsed by `fromisoformat` is ≥ 0.7 → None (no hint needed).
+3. If the fraction matching `_EPOCH_RE` is ≥ 0.7 → `"epoch"`.
+4. The first format in `_DATETIME_FORMATS` with a strptime success fraction ≥ 0.7 → that
+   format.
+5. None.
+
+### 19.4 `format_datetime_value(value, src_hint, target)` (`dataprocessing.py:229-293`)
+1. `s = value.strip()`; empty → return `value`.
+2. `parse_tz_and_format(target)` (`dataprocessing.py:213-227`):
+   `parts = target.strip().split(None, 1)`. If there are 2 parts and `">"` is in
+   `parts[0]` → `(src or None, dst or None, parts[1])`. Else `(None, None, target)`.
+3. `_resolve_tz(name)` (`dataprocessing.py:199-211`): aliases (case-insensitive) EST →
+   America/New_York, PST → America/Los_Angeles, CST → America/Chicago, MST →
+   America/Denver; else `ZoneInfo(name)`; invalid → None (silently no conversion).
+4. Parse: hint `"epoch"` → in range → `fromtimestamp` (local, naive); another hint →
+   strptime (+ syslog year); then fall back to `_try_parse_datetime`. Failure → return
+   `value`.
+5. `src_tz` and naive dt → `replace(tzinfo=src_tz)`. `dst_tz` → `astimezone(dst_tz)`
+   (a naive dt is treated as local time).
+6. Output:
+   - `"epoch"` → `str(int(dt.timestamp()))`;
+   - `"epoch_ms"` → `str(int(dt.timestamp() × 1000))` — truncation toward zero, float
+     multiplication;
+   - `"iso"` → `dt.isoformat()` (`YYYY-MM-DDTHH:MM:SS[.ffffff][+HH:MM]`);
+   - `"relative"` → `_format_relative_time` (§19.6);
+   - else `dt.strftime(fmt)` (C strftime on glibc; `%-d` etc. work on Linux).
+   - `ValueError`/`OSError` → `value`.
+
+### 19.5 CLI `--format-timestamp "col -> fmt"` (`buffer.py:1235-1251`)
+- It must contain `" -> "`; split once.
+- The column name is matched exactly (no case folding). An empty fmt → ignored.
+- Sets `datetime_display_fmt` on the first matching column if it is unset. It then takes
+  effect through `split_line` post-processing (§9.4) and makes the buffer "computed".
+
+### 19.6 `_format_relative_time(dt)` (`dataprocessing.py:177-196`)
+`now` is aware in dt's tz, or naive local. `secs = (now − dt).total_seconds()`:
+- `< 0` → `"in the future"`
+- `< 60` → `f"{int(secs)}s ago"`
+- `< 3600` → `f"{secs//60}m ago"`
+- `< 86400` → `"{h}h{m}m ago"`, or `"{h}h ago"` when m = 0
+- `< 365 days` → `"{d}d ago"`
+- else `"{y}y ago"` (365-day years)
+
+**Time-dependent**: the output changes with the wall clock.
+
+---
+
+## 20. Arrival cell
+
+### 20.1 `format_arrival(ts)` (`dataprocessing.py:723-732`)
+`time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + "." + f"{int(ts % 1 * 1000):03d}"`.
+UTC, milliseconds **truncated** (not rounded), with float arithmetic:
+`ts % 1 * 1000` can give `999.9999` → `999`. The Rust port must compute
+`floor(frac(ts) × 1000)` with the same f64 operations (`ts % 1.0` then `× 1000.0`, then
+truncation). No `Z` suffix.
+
+### 20.2 `_batch_arrivals(arrivals, n)` (`buffer_streaming.py:490-500`)
+- `arrivals` None or empty → `[time.time()] × n`;
+- `n > len(arrivals)` → `[arrivals[-1]] × n`;
+- else `arrivals[-n:]` (the last n).
+
+### 20.3 Use
+- The `_arrival` cell is appended to every parsed row, after the split (§12.4).
+- Filters, sorts and expressions can use it.
+- Accounting cannot recount arrival-dependent filters unless the arrivals were recorded
+  (§24).
+
+---
+
+## 21. Search and highlighting (styling only — never changes the text)
+
+### 21.1 `highlight_search_matches(rows, term, fixed_columns, row_offset, style="reverse")` (`dataprocessing.py:629-655`)
+- For each row, each cell at column index `≥ fixed_columns` (the count of pinned+visible
+  columns):
+  - `spans = _match_spans(term, cell)` = all **non-empty** `finditer` matches;
+  - if any → the cell becomes a StyledCell with those spans; the match `(row_offset+r,
+    col)` is recorded.
+- Pinned columns are **not searched**. The search regex is compiled by the app (IGNORECASE
+  — **verify** the exact flags in app.py).
+- Matches feed "next/prev match" navigation. The order is row-major, then column.
+
+### 21.2 `highlight_regex_patterns(rows, highlights, visible_columns)` (`dataprocessing.py:686-713`)
+- Whole-row highlights first: for each row where the pattern `search`es any cell (**verify**
+  the exact test), every **non-empty** cell gets span `(0, len, color)`.
+- Then per-column highlights: on the cell's own text, `_match_spans`. A column highlight
+  only applies if that column is visible.
+- `Highlight` (`types.py:240-275`): colors map from `HIGHLIGHT_COLORS`.
+
+### 21.3 StyledCell (`cellstyle.py:22-90`)
+A `str` subclass with a base style and spans. `str(cell)` is the text. "New" (green)
+marking (`buffer.py:1857-1874`) uses `with_base`. **The text is never altered.**
+Exports and accounting use the text.
+
+---
+
+## 22. Output / export (`operations.py:138-230`)
+
+- `headers = _get_visible_column_labels()` — **QUIRK: includes the type labels**, e.g.
+  `"age #"`, `"ts @"`, `"path ⑃"`.
+- `rows = [[str(c) for c in row] for row in displayed_rows]` — visible columns in render
+  order, the displayed order.
+- Formats:
+  - **csv** (default) / **tsv**: `csv.writer(fd, delimiter="," or "\t")`, default dialect
+    `excel`:
+    - QUOTE_MINIMAL (quote a field containing the delimiter, `"`, `\r` or `\n`; inner
+      `"` doubled);
+    - **line terminator `"\r\n"`**;
+    - the header row first.
+  - **json**: one object per line: `json.dumps(dict(zip(headers, row)))`. ensure_ascii;
+    `", "`/`": "` separators. Duplicate header labels collapse (the last value wins, at the
+    first key's position). All values are strings.
+  - **raw**: `"\t".join(row) + "\n"`, no header.
+  - **markdown**: column widths = max(len(header), len(cells)) in code points;
+    `"| " + " | ".join(h.ljust(w)) + " |\n"`; the separator row is dashes of width w; the
+    rows likewise. No escaping of `|`.
+  - **html**: `<table>`, `<thead><tr><th>…`, `<tbody>`, `<tr><td>…`. **No HTML escaping.**
+- `_infer_output_format(path)` (`operations.py:199-212`): by extension, case-insensitive:
+  - `.json`/`.jsonl` → json; `.tsv` → tsv; `.csv` → csv; `.txt`/`.log` → raw;
+  - `.md`/`.markdown` → markdown; `.html` → html; else csv.
+- `-` → stdout (after the app exits, waiting up to 30 s). `BrokenPipeError` is swallowed.
+
+---
+
+## 23. Column statistics (`operations.py:232-360`)
+
+`compute_column_aggregations(buf, column_index, column)`:
+1. `values = [str(row[i]) for row in displayed_rows if i < len(row)]`; none → None.
+2. `parts = ["Count: {total:,}", "Distinct: {len(set(values)):,}"]`.
+3. DATETIME column:
+   - parse each value with `_try_parse_datetime`;
+   - Earliest and Latest = the original strings at the first index of min and max;
+   - `"({n:,} non-date skipped)"` if some values did not parse.
+   - **QUIRK:** mixing aware and naive datetimes raises `TypeError` in `min()`.
+4. Otherwise `numeric_statistics(values)` (`operations.py:244-269`):
+   - `_looks_numeric` (no strip) → `to_decimal`;
+   - `total` = sum at prec 200; `total_exact` = no Inexact flag;
+   - `mean = total / n` at prec 50;
+   - `places` = max(max(−exponent, 0));
+   - min/max via Python min/max (the first among equals).
+   - Output parts:
+     - `"Sum: " + format_statistic(total, exact)`
+     - `"Avg: " + format_average(stats)`
+     - `"Min: " + format_statistic(min)`, `"Max: " + format_statistic(max)`
+     - `"({n:,} non-numeric skipped)"`.
+5. Join with `" | "`.
+
+`format_statistic(v, exact)` (`operations.py:272-278`): if `v` is non-zero and
+`not −30 < adjusted < 30` → `f"{v.normalize():E}"`; else `f"{v:,f}"` (comma thousands).
+Prefix `"≈"` if not exact.
+
+`format_average` (`operations.py:301-308`): `rounded = round_average(mean, places)`;
+exact iff `total_exact and rounded == mean`.
+
+---
+
+## 24. Row accounting (`accounting.py`)
+
+The "does it reconcile" feature recounts the view from the source lines. Every source
+line goes into exactly one bucket: preamble, header, parse (not parsed), filter (per
+filter), time_window (unverified), or in the view (rows, or groups for grouped views).
+
+- Constants: `MAX_EXAMPLES = 3`, `EXAMPLE_WIDTH = 120` (examples are cut to 119 chars +
+  `"…"`, after `rstrip("\r\n")`), `MAX_GROUP_DIFFS = 5`, `HEADER_SEARCH_LINES = 1000`,
+  `LOCK_TIMEOUT_S = 2.0` (`accounting.py:51-55`).
+- Sources (`accounting.py:58-60`):
+  - `input` — the original lines;
+  - `parent` — the rows of the parent view;
+  - `view` — only what this view holds.
+- `_strip_non_data` (`accounting.py:284-336`). For input sources:
+  - remove the preamble if segment 0 starts with it;
+  - for headered delimiters (a `str`, not raw/json), remove the first line whose
+    `.strip()` equals the header, searched within the first 1000 lines of each segment
+    (merged sources each have a header);
+  - not found in segment 0 → a note.
+- `_recount` (`accounting.py:349-700`):
+  1. json + flattening → a note; arrivals become shared if the document arrived at once.
+  2. `expected` = the number of non-metadata, non-aggregate columns.
+     `shift = 1` if there is a count column.
+  3. Filters on metadata columns, any-column filters with metadata on screen, and filters
+     using arrival without recorded arrivals → **unverified**. Any time window → unverified.
+  4. Per data line:
+     - `split_line` (the **slow path**, not the fast strategies — see §26.4);
+     - a parse error or count mismatch → unparsed (blank lines counted separately; up to 3
+       examples);
+     - append arrival if used;
+     - the first rejecting filter (`adjust_for_count=True`, any-column skip = the arrival
+       index) → a filter drop, and "not evaluated" if the expr is None for that row;
+     - kept → expr-column empties noted; regex extracts that did not match noted;
+     - group key counted, aggregates accumulated.
+  5. Compare: shown rows vs expected (rows or groups); the sum of counts vs kept; live
+     group counts vs recount (sorted key diffs, first 5, then `"; and N more"`); aggregate
+     cells vs recount.
+  6. Result dict: `source`, `steps` (each with step, detail, rows_in, rows_out,
+     dropped, …), `expected`, `shown`, `reconciles` (True/False/None), `problems`,
+     `unverified`, `notes`, optionally `aggregates`.
+- `account()` (`accounting.py:713-753`): up to 3 attempts, 0.25 s apart, while the input
+  is in flux. "Settled" = not busy and the source line count is unchanged → report a
+  failure. Surplus problems on two attempts → a failure. Else → unverified
+  (`"input was still arriving while counting (…)"`).
+- `summary()` (`accounting.py:801-812`):
+  - `"✓ reconciles: view shows {what}"`
+  - `"✗ DOES NOT RECONCILE: " + "; ".join(problems)`
+  - `"? not verified ({what}): " + "; ".join(unverified)`
+  - where `what` = `"N row(s)"`, or `"N group(s), counts sum to M"` with `{:,}` formatting.
+- Test messages (`tests/test_expr.py:436-546`):
+  - `"6 of them could not be evaluated"`;
+  - `"6 rows could not be evaluated and were left out"` (severity warning);
+  - shown `{"rows": 1, "sum_of_counts": expected}`; `"added by nless"`.
+
+The accounting module is a second implementation of the pipeline used as a witness. The
+Rust port should keep it **independent** of the live path (the same split function, a
+separate loop) so it can still catch bugs.
+
+---
+
+## 25. Python quirks the port must emulate
+
+### 25.1 Ordering and ties
+- `max(set(xs), key=xs.count)`: on a tie, the winner depends on set iteration order. For
+  small ints CPython's set order is ascending by value → **the smallest count wins**. Used
+  in delimiter inference (§3.3), `find_header_index` (§5.2) and `detect_space_max_fields`
+  (§4.6).
+- `max(dict, key=…)` → the first inserted wins on a tie (log-format voting §6.3,
+  `_majority_sample` §12.7).
+- `sorted(..., reverse=True)` is stable and keeps the original order of equal elements
+  (§17.4).
+- `list.sort` (stable) by score, descending, for log-format candidates.
+
+### 25.2 Strings and regex
+- `str.strip()`/`split()` with no argument use Unicode whitespace: includes `\x1c-\x1f`,
+  `\x85`, `\xa0`, `\u1680`, `\u2000-\u200a`, `\u2028`, `\u2029`, `\u202f`, `\u205f`,
+  `\u3000`, plus ASCII `\t\n\v\f\r `. Note `\u200b` is NOT whitespace.
+- `re`: `\d` = Unicode decimal digits (`Nd`); `\w` = Unicode word chars;
+  `\s` = Unicode whitespace; `$` matches at the end or before a final `\n`;
+  `.` excludes `\n` only; `re.IGNORECASE` uses simple case folding.
+- `str.lower()`/`upper()` use full Unicode mappings (`ß` → `SS`; `İ`.lower() is 2 code
+  points).
+- `str.isdigit()` is true for more than `Nd` (superscripts `²`). Used in `bucket_start`
+  (§18.3), `_token_shape` and `round_digits`. `int("²")` fails, so in `round_digits` the
+  `isdigit` check passes and then `int()` raises `ValueError` — an uncaught exception path.
+  Edge case.
+- `expandtabs()` with tab size 8; the column resets at `\n` and `\r`.
+- `len()` counts code points; the Rust port must not use byte lengths for the column
+  position logic (§4.3, §4.4), score averages (§3.2), markdown widths, or example cutting.
+
+### 25.3 Numbers
+- `int(s)` accepts surrounding whitespace, `+`/`-`, `_` separators between digits, and
+  Unicode digits. `float(s)` additionally accepts `inf`, `infinity`, `nan` (any case,
+  signed), exponents, and `_`.
+- `Decimal(s)` accepts surrounding whitespace, `Infinity`, `NaN`, `sNaN`, and Unicode digits.
+- `int` vs `float` comparisons are exact (§17.3).
+- `str(float)` is the shortest repr: `1e+16`, `1.5e-07`, `100.0`, `inf`, `nan`.
+- Decimal formatting: `f"{d:f}"` keeps the exponent's places (`Decimal("4.00")` →
+  `4.00`; `Decimal("1E+2")` → `100`); `f"{d:E}"` after `normalize()` gives `1E+300`;
+  `f"{d:,f}"` adds commas to the integer part.
+
+### 25.4 csv module (reader, default dialect, non-strict)
+See §8.3. Also:
+- `field_size_limit` is 131072 → `csv.Error`;
+- `next()` on an empty string → `StopIteration` (no rows), which `split_csv_row` catches →
+  `"".split(",")` = `[""]`;
+- a lone `\r` inside an unquoted field → `csv.Error` "new-line character seen in unquoted
+  field" (**verify**; it is possible only via a pipe with a `\r` already normalized, so
+  likely unreachable).
+
+### 25.5 json module
+- `json.loads` accepts `NaN`, `Infinity` and `-Infinity`; numbers too large for a float →
+  `inf`; big ints exact; duplicate keys → the last value wins, at the first key's position.
+- Leading/trailing whitespace is allowed; no BOM (stripped earlier).
+- `json.dumps`: `ensure_ascii=True` → `\uXXXX` with surrogate pairs; float repr; `NaN` →
+  `NaN`; separators `", "`/`": "`.
+
+### 25.6 Columnar (Polars) parity
+`columnar.py`/`buffer_columnar*.py` replace the row path for large inputs (≥ thresholds:
+`DEFERRED_REBUILD_THRESHOLD`, `STREAMING_CHUNK_SIZE`, and the columnar-specific limits).
+The commit history (`e76ec0e`, `33cfcb7`, `0912e59`, `b6e0bf4`, `b003078`) shows it is
+meant to match the row path exactly, and `tests/test_streaming.py` and the reconcile tests
+check parity. The Rust port should implement **only the row semantics in this spec**,
+with Rust-native speed. Differences found in Python's columnar path are Python bugs, not
+spec.
+
+### 25.7 `datetime.fromisoformat` (Python 3.13)
+- Accepts:
+  - `YYYY-MM-DD`, `YYYYMMDD`, ISO week dates `2024-W01-1`, ordinal dates **no**
+    (`"2024-015"` rejected — **verified earlier**);
+  - any single non-digit separator character between date and time;
+  - time `HH`, `HH:MM`, `HH:MM:SS`, `HHMMSS`, fractions of 1–6+ digits with `.` or `,`
+    (7+ digits accepted and truncated);
+  - `Z`, `±HH`, `±HH:MM`, `±HHMM`, `±HH:MM:SS(.ffffff)`; a space before Z/offset accepted
+    (**verified earlier**).
+- Rejects: `T24:00:00`, `"2024-01"`, `"2024"`, `"UTC"` suffixes, full-width digits.
+- The Rust port needs a hand-written parser matching this exactly. Test it against a
+  corpus generated from Python.
+
+### 25.8 Hash randomization
+- `unique_column_names` set order (no effect on results).
+- Label join order (§16.5) — **affects header text and export headers**.
+- `field_{hash(shape) % 10000}` names in inferred log patterns (§6.3) — **affects column
+  names**.
+- `hash(frozenset(...))` in the accounting fingerprint (internal only).
+
+### 25.9 Local time and the wall clock
+- `fromtimestamp` and naive `.timestamp()` use the local TZ (§19).
+- The syslog year is the current year.
+- Relative time (§19.6), rolling windows (§13), and `ts or time.time()` (§12.4).
+
+---
+
+## 26. Known bugs (verified) — decide: port as-is or fix
+
+1. **Empty column name + any computed column drops every row** (§9.6).
+   `delimiter.py:128-241` iterates every column. A plain column's `col_ref ""` resolves to
+   a column named `""`. Verified output `['y','x y','y','1-2','y','2','y']`.
+   Fix: only process computed columns in that loop.
+2. **JSON keys containing `.`** break JSON-extracted columns (§9.2): `json_ref.split(".")`
+   cannot tell a key's dot from a path separator. The ref column is not found → a short
+   row → the row is dropped. Verified `['{"x": 1}','2']` for 3 columns.
+   Fix: store the ref column and the key path separately.
+3. **A non-dict JSON line raises `AttributeError`** in `split_line` (`delimiter.py:73-77`):
+   `[1,2]`, `42`, `"s"`, `null`. It is not in `_SKIPPED_LINE_ERRORS`, so it propagates out
+   of the parse loops. **Where it is finally caught is unknown** (probably a worker-thread
+   exception handler). The lines may be lost from the view without being counted as
+   skipped, or the update may abort. Accounting's `_PARSE_ERRORS` also lacks it, so the
+   recount may crash. Recommended port behaviour: treat it as a parse failure (skipped,
+   counted) — and confirm with the coordinator.
+4. **Two CSV parsers disagree on oversized quoted fields** (> 131072 chars):
+   `split_csv_row` falls back to `split(",")` (a mis-split row, usually then a count
+   mismatch → skipped). The fast path raises `csv.Error` → skipped. The results usually
+   agree (skipped), but a fallback split that happens to give the right count makes a
+   **wrong row** on the slow path (used when computed columns exist, and by accounting).
+   Recommended: implement one CSV parser with no field-size limit, and decide the policy
+   explicitly.
+5. **Merge mode + computed columns read the wrong cells** (§9.1). A pinned `_source` at
+   the end of the data order is counted in `count_metadata`. Verified: columns
+   `a, b, b-1(split b on '-'), _arrival, _source(pinned)` on `"x,1-2"` → `['x','x','1-2']`
+   instead of `['x','1-2','1']`. **Silently wrong values.** Fix: count only metadata
+   columns whose data_position is before the data (i.e. `count`).
+6. **Duplicate-name de-duplication can collide** (§7.2): `["x","x","x_2"]` →
+   `["x","x_2","x_2"]`; name lookups then go to the later column.
+7. **Auto-switch keeps stale `column_positions`/`max_fields`** (§12.7).
+8. **`_parse_duration` accepts `inf`/`nan`/negative numbers** (§13.1) → nonsense windows.
+9. **A grouped placement failure is counted as skipped while its line stays in raw_rows**
+   (§14.4).
+10. **`ts or time.time()`**: an arrival timestamp of exactly 0.0 becomes "now" (§12.4).
+11. **Syslog `Feb 29`** cannot parse in `_try_parse_datetime`/sort keys (year 1900), but
+    the time bucket accepts it (§19.1 vs §18.3).
+12. **Exported headers include type labels** (`age #`) (§22) — probably unintended for CSV
+    round-trips.
+13. **Aggregates/min can print `-0`** (§15.6).
+
+---
+
+## 27. Open questions (not resolved from source; verify against Python before finalizing)
+
+1. **Where is `AttributeError` from non-dict JSON caught**, and what happens to the batch?
+   (§26.3)
+2. **Regex delimiters with unnamed groups**: columns come from `groupindex` (named only),
+   but cells come from `m.groups()` (all groups). Every line mismatches → all skipped?
+   Probably rare (log-format patterns use only named or non-capturing groups) but
+   user-typed patterns might not. Verify.
+3. **File-mode trailing `"\n"`** under regex delimiters and raw/accounting: confirm that no
+   path shows or compares the `\n` (e.g. a pattern `(?P<a>.*)\s(?P<b>.*)$`, or `\s*$`
+   patterns).
+4. **`_filter_lines` and arrival alignment**: the arrivals for a batch are taken as the
+   last n after filtering. If filtered lines are in the middle, later lines inherit earlier
+   arrival times. Check `buffer.py:678-724` against `buffer_streaming.py:560-600` for how
+   the arrivals are filtered in parallel.
+5. **Arrival-mode time window after compaction** (§13.4): confirm that the row index maps
+   to the right arrival once parse-failed rows are moved to the end of raw_rows.
+6. **Type inference timing** (§16.1/16.2): the incremental path samples displayed (possibly
+   sorted) rows; the rebuild samples unsorted rows. The first one to run fixes the type.
+   The port must reproduce the same trigger points, or accept a documented difference.
+7. **Label order** (§16.5) and **inferred-log-pattern field names** (§6.3) are
+   nondeterministic in Python. Pick a deterministic rule and accept the divergence.
+8. **Exact regex flags** for `f` filters, `/` search, `-f` CLI filters, and highlight
+   patterns (IGNORECASE or not, and smart case?) — defined in app.py / app_filters, outside
+   the files read for this spec.
+9. **`check_group_aggregate` details** (`aggregates.py:194-210`) and the exact
+   pivot-reveal rules for aggregate columns on new data.
+10. **Python 3.13 `strptime` whitespace handling** and `%b` locale — confirm the C locale
+    is assumed.
+11. **Columnar path parity** in edge cases (quoted CSV with embedded newlines that Polars
+    may parse differently, the oversized-field policy, Unicode whitespace in
+    `str.strip_chars`). Treat the row path as the source of truth.
