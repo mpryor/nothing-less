@@ -47,6 +47,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     app.size = (area.width, area.height);
     let mut hits = Hits::default();
+    // Textual paints its own background and text color under everything
+    crate::textual::fill(f.buffer_mut(), area);
     let mut y = area.y;
     // title bar
     draw_title(f, app, Rect::new(area.x, y, area.width, 1), &mut hits);
@@ -70,6 +72,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
         hits.prompt = Some(r);
     }
+    // NlessSelect docks at the bottom: its log, then its Input
+    let mut select_area = None;
+    if app.select.is_some() {
+        let h = (crate::textual::LOG_ROWS as u16 + 2 + crate::prompt::INPUT_HEIGHT).min(bottom.saturating_sub(y));
+        bottom -= h;
+        select_area = Some(Rect::new(area.x, bottom, area.width, h));
+    }
     let view = Rect::new(area.x, y, area.width, bottom.saturating_sub(y));
     hits.view = view;
     if app.groups.is_empty() {
@@ -90,8 +99,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     draw_status(f, app, Rect::new(area.x, status_y, area.width, 1));
     draw_toasts(f, app, Rect::new(area.x, y, area.width, status_y.saturating_sub(y)));
-    if let Some(s) = &app.select {
-        hits.select = Some(draw_select(f, app, s, view));
+    if let (Some(s), Some(r)) = (&app.select, select_area) {
+        hits.select = Some(draw_select(f, app, s, r));
     }
     crate::screens::draw_getting_started(f, app, area);
     if app.help.is_some() {
@@ -251,7 +260,7 @@ fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
         let w = (num.width() + label.width()) as u16;
         hits.tabs.push((x, x + w, i));
         let cur = i == g.cur;
-        let st = if cur { Style::default().add_modifier(Modifier::BOLD) } else { Style::default().fg(color(app, "muted")) };
+        let st = if cur { Style::default().fg(crate::textual::FG) } else { Style::default().fg(crate::textual::DISABLED) };
         spans.push(Span::styled(num, Style::default().fg(accent)));
         spans.push(Span::styled(label, st));
         if cur {
@@ -262,8 +271,9 @@ fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
     }
     hits.tab_row = r.y;
     f.render_widget(Paragraph::new(Line::from(spans)), Rect::new(r.x, r.y, r.width, 1));
-    let bg = Style::default().fg(color(app, "muted")).add_modifier(Modifier::DIM);
-    let under = underline_bar(r.width as usize, hl, Style::default().fg(accent), bg);
+    // Textual's own Tabs colors, whatever the nless theme
+    let bg = Style::default().fg(Color::Rgb(0x26, 0x26, 0x26));
+    let under = underline_bar(r.width as usize, hl, Style::default().fg(crate::textual::PRIMARY), bg);
     f.render_widget(Paragraph::new(Line::from(under)), Rect::new(r.x, r.y + 1, r.width, 1));
 }
 
@@ -428,6 +438,8 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
     let new_fg = theme_style("highlight");
     let height = r.height as usize;
     let rows_h = height.saturating_sub(1);
+    // Python highlights a column only while the naming wizard asks about it
+    let naming = app.naming.is_some();
 
     let App { groups, streams, cur_group, .. } = app;
     let g = &mut groups[*cur_group];
@@ -484,7 +496,7 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
             continue;
         }
         let w = width_of(c);
-        let st = if Some(c) == cur_c { hstyle.add_modifier(Modifier::REVERSED) } else { hstyle };
+        let st = if naming && Some(c) == cur_c { hstyle.add_modifier(Modifier::REVERSED) } else { hstyle };
         header.push(Span::styled(pad(&b.columns[c].header(), w + SEP), st));
         hits.cols.push((hx, hx + (w + SEP) as u16, k));
         hx += (w + SEP) as u16;
@@ -495,7 +507,7 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
         if xs[j] + w + SEP <= sx || xs[j] >= sx + avail {
             continue;
         }
-        let st = if Some(c) == cur_c { hstyle.add_modifier(Modifier::REVERSED) } else { hstyle };
+        let st = if naming && Some(c) == cur_c { hstyle.add_modifier(Modifier::REVERSED) } else { hstyle };
         hsegs.push((pad(&b.columns[c].header(), w + SEP), st));
         let k = vis.iter().position(|&v| v == c).unwrap();
         let x0 = hx as isize + xs[j] as isize - sx as isize;
@@ -507,8 +519,7 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
         .find(|(j, c)| xs[*j] + width_of(**c) + SEP > sx)
         .map_or(0, |(j, _)| sx - xs[j]);
     header.extend(crop(hsegs, first_skip, avail));
-    let used: usize = header.iter().map(|s| s.content.width()).sum();
-    header.push(Span::styled(" ".repeat((r.width as usize).saturating_sub(used)), Style::default().bg(header_bg)));
+
     let mut lines = vec![Line::from(header)];
     hits.header = true;
     // rows
@@ -530,9 +541,9 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
                 let s = Style::default().fg(cursor_fg).bg(cursor_bg).add_modifier(Modifier::BOLD);
                 return (s, s);
             }
-            let fg = if k % 2 == 1 { odd_fg } else { even_fg };
+            let fg = if pinned { Color::Reset } else if k % 2 == 1 { odd_fg } else { even_fg };
             let mut bg = if pinned { fixed_bg } else { zebra };
-            if Some(c) == cur_c && !pinned {
+            if naming && Some(c) == cur_c && !pinned {
                 bg = header_bg;
             }
             if is_marked {
@@ -576,8 +587,6 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
             segs.push(("   ".into(), sep));
         }
         spans.extend(crop(segs, first_skip, avail));
-        let used: usize = spans.iter().map(|s| s.content.width()).sum();
-        spans.push(Span::styled(" ".repeat((r.width as usize).saturating_sub(used)), Style::default().bg(zebra)));
         lines.push(Line::from(spans));
     }
     f.render_widget(Paragraph::new(lines), r);
@@ -698,47 +707,51 @@ fn draw_toasts(f: &mut Frame, app: &App, r: Rect) {
     }
 }
 
-fn draw_select(f: &mut Frame, app: &App, s: &crate::app::Select, view: Rect) -> Rect {
+fn draw_select(f: &mut Frame, app: &App, s: &crate::app::Select, area: Rect) -> Rect {
+    use crate::textual::{InputText, draw_input, draw_log, input_text_width};
     let shown = s.shown();
-    let title = format!(" {} - Type to filter, Enter to select, Up/Down to navigate ", s.title);
-    let h = (shown.len() as u16 + 3).min(view.height).max(4);
-    let w = view.width.min(
-        (shown.iter().map(|&i| crate::markup::plain(&s.options[i].0).width()).max().unwrap_or(10).max(title.width()) + 4)
-            as u16,
-    );
-    let area = Rect::new(view.x + (view.width - w) / 2, view.y + view.height.saturating_sub(h) / 2, w, h);
-    f.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(color(app, "accent")))
-        .title(title);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    let filter = Line::from(vec![Span::styled("> ", Style::default().fg(color(app, "accent"))), Span::raw(s.filter.clone())]);
-    f.render_widget(Paragraph::new(filter), Rect::new(inner.x, inner.y, inner.width, 1));
-    let list_h = inner.height.saturating_sub(1) as usize;
-    let top = s.sel.saturating_sub(list_h.saturating_sub(1));
-    let mut lines = vec![];
-    for (k, &i) in shown.iter().enumerate().skip(top).take(list_h) {
+    let muted = Style::default().fg(color(app, "muted"));
+    let prompt = format!("{} - Type to filter, Enter to select, Up/Down to navigate", s.title);
+    let mut lines = vec![Line::from(Span::styled(prompt, muted))];
+    for (k, &i) in shown.iter().enumerate() {
         let mut l = to_line(&s.options[i].0, Style::default());
         if k == s.sel {
             l = l.style(Style::default().add_modifier(Modifier::REVERSED));
         }
         lines.push(l);
     }
-    f.render_widget(Paragraph::new(lines), Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1)));
-    area
+    let ih = crate::prompt::INPUT_HEIGHT.min(area.height);
+    let log = Rect::new(area.x, area.y, area.width, area.height - ih);
+    let top = draw_log(f.buffer_mut(), log, lines, s.scroll);
+    let input = Rect::new(area.x, log.bottom(), area.width, ih);
+    if s.filter.is_empty() {
+        let ph = if s.title.is_empty() { "Type to filter..." } else { s.title.as_str() };
+        draw_input(f.buffer_mut(), input, InputText::Placeholder(ph));
+    } else {
+        let w = input_text_width(area.width);
+        let chars: Vec<char> = s.filter.chars().collect();
+        let skip = chars.len().saturating_sub(w.saturating_sub(1));
+        let shown: String = chars[skip..].iter().collect();
+        let col = shown.width();
+        draw_input(f.buffer_mut(), input, InputText::Value(&shown, col));
+    }
+    SELECT_TOP.with(|t| t.set(top));
+    log
 }
 
-/// The select popup's option under (x, y), as an index into `shown()`.
+thread_local! {
+    /// The first log line the select popup showed, for the mouse.
+    static SELECT_TOP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The select popup's option under (x, y), as an index into `shown()`:
+/// `_SelectLog` maps `event.y + scroll_y - 2` (border, prompt line).
 fn select_row(s: &crate::app::Select, area: Rect, x: u16, y: u16) -> Option<usize> {
-    if x <= area.x || x + 1 >= area.right() || y < area.y + 2 || y + 1 >= area.bottom() {
+    if x <= area.x || x + 3 >= area.right() || y <= area.y || y + 1 >= area.bottom() {
         return None;
     }
-    let list_h = area.height.saturating_sub(3) as usize;
-    let top = s.sel.saturating_sub(list_h.saturating_sub(1));
-    let k = top + (y - area.y - 2) as usize;
+    let line = (y - area.y - 1) as usize + SELECT_TOP.with(|t| t.get());
+    let k = line.checked_sub(1)?;
     (k < s.shown().len()).then_some(k)
 }
 
@@ -770,7 +783,7 @@ fn select_mouse(app: &mut App, m: &MouseEvent, hits: &Hits) -> bool {
 /// The prompt's suggestion dropdown: hover highlights, a click accepts and submits.
 fn prompt_mouse(app: &mut App, m: &MouseEvent, hits: &Hits) -> bool {
     let (Some(p), Some(r)) = (app.prompt.as_mut(), hits.prompt) else { return false };
-    if r.height < 2 || m.row <= r.y || m.row + 2 > r.bottom() {
+    if r.height < 2 || m.row <= r.y || m.row + 4 > r.bottom() {
         return false;
     }
     let Some(i) = p.input.item_at_row((m.row - r.y - 1) as usize) else { return false };

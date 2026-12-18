@@ -21,7 +21,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, Borders, Widget};
+use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
 use crate::suggest::{HistoryProvider, Provider};
@@ -29,6 +29,8 @@ use crate::suggest::{HistoryProvider, Provider};
 /// Dropdown height in rows when visible (Python CSS `height: 10`, including
 /// its border).
 pub const DROPDOWN_HEIGHT: u16 = 10;
+/// A Textual `Input`: its text between the two rows of its tall border.
+pub const INPUT_HEIGHT: u16 = 3;
 /// Item rows inside the dropdown border.
 pub const DROPDOWN_ROWS: usize = (DROPDOWN_HEIGHT - 2) as usize;
 
@@ -230,7 +232,7 @@ impl Prompt {
 
     /// Rows this prompt wants: the input line plus the dropdown if visible.
     pub fn height(&self) -> u16 {
-        1 + if self.dropdown_visible { DROPDOWN_HEIGHT } else { 0 }
+        INPUT_HEIGHT + if self.dropdown_visible { DROPDOWN_HEIGHT } else { 0 }
     }
 
     // ---- key handling ----------------------------------------------------
@@ -490,36 +492,35 @@ impl Prompt {
     /// `area`) and the input line (last row of `area`). Returns the terminal
     /// cursor position for `Frame::set_cursor_position`.
     pub fn render(&self, area: Rect, buf: &mut Buffer, st: &PromptStyles) -> Option<(u16, u16)> {
-        if area.height == 0 || area.width == 0 {
+        use crate::textual::{InputText, draw_input, draw_log, input_text_width};
+        if area.height < INPUT_HEIGHT || area.width < 6 {
             return None;
         }
-        let input_y = area.y + area.height - 1;
-        if self.dropdown_visible && area.height > 1 {
-            let h = DROPDOWN_HEIGHT.min(area.height - 1);
-            let drop = Rect { x: area.x, y: input_y - h, width: area.width, height: h };
-            let block = Block::default().borders(Borders::ALL).border_style(st.border);
-            let inner = block.inner(drop);
-            block.render(drop, buf);
-            let first = self.dropdown_scroll();
-            for (row, i) in (first..self.items.len()).take(inner.height as usize).enumerate() {
-                let y = inner.y + row as u16;
-                let item = &self.items[i];
-                let hl = i as isize == self.highlight;
-                let base = if hl { st.highlight } else { st.muted };
-                let (x, _) = buf.set_stringn(inner.x, y, item, inner.width as usize, base);
-                if let Some(d) = self.description(i) {
-                    let used = x.saturating_sub(inner.x) as usize;
-                    let rest = (inner.width as usize).saturating_sub(used);
-                    let ds = if hl { st.highlight } else { st.muted };
-                    buf.set_stringn(x, y, format!("  — {d}"), rest, ds);
-                }
-            }
+        let input = Rect { x: area.x, y: area.bottom() - INPUT_HEIGHT, width: area.width, height: INPUT_HEIGHT };
+        if self.dropdown_visible && area.height > INPUT_HEIGHT {
+            let h = DROPDOWN_HEIGHT.min(area.height - INPUT_HEIGHT);
+            let drop = Rect { x: area.x, y: input.y - h, width: area.width, height: h };
+            let lines: Vec<Line> = self
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let hl = i as isize == self.highlight;
+                    let base = if hl { st.highlight } else { st.muted };
+                    let mut spans = vec![Span::styled(item.clone(), base)];
+                    if let Some(d) = self.description(i) {
+                        spans.push(Span::styled(format!("  — {d}"), base));
+                    }
+                    Line::from(spans)
+                })
+                .collect();
+            draw_log(buf, drop, lines, self.dropdown_scroll());
         }
-        // Input line, scrolled horizontally to keep the cursor visible.
-        let w = area.width as usize;
+        // The text, scrolled horizontally to keep the cursor visible.
+        let w = input_text_width(area.width);
         if self.value.is_empty() && !self.placeholder.is_empty() {
-            buf.set_stringn(area.x, input_y, &self.placeholder, w, st.placeholder);
-            return Some((area.x, input_y));
+            draw_input(buf, input, InputText::Placeholder(&self.placeholder));
+            return None;
         }
         let widths: Vec<usize> = self.value.chars().map(|c| c.width().unwrap_or(0)).collect();
         let cursor_col: usize = widths[..self.cursor].iter().sum();
@@ -530,9 +531,9 @@ impl Prompt {
             start += 1;
         }
         let shown: String = self.value.chars().skip(start).collect();
-        buf.set_stringn(area.x, input_y, &shown, w, st.input);
         let col: usize = widths[start..self.cursor].iter().sum();
-        Some((area.x + col.min(w.saturating_sub(1)) as u16, input_y))
+        draw_input(buf, input, InputText::Value(&shown, col));
+        None
     }
 }
 
@@ -863,8 +864,13 @@ mod tests {
         let area = Rect::new(0, 0, 20, p.height());
         let mut buf = Buffer::empty(area);
         let cur = p.render(area, &mut buf, &PromptStyles::default());
-        assert_eq!(cur, Some((1, 10)));
-        assert_eq!(buf[(1, 1)].symbol(), "s");
-        assert_eq!(buf[(0, 10)].symbol(), ":");
+        // Textual draws its own block cursor, so the terminal one stays hidden
+        assert_eq!(cur, None);
+        let row = |y: u16| (0..20).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+        let h = p.height();
+        // the tall Input is the last three rows; text starts inside its padding
+        assert!(row(h - 3).starts_with("▊▔"), "{:?}", row(h - 3));
+        assert_eq!(buf[(3, h - 2)].symbol(), ":");
+        assert!((0..h - 3).any(|y| row(y).contains("sort")));
     }
 }

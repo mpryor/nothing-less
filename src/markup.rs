@@ -27,15 +27,17 @@ pub fn parse_color(s: &str) -> Option<Color> {
     }
     Some(match s.as_str() {
         "default" => Color::Reset,
-        "black" => Color::Black,
-        "red" => Color::Red,
-        "green" => Color::Green,
-        "yellow" => Color::Yellow,
-        "blue" => Color::Blue,
-        "magenta" => Color::Magenta,
-        "cyan" => Color::Cyan,
-        "white" => Color::Gray,
-        "bright_black" | "grey" | "gray" => Color::DarkGray,
+        // Textual's markup reads these as web colors, not the terminal's ANSI ones
+        "black" => Color::Rgb(0, 0, 0),
+        "red" => Color::Rgb(255, 0, 0),
+        "green" => Color::Rgb(0, 128, 0),
+        "yellow" => Color::Rgb(255, 255, 0),
+        "blue" => Color::Rgb(0, 0, 255),
+        "magenta" => Color::Rgb(255, 0, 255),
+        "cyan" => Color::Rgb(0, 255, 255),
+        "white" => Color::Rgb(255, 255, 255),
+        "grey" | "gray" => Color::Rgb(128, 128, 128),
+        "bright_black" => Color::DarkGray,
         "bright_red" => Color::LightRed,
         "bright_green" => Color::LightGreen,
         "bright_yellow" => Color::LightYellow,
@@ -43,8 +45,9 @@ pub fn parse_color(s: &str) -> Option<Color> {
         "bright_magenta" => Color::LightMagenta,
         "bright_cyan" => Color::LightCyan,
         "bright_white" => Color::White,
-        "orange" | "orange1" => Color::Rgb(255, 175, 0),
-        "purple" => Color::Rgb(175, 0, 255),
+        "orange" => Color::Rgb(255, 165, 0),
+        "orange1" => Color::Rgb(255, 175, 0),
+        "purple" => Color::Rgb(128, 0, 128),
         _ => return None,
     })
 }
@@ -322,7 +325,7 @@ mod tests {
         assert_eq!(t, ["a ", "b", " ", "c", "[d]"]);
         assert_eq!(l.spans[1].style.fg, Some(Color::Rgb(255, 0, 0)));
         assert!(l.spans[1].style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(l.spans[3].style.fg, Some(Color::Green));
+        assert_eq!(l.spans[3].style.fg, Some(Color::Rgb(0, 128, 0)));
         assert_eq!(plain("[not a style]x"), "[not a style]x");
     }
 

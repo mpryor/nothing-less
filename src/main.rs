@@ -29,6 +29,7 @@ mod stats;
 mod statusbar;
 mod store;
 mod suggest;
+mod textual;
 mod timebucket;
 mod timefmt;
 mod types;

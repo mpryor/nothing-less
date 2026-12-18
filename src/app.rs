@@ -327,6 +327,9 @@ pub struct Select {
     /// While tab cycles, the options stay as they were before the filter
     /// took the highlighted label.
     pub frozen: Option<Vec<usize>>,
+    /// The log's scroll: `scroll_to(y=highlight + 1)` after a key or a
+    /// filter change, left alone on hover.
+    pub scroll: usize,
 }
 
 impl Select {
@@ -365,6 +368,7 @@ impl Select {
             i = (i + dir).rem_euclid(n);
         }
         self.sel = i as usize;
+        self.scroll = self.sel + 1;
     }
 
     /// The filter changed: back to the top, past a leading separator.
@@ -375,6 +379,7 @@ impl Select {
         if shown.first().is_some_and(|&i| self.is_sep(i)) {
             self.step(1);
         }
+        self.scroll = self.sel + 1;
     }
 
     /// Tab: put the highlighted label in the filter without filtering.
@@ -1132,9 +1137,11 @@ impl App {
     pub fn open_select(&mut self, id: &str, title: impl Into<String>, options: Vec<(String, String)>, ctx: Option<String>) {
         self.prompt = None;
         self.select =
-            Some(Select { id: id.into(), title: title.into(), options, filter: String::new(), sel: 0, ctx, frozen: None });
+            Some(Select { id: id.into(), title: title.into(), options, filter: String::new(), sel: 0, ctx, frozen: None, scroll: 0 });
         if let Some(s) = self.select.as_mut() {
             s.refilter();
+            // compose: `scroll_to(y=0)`, the prompt line in view
+            s.scroll = 0;
         }
     }
 
