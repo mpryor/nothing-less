@@ -906,7 +906,7 @@ CSV files and other tables with a header row keep their own columns, even when a
 If your application uses a non-standard log format, you can save it, and nless will detect it from then on:
 
 1. Press `D` and enter a regex that matches your log format (named or unnamed capture groups both work — the regex wizard will help you name any unnamed groups)
-2. After the delimiter is applied, nless prompts: "Save as log format? Enter name (Esc to skip)"
+2. After the delimiter is applied, nless prompts: "Enter name to save format or press <ESC> to skip"
 3. Type a name (e.g. "My App Log") and press ++enter++
 
 When nless has guessed a format (**Auto-detected**), you can save it without writing a regex:

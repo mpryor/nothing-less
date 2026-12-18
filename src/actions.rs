@@ -1099,7 +1099,7 @@ pub fn switch_delimiter(app: &mut App, value: &str) {
                     with_tab(app, |t| t.parse.name = Some(f.name.clone()));
                 }
                 if saved.is_none() && named > 0 {
-                    app.open_prompt("save_log_format_input", "Save as log format? Enter name (Esc to skip)", Some(value.into()));
+                    app.open_prompt("save_log_format_input", "Enter name to save format or press <ESC> to skip", Some(value.into()));
                     if let Some(p) = app.prompt.as_mut() {
                         p.save_history = false;
                     }
@@ -1156,7 +1156,7 @@ fn app_notes(app: &mut App, n: ingest::Notes) {
 
 /// Ask for a name to save a guessed format under; its columns come next.
 pub fn offer_save(app: &mut App, pattern: &str) {
-    app.open_prompt("save_auto_format_input", "Save as log format? Enter name, then rename the columns (Esc to skip)", Some(pattern.into()));
+    app.open_prompt("save_auto_format_input", "Enter name to save format or press <ESC> to skip", Some(pattern.into()));
     if let Some(p) = app.prompt.as_mut() {
         p.save_history = false;
     }
