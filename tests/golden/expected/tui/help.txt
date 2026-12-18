@@ -20,6 +20,6 @@
               Navigation                               n  Next match
    h / b / B  Left                                     p  Previous match
        l / w  Right                                    +  Pin search as highlight (clears all if no search)
-           j  Down                                     -  Navigate, recolor, or remove pinned highlights
+left / right  Scroll left / right                      -  Navigate, recolor, or remove pinned highlights
  q to close · h/l to switch tabs · / to search
 --- toasts

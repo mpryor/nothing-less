@@ -907,6 +907,6 @@ mod tests {
     fn categories_complete() {
         let n: usize = crate::help::CATEGORIES.iter().map(|c| c.1.len()).sum();
         assert_eq!(crate::help::CATEGORIES.len(), 18);
-        assert_eq!(n, 68);
+        assert_eq!(n, 69);
     }
 }

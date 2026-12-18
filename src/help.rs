@@ -282,6 +282,7 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
         &[
             (Some("table.cursor_left"), "h / b / B", "Left"),
             (Some("table.cursor_right"), "l / w", "Right"),
+            (None, "left / right", "Scroll left / right"),
             (Some("table.cursor_down"), "j", "Down"),
             (Some("table.cursor_up"), "k", "Up"),
             (Some("table.scroll_to_beginning"), "0", "First column"),

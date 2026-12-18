@@ -16,6 +16,8 @@ sessions, views and recipes are the same as before.
 - split a single column by a saved or built-in log format with `d`
 - preview the lines under a delimiter while choosing or typing it with `D`
 - preview the new columns while choosing or typing what to split a column by with `d`, and scroll to them
+- scroll a preview with page up, page down, shift and the arrow keys, or the mouse
+- scroll sideways with the left and right arrow keys, also along a raw line or a cell wider than the screen, and with a sideways wheel
 - rename the columns of an auto-detected format when saving it
 - detect HAProxy HTTP, HTTPS and TCP logs
 

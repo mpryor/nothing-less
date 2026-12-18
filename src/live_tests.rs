@@ -656,6 +656,136 @@ mod streaming {
         assert!(!l.tab(0).pager());
     }
 
+    fn press(l: &mut Live, keys: &str) {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        for k in keys.split(' ') {
+            let e = match k.strip_prefix("shift+") {
+                Some("left") => KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT),
+                Some("right") => KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
+                _ => crate::golden::key_event(k),
+            };
+            l.app.on_event(Event::Key(e));
+        }
+    }
+
+    /// The arrows go along a raw line, and along a cell wider than the screen.
+    #[test]
+    fn the_arrows_scroll_sideways() {
+        let long = |n: usize| (0..n).map(|i| format!("w{i:03}")).collect::<String>();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let mut draw = |l: &mut Live| {
+            l.app.ensure_widths();
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+            term.backend().to_string()
+        };
+        // 200 wide
+        let mut l = live(&["--raw"]);
+        l.feed(&[long(50), "short".into()]);
+        draw(&mut l);
+        press(&mut l, "right");
+        let s = draw(&mut l);
+        assert!(s.contains("w013") && !s.contains("w011"), "{s}");
+        press(&mut l, "right right right");
+        let s = draw(&mut l);
+        assert!(s.contains("w049") && s.contains("w025") && !s.contains("w024"), "stops at the end: {s}");
+        press(&mut l, "left h left");
+        assert!(draw(&mut l).contains("w000"));
+        press(&mut l, "$");
+        assert!(draw(&mut l).contains("w049"));
+        press(&mut l, "0");
+        assert!(draw(&mut l).contains("w000"));
+
+        let mut l = live(&["-d", ","]);
+        l.feed(&["a,b,c".to_string(), format!("1,{},3", long(50))]);
+        draw(&mut l);
+        press(&mut l, "right");
+        assert!(draw(&mut l).contains("w000"));
+        press(&mut l, "right");
+        let s = draw(&mut l);
+        assert!(l.tab(0).col == 1 && s.contains("w013") && !s.contains("w011"), "{s}");
+        press(&mut l, "right right");
+        assert!(l.tab(0).col == 1 && draw(&mut l).contains("w049"));
+        // past its end is the next column, and back is to the start of the cell
+        press(&mut l, "right");
+        assert_eq!(l.tab(0).col, 2);
+        draw(&mut l);
+        press(&mut l, "left");
+        assert!(l.tab(0).col == 1 && draw(&mut l).contains("w000"));
+        // l goes by columns
+        press(&mut l, "l");
+        assert_eq!(l.tab(0).col, 2);
+    }
+
+    /// Keys the prompt or list has no use for, and the mouse, scroll a preview.
+    #[test]
+    fn a_preview_scrolls() {
+        use crossterm::event::{Event, KeyModifiers, MouseEvent, MouseEventKind};
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 24)).unwrap();
+        let mut draw = |l: &mut Live| {
+            l.app.ensure_widths();
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+        };
+        let at = |l: &Live| {
+            let t = &l.app.preview.as_ref().unwrap().shown.as_ref().unwrap().0;
+            (t.row, t.col, t.scroll_y, t.scroll_x)
+        };
+        let wheel = |l: &mut Live, kind| {
+            l.app.on_event(Event::Mouse(MouseEvent { kind, column: 5, row: 8, modifiers: KeyModifiers::NONE }));
+        };
+        let cell = "x".repeat(30);
+        let line = |i: usize| format!("{i},{cell},{cell},{cell}");
+        let mut l = live(&["--raw"]);
+        l.feed(&(0..150).map(line).collect::<Vec<_>>());
+        draw(&mut l);
+        press(&mut l, "D");
+        l.app.on_event(Event::Paste(",".into()));
+        draw(&mut l);
+        assert_eq!(at(&l), (0, 0, 0, 0));
+        press(&mut l, "pagedown pagedown");
+        draw(&mut l);
+        let down = at(&l);
+        assert!(down.0 > 20 && down.2 > 0, "{down:?}");
+        // plain arrows move in the text, shifted ones in the table
+        press(&mut l, "left");
+        draw(&mut l);
+        assert_eq!(at(&l), down);
+        press(&mut l, "shift+right shift+right");
+        draw(&mut l);
+        assert!(at(&l).1 == 2 && at(&l).3 > 0);
+        wheel(&mut l, MouseEventKind::ScrollUp);
+        draw(&mut l);
+        assert_eq!(at(&l).0, down.0 - 3);
+        let x = at(&l).3;
+        wheel(&mut l, MouseEventKind::ScrollRight);
+        draw(&mut l);
+        assert!(at(&l).3 > x);
+        // more lines rebuild it where it was
+        let was = at(&l);
+        l.feed(&(150..170).map(line).collect::<Vec<_>>());
+        draw(&mut l);
+        assert_eq!(at(&l), was);
+        assert_eq!(l.app.prompt.as_ref().unwrap().input.value(), ",");
+        press(&mut l, "escape escape");
+        draw(&mut l);
+        assert!(l.app.preview.is_none());
+        let t = l.tab(0);
+        assert_eq!((t.row, t.scroll_x, t.pager()), (0, 0, true), "the tab itself did not move");
+
+        // the list has no text to move in
+        press(&mut l, "P");
+        draw(&mut l);
+        for _ in 0..20 {
+            if l.app.preview.as_ref().is_some_and(|p| p.shown.as_ref().is_some_and(|s| s.0.visible().len() > 1)) {
+                break;
+            }
+            press(&mut l, "down");
+            draw(&mut l);
+        }
+        press(&mut l, "right pagedown");
+        draw(&mut l);
+        assert!(at(&l).0 > 0 && at(&l).1 == 1);
+    }
+
     /// A stack trace early on must not replace a detected log format.
     #[test]
     fn a_log_format_survives_an_early_stack_trace() {

@@ -267,6 +267,18 @@ fn refresh_column(app: &mut App, value: String, highlighted: bool) {
             None
         }
     };
+    put(app, key, shown);
+}
+
+/// Show a preview, scrolled as before if it is the same one with more rows.
+fn put(app: &mut App, key: (usize, String, usize), mut shown: Option<(Tab, Data)>) {
+    if let (Some(Preview { key: was, shown: Some((old, _)) }), Some((new, _))) = (&app.preview, &mut shown) {
+        if (was.0, &was.1) == (key.0, &key.1) {
+            (new.row, new.col, new.into) = (old.row, old.col, old.into);
+            (new.scroll_x, new.scroll_y, new.free_scroll) = (old.scroll_x, old.scroll_y, old.free_scroll);
+            (new.view_w, new.show_from_cursor) = (old.view_w, old.show_from_cursor);
+        }
+    }
     app.preview = Some(Preview { key, shown });
 }
 
@@ -338,7 +350,7 @@ pub fn refresh(app: &mut App) {
             app.cur_tab_mut().unwrap().flash(msg);
         }
     }
-    app.preview = Some(Preview { key, shown });
+    put(app, key, shown);
 }
 
 /// `D` refuses what is not a regex, even for a plain delimiter.
@@ -403,6 +415,19 @@ pub fn with_preview(app: &mut App, draw: impl FnOnce(&mut App)) {
     draw(app);
     swap(app, &mut pv);
     app.preview = pv;
+}
+
+/// Act on the preview as if it were the current tab.  Returns whether there is one.
+pub fn on_preview(app: &mut App, act: impl FnOnce(&mut App)) -> bool {
+    if !app.preview.as_ref().is_some_and(|p| p.shown.is_some()) {
+        return false;
+    }
+    let mut pv = app.preview.take();
+    swap(app, &mut pv);
+    act(app);
+    swap(app, &mut pv);
+    app.preview = pv;
+    true
 }
 
 fn swap(app: &mut App, pv: &mut Option<Preview>) {

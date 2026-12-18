@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use rayon::prelude::*;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{Ask, App, Search, Select, Severity, Tab};
 use crate::buffer::{self, Buffer, COUNT, Column, Data, Derive, FAR_RIGHT, Filter, Src, UNIQUE_LABEL};
@@ -43,13 +44,31 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         }
         "scroll_top" => with_tab(app, |t| t.row = 0),
         "scroll_bottom" => with_tab(app, |t| t.row = t.rows().saturating_sub(1)),
+        "scroll_left" => with_tab(app, |t| t.scroll_sideways(false)),
+        "scroll_right" => with_tab(app, |t| t.scroll_sideways(true)),
+        // a raw line has no columns to move between
+        "cursor_right" | "cursor_left" if app.cur_tab().is_some_and(|t| t.pager()) => {
+            with_tab(app, |t| t.scroll_sideways(name == "cursor_right"))
+        }
+        "scroll_to_end" if app.cur_tab().is_some_and(|t| t.pager()) => {
+            let t = app.cur_tab().unwrap();
+            let (d, b) = (app.data_of(t), t.buf.as_ref().unwrap());
+            let w = b.visible().first().filter(|_| t.row < b.len()).map_or(0, |&c| b.cell(d, t.row, c).width());
+            with_tab(app, |t| t.scroll_x = w.saturating_sub(t.view_w))
+        }
         "cursor_right" => with_tab(app, |t| {
             let n = t.visible().len();
             t.col = (t.col + 1).min(n.saturating_sub(1));
         }),
         "cursor_left" => with_tab(app, |t| t.col = t.col.saturating_sub(1)),
         "scroll_to_end" => with_tab(app, |t| t.col = t.visible().len().saturating_sub(1)),
-        "scroll_to_beginning" => with_tab(app, |t| t.col = 0),
+        "scroll_to_beginning" => with_tab(app, |t| {
+            t.col = 0;
+            t.into.1 = 0;
+            if t.pager() {
+                t.scroll_x = 0;
+            }
+        }),
         "jump_columns" => jump_columns(app),
 
         // ---- tabs and groups

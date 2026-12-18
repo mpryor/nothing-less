@@ -155,6 +155,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 **Navigation**:
 - `h` - move cursor left
 - `l` - move cursor right
+- `left` / `right` - move cursor left or right, scrolling along a raw line or a cell wider than the screen
 - `j` - move cursor down
 - `k` - move cursor up
 - `0` - jump to first column

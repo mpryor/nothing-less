@@ -32,6 +32,8 @@ nless uses vi-like keybindings. Press `?` inside the app to view this reference.
 |-----|--------|
 | `h` | Move cursor left |
 | `l` | Move cursor right |
+| `←` / `→` | Move cursor left or right; along a cell wider than the screen, or a raw line, scroll half a screen at a time |
+| `PageUp` / `PageDown`, `shift` + arrows | While `d`, `D` or `P` shows a preview: scroll it |
 | `j` | Move cursor down |
 | `k` | Move cursor up |
 | `0` | Jump to first column |

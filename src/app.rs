@@ -167,6 +167,10 @@ pub struct Tab {
     pub show_from_cursor: bool,
     /// Raw view: (rows measured, widest line), for the horizontal scrollbar.
     pub raw_w: (usize, usize),
+    /// Width of the area that scrolls sideways, as last drawn.
+    pub view_w: usize,
+    /// A column wider than the view, and how far the view is into it.
+    pub into: (usize, usize),
     /// The view was scrolled away from the cursor (a scrollbar click); the next key brings it back.
     pub free_scroll: bool,
     pub tailing: bool,
@@ -223,6 +227,8 @@ impl Tab {
             show_from_cursor: false,
             raw_w: (0, 0),
             free_scroll: false,
+            view_w: 0,
+            into: (0, 0),
             tailing: false,
             marks: HashMap::new(),
             search: None,
@@ -313,6 +319,41 @@ impl Tab {
 
     pub fn raw(&self) -> bool {
         self.parse.raw_mode()
+    }
+
+    /// The left and right arrows: half a screen along a raw line, or along a
+    /// cell wider than the screen; otherwise to the next column.
+    pub fn scroll_sideways(&mut self, right: bool) {
+        let step = (self.view_w / 2).max(1);
+        let go = |at: usize, max: usize| if right { (at + step).min(max) } else { at.min(max).saturating_sub(step) };
+        if self.pager() {
+            self.scroll_x = go(self.scroll_x, self.raw_w.1.saturating_sub(self.view_w));
+            return;
+        }
+        let Some(b) = self.buf.as_ref() else { return };
+        let vis = b.visible();
+        let Some(&c) = vis.get(self.col) else { return };
+        let width = |c: usize| {
+            self.widths.get(c).copied().unwrap_or_else(|| b.columns[c].header().width()) + crate::ui::SEP
+        };
+        if self.view_w > 0 && !b.columns[c].pinned && width(c) > self.view_w {
+            let max = width(c) - self.view_w;
+            let at = if self.free_scroll {
+                let x0: usize = vis[..self.col].iter().filter(|&&v| !b.columns[v].pinned).map(|&v| width(v)).sum();
+                self.scroll_x.saturating_sub(x0).min(max)
+            } else if self.into.0 == c {
+                self.into.1.min(max)
+            } else {
+                0
+            };
+            let to = go(at, max);
+            if to != at {
+                self.into = (c, to);
+                self.free_scroll = false;
+                return;
+            }
+        }
+        self.col = if right { (self.col + 1).min(vis.len() - 1) } else { self.col.saturating_sub(1) };
     }
 
     /// Drawn as the raw pager: raw mode without a `_source` column
@@ -1222,6 +1263,10 @@ impl App {
             "end" => return self.run("table.scroll_bottom"),
             "pagedown" => return self.run("table.page_down"),
             "pageup" => return self.run("table.page_up"),
+            // unless the keymap has another use for them
+            "left" | "right" if matches!(self.bindings.resolve(&key), None | Some("table.cursor_left" | "table.cursor_right")) => {
+                return self.run(if key == "left" { "table.scroll_left" } else { "table.scroll_right" });
+            }
             _ => {}
         }
         if key.len() == 1 && ('1'..='9').contains(&key.chars().next().unwrap()) {
@@ -1316,6 +1361,25 @@ impl App {
 
     fn prompt_key(&mut self, k: KeyEvent) {
         use crate::prompt::PromptOutcome as O;
+        // the keys that don't edit the text scroll the preview; so do left
+        // and right while it shows a suggestion that isn't in the text
+        let i = &self.prompt.as_ref().unwrap().input;
+        let picking = i.highlight().and_then(|h| i.items().get(h)).is_some_and(|s| *s != i.value());
+        if let Some(mut key) = keymap::event_key(&k) {
+            let shifted = k.modifiers.contains(event::KeyModifiers::SHIFT);
+            let scrolls = match key.as_str() {
+                "pageup" | "pagedown" => true,
+                "left" | "right" | "up" | "down" if shifted => {
+                    key.insert_str(0, "shift+");
+                    true
+                }
+                "left" | "right" => picking,
+                _ => false,
+            };
+            if scrolls && self.preview_key(&key) {
+                return;
+            }
+        }
         let p = self.prompt.as_mut().unwrap();
         match p.input.handle_key(k) {
             O::Cancel => {
@@ -1393,8 +1457,31 @@ impl App {
                 s.filter.push_str(k);
                 s.refilter();
             }
-            _ => {}
+            _ => {
+                self.preview_key(key);
+            }
         }
+    }
+
+    /// Scroll the preview, if there is one and the key is for that.
+    fn preview_key(&mut self, key: &str) -> bool {
+        let action = match key {
+            "left" | "shift+left" => "scroll_left",
+            "right" | "shift+right" => "scroll_right",
+            "shift+up" => "cursor_up",
+            "shift+down" => "cursor_down",
+            "pageup" | "ctrl+u" => "page_up",
+            "pagedown" | "ctrl+d" => "page_down",
+            "home" => "scroll_top",
+            "end" => "scroll_bottom",
+            _ => return false,
+        };
+        crate::layout::on_preview(self, |app| {
+            crate::actions::run(app, action);
+            if let Some(t) = app.cur_tab_mut().filter(|_| !action.starts_with("scroll_l") && !action.starts_with("scroll_r")) {
+                t.free_scroll = false;
+            }
+        })
     }
 
     // ----------------------------------------------------------- mouse

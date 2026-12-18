@@ -408,7 +408,7 @@ Raw mode activates automatically when:
 - The input has no consistent delimiter (e.g. source code, config files, free-form logs)
 - You explicitly pass `--raw` on the command line
 
-You can also switch any buffer to raw mode (and back) with `D`. While you choose or type a delimiter there, the table shows the first lines split by it. Nothing changes until you press ++enter++.
+You can also switch any buffer to raw mode (and back) with `D`. While you choose or type a delimiter there, the table shows the first lines split by it. Scroll it with ++page-up++, ++page-down++ and ++shift++ with an arrow key, or the mouse. Nothing changes until you press ++enter++.
 
 ### Browsing unstructured text
 
@@ -443,7 +443,7 @@ nless detects no consistent delimiter and opens in raw mode. The background is s
 - `j` / `k` to scroll line by line
 - `g` to jump to the top, `G` to the bottom
 - `ctrl+d` / `ctrl+u` to page down and up
-- `h` / `l` to scroll horizontally for long lines
+- `←` / `→` or `h` / `l` to scroll horizontally for long lines, `$` to the end of the line and `0` back to its start
 
 **Search within raw text:**
 
@@ -888,7 +888,7 @@ Press `P` to see every way nless can split the lines: the delimiters, your saved
 
 The confidence comes from a sample of lines from across the data. It is the share of lines that fit, lowered when the match could be an accident. For example, a delimiter scores higher when there is a header row, and a format nless made up from the data scores lower than a built-in one. Of two saved formats that both match, the one with more columns scores higher.
 
-As you move through the list with ++up++ and ++down++, the table shows the first 200 lines the way the highlighted one would split them. Nothing changes until you press ++enter++, which applies it and clears the filters and sort; ++escape++ goes back to the view you had.
+As you move through the list with ++up++ and ++down++, the table shows the first 200 lines the way the highlighted one would split them. Nothing changes until you press ++enter++, which applies it and clears the filters and sort; ++escape++ goes back to the view you had. Scroll the preview with ++left++ and ++right++, ++page-up++ and ++page-down++, or the mouse.
 
 ### Logs behind a prefix
 
