@@ -13,8 +13,80 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Lines end to end in one text with where each starts, as the store
+/// keeps them: a batch from a reader costs no allocation a line, and the
+/// store takes it in with one copy.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct Block {
+    text: String,
+    starts: Vec<usize>,
+}
+
+impl Block {
+    pub fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.starts.is_empty()
+    }
+
+    pub fn push(&mut self, line: &str) {
+        self.starts.push(self.text.len());
+        self.text.push_str(line);
+    }
+
+    pub fn get(&self, i: usize) -> &str {
+        let end = self.starts.get(i + 1).copied().unwrap_or(self.text.len());
+        &self.text[self.starts[i]..end]
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> + '_ {
+        (0..self.len()).map(move |i| self.get(i))
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn starts(&self) -> &[usize] {
+        &self.starts
+    }
+
+    pub fn to_vec(&self) -> Vec<String> {
+        self.iter().map(str::to_string).collect()
+    }
+}
+
+impl<S: AsRef<str>> FromIterator<S> for Block {
+    fn from_iter<I: IntoIterator<Item = S>>(lines: I) -> Self {
+        let mut b = Block::default();
+        for l in lines {
+            b.push(l.as_ref());
+        }
+        b
+    }
+}
+
+/// Where a reader's lines go: a list of strings, or a `Block`.
+pub trait LineOut {
+    fn line(&mut self, line: &str);
+}
+
+impl LineOut for Vec<String> {
+    fn line(&mut self, line: &str) {
+        self.push(line.to_string());
+    }
+}
+
+impl LineOut for Block {
+    fn line(&mut self, line: &str) {
+        self.push(line);
+    }
+}
+
 pub enum Event {
-    Lines { source: usize, lines: Vec<String>, at: f64 },
+    Lines { source: usize, lines: Block, at: f64 },
     Done { source: usize, error: Option<String> },
     /// A request line from the control socket; the reply goes back on
     /// `reply` (control_server.rs).
@@ -44,27 +116,96 @@ pub fn decode_ignore(bytes: &[u8]) -> String {
     }
 }
 
-/// Experiment: find line ends with `memchr` (true) or a byte loop.
-pub static LINE_SCAN_SIMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Experiment: how `feed` finds the line ends.  0: a byte at a time, in a
+/// copy of the bytes.  1: with `memchr`, in a copy of the bytes.  2: with
+/// `memchr` in the bytes as they were read, checked as UTF-8 once.
+pub static LINE_SCAN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 
 /// Splits a byte stream into lines across reads.
 #[derive(Default)]
 pub struct LineSplitter {
+    /// The start of a line whose end has not been read: no line end in
+    /// it, but for a last `\r` that a `\n` may follow.
     pending: Vec<u8>,
     at_start: bool,
-    started: bool,
 }
 
 impl LineSplitter {
     pub fn new() -> Self {
-        LineSplitter { pending: Vec::new(), at_start: true, started: false }
+        LineSplitter { pending: Vec::new(), at_start: true }
     }
 
     /// Complete lines in `data` (plus what was left over before).
-    pub fn feed(&mut self, data: &[u8], out: &mut Vec<String>) {
-        if !LINE_SCAN_SIMD.load(std::sync::atomic::Ordering::Relaxed) {
-            return self.feed_loop(data, out);
+    pub fn feed<O: LineOut>(&mut self, data: &[u8], out: &mut O) {
+        match LINE_SCAN.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => self.feed_loop(data, out),
+            1 => self.feed_copy(data, out),
+            _ => self.feed_in_place(data, out),
         }
+    }
+
+    /// The lines are cut from `data` where it lies.  Only a line that
+    /// runs over two reads is put together in `pending`, and the bytes
+    /// are checked as UTF-8 once for all the lines of a read.
+    fn feed_in_place<O: LineOut>(&mut self, mut data: &[u8], out: &mut O) {
+        if self.at_start {
+            // the first line may start with a byte order mark
+            return self.feed_copy(data, out);
+        }
+        if data.is_empty() {
+            return;
+        }
+        if !self.pending.is_empty() {
+            // the line that was not at its end
+            let mut line = std::mem::take(&mut self.pending);
+            if line.last() == Some(&b'\r') {
+                line.pop();
+                if data[0] == b'\n' {
+                    data = &data[1..];
+                }
+            } else {
+                let Some(k) = memchr::memchr2(b'\n', b'\r', data) else {
+                    line.extend_from_slice(data);
+                    self.pending = line;
+                    return;
+                };
+                if data[k] == b'\r' && k + 1 == data.len() {
+                    // A "\n" may follow in the next read
+                    line.extend_from_slice(data);
+                    self.pending = line;
+                    return;
+                }
+                line.extend_from_slice(&data[..k]);
+                data = &data[k + if data[k] == b'\r' && data[k + 1] == b'\n' { 2 } else { 1 }..];
+            }
+            self.emit(&line, out);
+            line.clear();
+            // its room is kept for the next line that is cut in two
+            self.pending = line;
+        }
+        // `whole`: where the last line that ends in `data` ends
+        let whole = match memchr::memrchr2(b'\n', b'\r', data) {
+            // A "\n" may follow a last "\r" in the next read
+            Some(j) if data[j] == b'\r' && j + 1 == data.len() => memchr::memrchr2(b'\n', b'\r', &data[..j]).map_or(0, |j| j + 1),
+            Some(j) => j + 1,
+            None => 0,
+        };
+        // a line ends at an ASCII byte, so every line of valid text is valid
+        let text = std::str::from_utf8(&data[..whole]).ok();
+        let mut start = 0;
+        while let Some(k) = memchr::memchr2(b'\n', b'\r', &data[start..whole]) {
+            let i = start + k;
+            match text {
+                Some(t) => out.line(&t[start..i]),
+                None => self.emit(&data[start..i], out),
+            }
+            start = i + if data[i] == b'\r' && data.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+        }
+        self.pending.extend_from_slice(&data[whole..]);
+    }
+
+    /// `feed` with `memchr` over a copy of the bytes: kept to time against.
+    fn feed_copy<O: LineOut>(&mut self, data: &[u8], out: &mut O) {
         self.pending.extend_from_slice(data);
         let buf = std::mem::take(&mut self.pending);
         let mut start = 0;
@@ -86,7 +227,7 @@ impl LineSplitter {
     }
 
     /// `feed` a byte at a time: what it was, kept to time against.
-    fn feed_loop(&mut self, data: &[u8], out: &mut Vec<String>) {
+    fn feed_loop<O: LineOut>(&mut self, data: &[u8], out: &mut O) {
         self.pending.extend_from_slice(data);
         let buf = std::mem::take(&mut self.pending);
         let mut start = 0;
@@ -114,7 +255,7 @@ impl LineSplitter {
     }
 
     /// The end of input: a last line without a newline.
-    pub fn finish(&mut self, out: &mut Vec<String>) {
+    pub fn finish<O: LineOut>(&mut self, out: &mut O) {
         let mut rest = std::mem::take(&mut self.pending);
         if rest.last() == Some(&b'\r') {
             rest.pop();
@@ -124,21 +265,25 @@ impl LineSplitter {
         }
     }
 
-    fn emit(&mut self, bytes: &[u8], out: &mut Vec<String>) {
-        let mut s = decode_ignore(bytes);
+    fn emit<O: LineOut>(&mut self, bytes: &[u8], out: &mut O) {
+        let owned;
+        let mut s = match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                owned = decode_ignore(bytes);
+                &owned
+            }
+        };
         if self.at_start {
             self.at_start = false;
-            if let Some(r) = s.strip_prefix('\u{feff}') {
-                s = r.to_string();
-            }
+            s = s.strip_prefix('\u{feff}').unwrap_or(s);
         }
-        self.started = true;
-        out.push(s);
+        out.line(s);
     }
 }
 
-pub(crate) fn looks_like_json(lines: &[String]) -> bool {
-    let Some(first) = lines.iter().map(|l| crate::pyfmt::py_strip(l)).find(|l| !l.is_empty())
+pub(crate) fn looks_like_json<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    let Some(first) = lines.into_iter().map(crate::pyfmt::py_strip).find(|l| !l.is_empty())
     else {
         return false;
     };
@@ -212,23 +357,26 @@ struct Batcher<'a> {
     source: usize,
     json: Option<bool>,
     json_like: Option<bool>,
+    /// Lines of a JSON document that is not complete yet.
+    held: Vec<String>,
     tx: &'a Sender<Event>,
 }
 
 impl Batcher<'_> {
     /// Send `batch`; false when it is an incomplete JSON document that
-    /// should be held (it is left in `batch`).
-    fn send(&mut self, batch: &mut Vec<String>, force: bool) -> bool {
-        if batch.is_empty() {
+    /// should be held (its lines are kept in `held`).
+    fn send(&mut self, batch: &mut Block, force: bool) -> bool {
+        if batch.is_empty() && self.held.is_empty() {
             return true;
         }
         let json = self.json;
         let jl = *self
             .json_like
-            .get_or_insert_with(|| json == Some(true) || (json.is_none() && looks_like_json(batch)));
+            .get_or_insert_with(|| json == Some(true) || (json.is_none() && looks_like_json(batch.iter())));
         let lines = if jl {
-            match json_batch(batch, force) {
-                Some(l) => l,
+            self.held.extend(std::mem::take(batch).iter().map(str::to_string));
+            match json_batch(&mut self.held, force) {
+                Some(l) => l.into_iter().collect(),
                 None => return false,
             }
         } else {
@@ -251,10 +399,10 @@ fn pump_inner(mut reader: impl Read, source: usize, json: Option<bool>, tx: &Sen
     let mut caught_up = false;
     let mut split = LineSplitter::new();
     let mut buf = vec![0u8; 1 << 20];
-    let mut batch: Vec<String> = Vec::new();
+    let mut batch = Block::default();
     let mut held_since: Option<Instant> = None;
     let mut first = true;
-    let mut out = Batcher { source, json, json_like: None, tx };
+    let mut out = Batcher { source, json, json_like: None, held: Vec::new(), tx };
     loop {
         let n = match reader.read(&mut buf) {
             Ok(0) if follow => {
@@ -274,7 +422,9 @@ fn pump_inner(mut reader: impl Read, source: usize, json: Option<bool>, tx: &Sen
             Err(e) => return Some(e.to_string()),
         };
         split.feed(&buf[..n], &mut batch);
-        if !batch.is_empty() && held_since.is_none() {
+        // lines to send: new ones, or a JSON document held for its end
+        let lines = batch.len() + out.held.len();
+        if lines > 0 && held_since.is_none() {
             held_since = Some(Instant::now());
         }
         // The first batch goes at once so the screen fills quickly; later
@@ -283,8 +433,8 @@ fn pump_inner(mut reader: impl Read, source: usize, json: Option<bool>, tx: &Sen
         // A short read means the pipe is drained: nothing is gained by waiting
         // (a blocked read could hold these lines for as long as the
         // source is quiet).
-        let due = first || n < buf.len() || waited >= BATCH_WINDOW || batch.len() >= 100_000;
-        if due && !batch.is_empty() && out.send(&mut batch, waited >= JSON_HOLD) {
+        let due = first || n < buf.len() || waited >= BATCH_WINDOW || lines >= 100_000;
+        if due && lines > 0 && out.send(&mut batch, waited >= JSON_HOLD) {
             first = false;
             held_since = None;
         }
@@ -371,7 +521,7 @@ mod tests {
             let (mut a, mut b) = (LineSplitter::new(), LineSplitter::new());
             let (mut fast, mut slow) = (vec![], vec![]);
             for chunk in data.chunks(size) {
-                a.feed(chunk, &mut fast);
+                a.feed_copy(chunk, &mut fast);
                 b.feed_loop(chunk, &mut slow);
                 assert_eq!(a.pending, b.pending, "in pieces of {size}");
             }
@@ -382,13 +532,87 @@ mod tests {
         }
     }
 
+    /// Lines cut from the bytes where they lie are the lines cut a byte
+    /// at a time, into a block or a list, however the bytes are dealt out:
+    /// with every line end, bytes that are not UTF-8 (alone, in the
+    /// middle of a character, across a read), and a byte order mark.
+    #[test]
+    fn lines_cut_in_place_are_the_same_lines() {
+        let texts: [&[u8]; 6] = [
+            b"\xef\xbb\xbfone\ntwo\r\nthree\rfour\r\r\n\n\n\r\rfive, six\xff\r\nlast\r",
+            "caf\u{e9},na\u{ef}ve\n\u{65e5}\u{672c}\u{8a9e}\r\n\u{1f600} end\rtail".as_bytes(),
+            b"a\xe6\x97\nb\xa5c\r\n\xf0\x9f\n\x98\x80d\n\xffe\xfe\rf",
+            b"\xff\xef\xbb\xbfx\ny\n",
+            b"no line end at all",
+            b"\r\n\r\n\r\r\n\n",
+        ];
+        let mut dice = 7u32;
+        let mut roll = |n: usize| {
+            dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (dice >> 8) as usize % n
+        };
+        // made-up text of every kind of byte that matters here
+        let pieces: [&[u8]; 9] = [b"\n", b"\r", b"\r\n", b"a", b"bc,d", b"\xc3\xa9", b"\xe6\x97\xa5", b"\xff", b"\xc3"];
+        let mut made = vec![];
+        for _ in 0..40 {
+            let mut t = vec![];
+            for _ in 0..1 + roll(60) {
+                t.extend_from_slice(pieces[roll(pieces.len())]);
+            }
+            made.push(t);
+        }
+        let cut = |data: &[u8], size: usize, way: u8| {
+            let (mut s, mut list, mut block) = (LineSplitter::new(), Vec::<String>::new(), Block::default());
+            let mut t = LineSplitter::new();
+            for chunk in data.chunks(size) {
+                match way {
+                    0 => s.feed_loop(chunk, &mut list),
+                    1 => s.feed_copy(chunk, &mut list),
+                    _ => s.feed_in_place(chunk, &mut list),
+                }
+                t.feed_in_place(chunk, &mut block);
+            }
+            s.finish(&mut list);
+            t.finish(&mut block);
+            assert_eq!(block.to_vec(), block.iter().collect::<Vec<_>>());
+            (list, block.to_vec())
+        };
+        for data in texts.iter().copied().chain(made.iter().map(Vec::as_slice)) {
+            for size in 1..=data.len() {
+                let (slow, _) = cut(data, size, 0);
+                for way in 1..3 {
+                    let (list, block) = cut(data, size, way);
+                    assert_eq!(list, slow, "way {way}, pieces of {size}, {data:?}");
+                    assert_eq!(block, slow, "block, pieces of {size}, {data:?}");
+                }
+            }
+        }
+        // and with an empty read in the middle
+        let (mut s, mut out) = (LineSplitter::new(), Block::default());
+        for chunk in [&b"a\r"[..], b"", b"\nb", b"", b"\n"] {
+            s.feed(chunk, &mut out);
+        }
+        s.finish(&mut out);
+        assert_eq!(out.to_vec(), ["a", "b"]);
+    }
+
+    /// A JSON document that comes in pieces is held as lines and sent
+    /// whole, and the lines after it are not lost.
+    #[test]
+    fn a_held_json_document_is_sent_when_it_is_whole() {
+        let lines = all_lines(&["[\n", "{\"a\": 1},\n", "{\"a\": 2}\n", "]\n"], None);
+        assert_eq!(lines, [r#"{"a": 1}"#, r#"{"a": 2}"#]);
+        let lines = all_lines(&["{\n\"a\": 1\n}\n{\n", "\"a\": 2\n", "}\n"], Some(true));
+        assert_eq!(lines, [r#"{"a": 1}"#, r#"{"a": 2}"#]);
+    }
+
     #[test]
     fn pretty_json_becomes_lines() {
         let (tx, rx) = std::sync::mpsc::channel();
         let data = b"[\n {\"a\": 1},\n {\"a\": 2}\n]\n";
         pump(&data[..], 0, None, &tx);
         let Event::Lines { lines, .. } = rx.recv().unwrap() else { panic!() };
-        assert_eq!(lines, [r#"{"a": 1}"#, r#"{"a": 2}"#]);
+        assert_eq!(lines.to_vec(), [r#"{"a": 1}"#, r#"{"a": 2}"#]);
     }
 
     /// Hands out one chunk per read, waiting before each.
@@ -409,7 +633,7 @@ mod tests {
         drop(tx);
         rx.iter()
             .map(|e| match e {
-                Event::Lines { source: 3, lines, at } => (lines, at),
+                Event::Lines { source: 3, lines, at } => (lines.to_vec(), at),
                 _ => panic!("not lines from source 3"),
             })
             .collect()
@@ -455,7 +679,7 @@ mod tests {
         let mut lines = vec![];
         for e in rx.iter() {
             match e {
-                Event::Lines { lines: l, .. } => lines.extend(l),
+                Event::Lines { lines: l, .. } => lines.extend(l.to_vec()),
                 Event::Done { error, .. } => assert_eq!(error, None),
                 _ => {}
             }

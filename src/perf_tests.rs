@@ -97,11 +97,11 @@ impl Timed {
     }
 }
 
-/// Experiment switches: NLESS_LINE_SCAN=loop, NLESS_SEARCH=0|1|2.
+/// Experiment switches: NLESS_LINE_SCAN=0|1|2, NLESS_SPLIT=0|1|2, NLESS_SEARCH=0|1|2.
 fn switches() {
     use std::sync::atomic::Ordering::Relaxed;
-    if std::env::var("NLESS_LINE_SCAN").is_ok_and(|v| v == "loop") {
-        crate::input::LINE_SCAN_SIMD.store(false, Relaxed);
+    if let Some(m) = std::env::var("NLESS_LINE_SCAN").ok().and_then(|v| v.parse().ok()) {
+        crate::input::LINE_SCAN.store(m, Relaxed);
     }
     if let Some(m) = std::env::var("NLESS_SPLIT").ok().and_then(|v| v.parse().ok()) {
         crate::store::SPLIT_MODE.store(m, Relaxed);
@@ -134,22 +134,23 @@ fn line_ends() {
     let path = dir.path().join("big.csv");
     std::fs::write(&path, &text).unwrap();
     let bytes = text.as_bytes();
+    fn cut<O: crate::input::LineOut + Default>(bytes: &[u8], count: impl Fn(&O) -> usize) -> Duration {
+        let mut s = crate::input::LineSplitter::new();
+        let mut out = O::default();
+        let t = Instant::now();
+        for chunk in bytes.chunks(1 << 20) {
+            s.feed(chunk, &mut out);
+        }
+        s.finish(&mut out);
+        let took = t.elapsed();
+        assert_eq!(count(&out), ROWS + 1);
+        took
+    }
     for round in 0..2 {
-        for simd in [false, true] {
-            crate::input::LINE_SCAN_SIMD.store(simd, Relaxed);
-            let name = if simd { "memchr" } else { "byte loop" };
-            let feed = best(7, || {
-                let mut s = crate::input::LineSplitter::new();
-                let mut out = Vec::new();
-                let t = Instant::now();
-                for chunk in bytes.chunks(1 << 20) {
-                    s.feed(chunk, &mut out);
-                }
-                s.finish(&mut out);
-                let took = t.elapsed();
-                assert_eq!(out.len(), ROWS + 1);
-                took
-            });
+        for (way, name) in [(0, "byte loop, a copy"), (1, "memchr, a copy"), (2, "memchr, in place")] {
+            crate::input::LINE_SCAN.store(way, Relaxed);
+            let list = best(7, || cut::<Vec<String>>(bytes, |o| o.len()));
+            let block = best(7, || cut::<crate::input::Block>(bytes, |o| o.len()));
             let pump = best(7, || {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let drain = std::thread::spawn(move || {
@@ -169,43 +170,90 @@ fn line_ends() {
                 assert_eq!(drain.join().unwrap(), ROWS + 1);
                 took
             });
-            println!("round {round}  {name:<10} lines from memory {feed:>7.1} ms   file read to the end {pump:>7.1} ms");
+            println!("round {round}  {name:<18} a string a line {list:>6.1} ms   one block {block:>6.1} ms   file read to the end {pump:>6.1} ms");
+        }
+        // What one pass on the reader's thread would cost: every line end
+        // and every comma of each read found together, and nothing else.
+        for (level, name) in [(crate::scan::Level::Loop, "byte loop"), (crate::scan::Level::best(), "many bytes at a time")] {
+            let mut at = Vec::new();
+            let took = best(7, || {
+                let t = Instant::now();
+                let mut n = 0;
+                for chunk in bytes.chunks(1 << 20) {
+                    at.clear();
+                    let m = crate::scan::Marks { a: b',', b: b'\n', stop: crate::scan::NONE };
+                    crate::scan::marks(level, chunk, 0, chunk.len(), m, &mut at);
+                    n += at.len();
+                }
+                let took = t.elapsed();
+                assert_eq!(n, (ROWS + 1) * 8);
+                took
+            });
+            println!("round {round}  line ends and commas in one pass, {name}: {took:>6.1} ms");
         }
     }
+    crate::input::LINE_SCAN.store(2, Relaxed);
 }
 
-/// Experiment: splitting a comma table as any other, and straight into
-/// the table with the commas found by a loop or 32 bytes at a time.
+/// Experiment: splitting a table of each kind as it was split (each line
+/// into a list of cells first), and straight into the table with the
+/// places to cut found by a loop or many bytes at a time.
 #[test]
 #[ignore = "timing"]
 fn split_ways() {
+    use crate::delimiter::{Delimiter, Splitter};
     use std::sync::atomic::Ordering::Relaxed;
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut lines = crate::store::Lines::default();
-    lines.push(HEADER, 0.0, 0);
-    for i in 0..ROWS {
-        lines.push(&row(i), 0.0, 0);
-    }
-    let split = |mode: u8| {
-        crate::store::SPLIT_MODE.store(mode, Relaxed);
-        best(9, || {
-            let sp = crate::delimiter::Splitter::new(crate::delimiter::Delimiter::Str(",".into()));
-            let mut t = crate::store::Table::new(sp, 8, 1);
-            let s = Instant::now();
-            t.catch_up(&lines);
-            let took = s.elapsed();
-            assert_eq!(t.rows(), ROWS);
-            took
-        })
+    let only = std::env::var("NLESS_SPLIT_KIND").ok();
+    let pattern = r"(?P<id>\d+),(?P<name>\w+),(?P<dept>\w+),(?P<city>\w+),(?P<amount>[\d.]+),(?P<date>[\d-]+),(?P<status>\w+),(?P<note>.*)";
+    let quoted = |r: &str| format!("\"{}\"", r.replace(',', "\",\""));
+    let half_quoted = |r: &str| {
+        let c: Vec<&str> = r.split(',').collect();
+        format!("{},\"{}\",{},\"{}\",{},{},{},\"{}\"", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7])
     };
+    type Case<'a> = (&'a str, Delimiter, usize, usize, Box<dyn Fn(&str) -> String + 'a>);
+    let cases: Vec<Case> = vec![
+        ("comma", Delimiter::Str(",".into()), 0, 8, Box::new(|r| r.to_string())),
+        ("comma, every cell quoted", Delimiter::Str(",".into()), 0, 8, Box::new(|r| quoted(r))),
+        ("comma, three cells quoted", Delimiter::Str(",".into()), 0, 8, Box::new(|r| half_quoted(r))),
+        ("tab", Delimiter::Str("\t".into()), 0, 8, Box::new(|r| r.replace(',', "\t"))),
+        ("bar", Delimiter::Str("|".into()), 0, 8, Box::new(|r| r.replace(',', "|"))),
+        ("' | ' (three bytes)", Delimiter::Str(" | ".into()), 0, 8, Box::new(|r| r.replace(',', " | "))),
+        ("spaces", Delimiter::Space, 8, 8, Box::new(|r| r.replace(',', " "))),
+        ("two spaces or more", Delimiter::DoubleSpace, 8, 8, Box::new(|r| r.replace(',', "   "))),
+        ("raw", Delimiter::Raw, 0, 1, Box::new(|r| r.to_string())),
+        ("pattern", Delimiter::regex(pattern).unwrap(), 0, 8, Box::new(|r| r.to_string())),
+    ];
     let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
-    for round in 0..2 {
-        for (mode, name) in [(0, "as now"), (1, "direct, byte loop"), (2, "direct, AVX2 bits")] {
-            let all = split(mode);
-            let single = one.install(|| split(mode));
-            println!("round {round}  {name:<18} one thread {single:>7.1} ms   every thread {all:>7.1} ms");
+    println!("{:<26} {:>30}   {:>30}", "", "one thread, ms", "every thread, ms");
+    println!("{:<26} {:>9} {:>10} {:>9}   {:>9} {:>10} {:>9}", "", "as it was", "direct", "and wide", "as it was", "direct", "and wide");
+    for (name, delim, max, width, change) in cases {
+        if only.as_ref().is_some_and(|o| !name.starts_with(o.as_str())) {
+            continue;
         }
+        let mut lines = crate::store::Lines::default();
+        lines.push(&change(HEADER), 0.0, 0);
+        for i in 0..ROWS {
+            lines.push(&change(&row(i)), 0.0, 0);
+        }
+        let split = |mode: u8| {
+            crate::store::SPLIT_MODE.store(mode, Relaxed);
+            best(if matches!(delim, Delimiter::Regex { .. }) { 3 } else { 7 }, || {
+                let mut sp = Splitter::new(delim.clone());
+                sp.max_fields = max;
+                let mut t = crate::store::Table::new(sp, width, 1);
+                let s = Instant::now();
+                t.catch_up(&lines);
+                let took = s.elapsed();
+                assert_eq!(t.rows(), ROWS, "{name}");
+                took
+            })
+        };
+        let single: Vec<f64> = (0..3).map(|m| one.install(|| split(m))).collect();
+        let all: Vec<f64> = (0..3).map(split).collect();
+        println!("{name:<26} {:>9.1} {:>10.1} {:>9.1}   {:>9.1} {:>10.1} {:>9.1}", single[0], single[1], single[2], all[0], all[1], all[2]);
     }
+    crate::store::SPLIT_MODE.store(2, Relaxed);
 }
 
 /// Experiment: a search for plain text by cells, by lines, by the text.
@@ -317,7 +365,7 @@ fn fifty_thousand_lines_a_second() {
     let crate::live_tests::Live { app, source, _home } = crate::live_tests::live(&["--tail"]);
     let mut t = Timed::new(app);
     let send = |t: &Timed, lines: Vec<String>| {
-        t.app.tx.send(crate::input::Event::Lines { source, lines, at: crate::input::now() - 1.0 }).unwrap();
+        t.app.tx.send(crate::input::Event::Lines { source, lines: lines.iter().collect(), at: crate::input::now() - 1.0 }).unwrap();
     };
     send(&t, std::iter::once(HEADER.to_string()).chain((0..BEFORE).map(row)).collect());
     t.frame();

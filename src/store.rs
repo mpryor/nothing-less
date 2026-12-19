@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use rayon::prelude::*;
 
 use crate::delimiter::Splitter;
+use crate::scan::{self, Level, Marks, NONE};
 
 /// All the lines of one source, in arrival order.
 #[derive(Default)]
@@ -68,6 +69,15 @@ impl Lines {
         for l in lines {
             self.push(l, at, source);
         }
+    }
+
+    /// Take in a reader's batch: its text in one copy.
+    pub fn append(&mut self, block: &crate::input::Block, at: f64, source: u16) {
+        let base = self.text.len();
+        self.text.push_str(block.text());
+        self.starts.extend(block.starts().iter().map(|s| base + s));
+        self.arrival.resize(self.starts.len(), at);
+        self.source.resize(self.starts.len(), source);
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> + '_ {
@@ -347,66 +357,208 @@ impl Table {
     }
 }
 
-/// Experiment: how the lines of a comma table are split.  0: as any other
-/// table, into a list of cells a line.  1: straight into the table, the
-/// commas found a byte at a time.  2: the same, the commas found 32 bytes
-/// at a time (AVX2, where the processor has it).  A line with a quote or
-/// a tab in it is split as before in every case.
+/// Experiment: how the lines of a table are split.  0: each into a
+/// list of cells first.  1: straight into the table where the splitter
+/// allows it (`Direct`), the places to cut found a byte at a time.  2: the
+/// same, the places found many bytes at a time (`scan`).
 pub static SPLIT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 
-/// Where the commas of a line are.  False: it has a quote or a tab, and
-/// is not to be split at its commas alone.
-#[inline]
-fn commas_loop(line: &[u8], at: &mut Vec<u32>) -> bool {
-    at.clear();
-    for (i, &c) in line.iter().enumerate() {
-        match c {
-            b',' => at.push(i as u32),
-            b'"' | b'\t' => return false,
-            _ => {}
-        }
-    }
-    true
+/// How the lines of a table go straight into it: no list of cells is
+/// made for a line, and its text is looked at once.  Each way gives what
+/// `Splitter::split` gives, or leaves the line to it.
+enum Direct<'a> {
+    /// Not at all: JSON, columns cut at fixed places, a table with borders.
+    No,
+    /// Cut at one byte.  `csv`: at commas, where a quote can hold one.
+    Byte { marks: Marks, csv: bool },
+    /// Cut at a text of several bytes.
+    Text(memchr::memmem::Finder<'a>, usize),
+    /// Cut at spaces (`gaps`: at two or more), into at most `max` cells.
+    Words { gaps: bool, max: usize, aligned: bool },
+    /// The line is the one cell.
+    Raw,
+    /// The groups of a pattern.
+    Groups(&'a fancy_regex::Regex),
 }
 
-/// `commas_loop` for `text[a..b]`, 32 bytes at a time: all of them are
-/// compared at once, the answer is a bit for each, and the commas are
-/// where the set bits are.  Reads past `b`, never past the text.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn commas_avx2(text: &[u8], a: usize, b: usize, at: &mut Vec<u32>) -> bool {
-    use std::arch::x86_64::*;
-    at.clear();
-    let comma = _mm256_set1_epi8(b',' as i8);
-    let quote = _mm256_set1_epi8(b'"' as i8);
-    let tab = _mm256_set1_epi8(b'\t' as i8);
-    let mut i = a;
-    while i < b {
-        if i + 32 > text.len() {
-            for k in i..b {
-                match text[k] {
-                    b',' => at.push((k - a) as u32),
-                    b'"' | b'\t' => return false,
-                    _ => {}
-                }
+impl<'a> Direct<'a> {
+    fn of(s: &'a Splitter, mode: u8) -> Self {
+        use crate::delimiter::Delimiter as D;
+        if mode == 0 || s.bordered {
+            return Direct::No;
+        }
+        let cut = s.column_positions.as_ref().is_some_and(|p| !p.is_empty());
+        match &s.delim {
+            D::Str(d) if d.len() == 1 => {
+                let sep = d.as_bytes()[0];
+                let csv = sep == b',';
+                // a tab in a cell is widened, which no span of the line is
+                let stop = if sep == b'\t' { NONE } else { b'\t' };
+                Direct::Byte { marks: Marks { a: sep, b: if csv { b'"' } else { sep }, stop }, csv }
             }
-            break;
+            D::Str(d) if d.len() > 1 => Direct::Text(memchr::memmem::Finder::new(d.as_bytes()), d.len()),
+            D::Space if !cut => Direct::Words { gaps: false, max: s.max_fields, aligned: false },
+            D::DoubleSpace if !cut => Direct::Words { gaps: true, max: s.max_fields, aligned: s.aligned.is_some() },
+            D::Raw => Direct::Raw,
+            D::Regex { re, .. } => Direct::Groups(re),
+            _ => Direct::No,
         }
-        // SAFETY: the 32 bytes from `i` are inside `text`
-        let v = unsafe { _mm256_loadu_si256(text.as_ptr().add(i) as *const __m256i) };
-        let keep = if b - i >= 32 { u32::MAX } else { (1u32 << (b - i)) - 1 };
-        let other = _mm256_or_si256(_mm256_cmpeq_epi8(v, quote), _mm256_cmpeq_epi8(v, tab));
-        if _mm256_movemask_epi8(other) as u32 & keep != 0 {
-            return false;
-        }
-        let mut bits = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, comma)) as u32 & keep;
-        while bits != 0 {
-            at.push((i - a) as u32 + bits.trailing_zeros());
-            bits &= bits - 1;
-        }
-        i += 32;
     }
-    true
+
+    /// Put line `i` in the chunk, as a row or as a line that is none.
+    /// False: the line is left to `Splitter::split`, and nothing was put.
+    #[inline]
+    fn put(&self, level: Level, lines: &Lines, i: usize, width: usize, at: &mut Vec<u32>, c: &mut Chunk) -> bool {
+        let line = lines.get(i);
+        let text = lines.text.as_bytes();
+        let before = c.cells.len();
+        let count = match self {
+            Direct::No => return false,
+            Direct::Byte { marks, csv } => {
+                let (from, to) = lines.span(i);
+                let (mut a, mut b) = (from, to);
+                if *csv {
+                    // the line is stripped before it is cut, so a quote
+                    // after a space starts the field
+                    let t = crate::pyfmt::py_strip(line);
+                    a += t.as_ptr() as usize - line.as_ptr() as usize;
+                    b = a + t.len();
+                }
+                if !scan::marks(level, text, a, b, *marks, at) {
+                    return false;
+                }
+                let (bytes, off, sep) = (&text[a..b], a - from, marks.a);
+                let (mut k, mut start, mut count) = (0, 0, 0);
+                loop {
+                    count += 1;
+                    match at.get(k).map(|&p| p as usize) {
+                        None => {
+                            c.cells.push(span(line, off + start, off + bytes.len()));
+                            break;
+                        }
+                        Some(p) if bytes[p] == sep => {
+                            c.cells.push(span(line, off + start, off + p));
+                            (start, k) = (p + 1, k + 1);
+                        }
+                        // a quote: it starts the field, and the next one
+                        // ends it.  Any other row with quotes (`""`, text
+                        // after the closing quote, a quote inside a field)
+                        // is left to the rules of Python's csv.
+                        Some(p) => {
+                            let mut j = k + 1;
+                            while at.get(j).is_some_and(|&q| bytes[q as usize] != b'"') {
+                                j += 1;
+                            }
+                            let close = at.get(j).map(|&q| q as usize);
+                            let ends = close.is_some_and(|q| q + 1 == bytes.len() || bytes[q + 1] == sep);
+                            let (Some(q), true, true) = (close, ends, p == start) else {
+                                c.cells.truncate(before);
+                                return false;
+                            };
+                            c.cells.push(span(line, off + start + 1, off + q));
+                            if q + 1 == bytes.len() {
+                                break;
+                            }
+                            (start, k) = (q + 2, j + 2);
+                        }
+                    }
+                }
+                count
+            }
+            Direct::Text(finder, len) => {
+                if memchr::memchr(b'\t', line.as_bytes()).is_some() {
+                    return false;
+                }
+                let (mut start, mut count) = (0, 1);
+                for p in finder.find_iter(line.as_bytes()) {
+                    c.cells.push(span(line, start, p));
+                    start = p + len;
+                    count += 1;
+                }
+                c.cells.push(span(line, start, line.len()));
+                count
+            }
+            Direct::Words { gaps, max, aligned } => {
+                let (a, b) = lines.span(i);
+                if !scan::words(level, text, a, b, at) {
+                    return false;
+                }
+                // the rule drawn under a header is no row
+                if at.first().is_some_and(|&s| matches!(text[a + s as usize], b'-' | b'=' | b'+')) && crate::delimiter::is_rule(line) {
+                    c.rejected.push((i as u32, None));
+                    return true;
+                }
+                // `at` has where each word starts and ends: the words of a
+                // cell are put together in it, a cell after a cell
+                let mut cells = 0;
+                for w in 0..at.len() / 2 {
+                    let (s, e) = (at[2 * w], at[2 * w + 1]);
+                    let joined = if *gaps { s - at[(2 * cells).max(1) - 1] < 2 } else { false };
+                    if cells > 0 && (joined || cells == *max) {
+                        // one space before it, or no cell is left for it
+                        at[2 * cells - 1] = e;
+                    } else {
+                        (at[2 * cells], at[2 * cells + 1]) = (s, e);
+                        cells += 1;
+                    }
+                }
+                if *gaps && (cells == 0 || (*aligned && cells < *max)) {
+                    // a line that is one space is a row of one empty cell;
+                    // a row short of cells may be cut where the columns start
+                    return false;
+                }
+                c.cells.extend(at[..2 * cells].chunks_exact(2).map(|w| CellRef { start: w[0], len: w[1] - w[0] }));
+                cells
+            }
+            Direct::Raw => {
+                if memchr::memchr(b'\t', line.as_bytes()).is_some() {
+                    return false;
+                }
+                let cell = line.trim_end_matches(['\n', '\r']);
+                c.cells.push(if cell.is_empty() { CellRef::default() } else { CellRef { start: 0, len: cell.len() as u32 } });
+                1
+            }
+            Direct::Groups(re) => {
+                let Ok(Some(groups)) = re.captures(line) else {
+                    c.rejected.push((i as u32, None));
+                    return true;
+                };
+                if groups.len() - 1 != width {
+                    c.rejected.push((i as u32, Some(groups.len() - 1)));
+                    return true;
+                }
+                for g in 1..groups.len() {
+                    let cell = groups.get(g).map_or("", |m| m.as_str());
+                    if cell.contains('\t') {
+                        c.pool.push(crate::delimiter::clean_cell(Cow::Borrowed(cell)).into_owned());
+                        c.cells.push(CellRef { start: POOL | (c.pool.len() - 1) as u32, len: 0 });
+                    } else {
+                        let from = cell.as_ptr() as usize - line.as_ptr() as usize;
+                        c.cells.push(if cell.is_empty() { CellRef::default() } else { span(line, from, from + cell.len()) });
+                    }
+                }
+                groups.len() - 1
+            }
+        };
+        if count == width {
+            c.row_line.push(i as u32);
+        } else {
+            c.cells.truncate(before);
+            c.rejected.push((i as u32, Some(count)));
+        }
+        true
+    }
+}
+
+/// The cell `line[a..b]`, without the space around it.
+#[inline]
+fn span(line: &str, a: usize, b: usize) -> CellRef {
+    let cell = crate::pyfmt::py_strip(&line[a..b]);
+    if cell.is_empty() {
+        CellRef::default()
+    } else {
+        CellRef { start: (cell.as_ptr() as usize - line.as_ptr() as usize) as u32, len: cell.len() as u32 }
+    }
 }
 
 fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, ids: &[u32], mode: u8) -> Chunk {
@@ -416,45 +568,15 @@ fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, ids: &[u32], mo
         pool: Vec::new(),
         rejected: Vec::new(),
     };
-    let direct = mode > 0 && !splitter.bordered && matches!(&splitter.delim, crate::delimiter::Delimiter::Str(s) if s == ",");
-    #[cfg(target_arch = "x86_64")]
-    let wide = mode == 2 && std::arch::is_x86_feature_detected!("avx2");
+    let direct = Direct::of(splitter, mode);
+    let level = if mode == 1 { Level::Loop } else { Level::best() };
     let mut at: Vec<u32> = Vec::with_capacity(64);
     for &i in ids {
         let i = i as usize;
-        let line = lines.get(i);
-        if direct {
-            #[cfg(target_arch = "x86_64")]
-            let plain = if wide {
-                let (a, b) = lines.span(i);
-                // SAFETY: the processor has AVX2
-                unsafe { commas_avx2(lines.text.as_bytes(), a, b, &mut at) }
-            } else {
-                commas_loop(line.as_bytes(), &mut at)
-            };
-            #[cfg(not(target_arch = "x86_64"))]
-            let plain = commas_loop(line.as_bytes(), &mut at);
-            if plain {
-                if at.len() + 1 != width {
-                    c.rejected.push((i as u32, Some(at.len() + 1)));
-                    continue;
-                }
-                let base = line.as_ptr() as usize;
-                let mut start = 0;
-                for k in 0..width {
-                    let end = at.get(k).map_or(line.len(), |&e| e as usize);
-                    let cell = crate::pyfmt::py_strip(&line[start..end]);
-                    c.cells.push(if cell.is_empty() {
-                        CellRef::default()
-                    } else {
-                        CellRef { start: (cell.as_ptr() as usize - base) as u32, len: cell.len() as u32 }
-                    });
-                    start = end + 1;
-                }
-                c.row_line.push(i as u32);
-                continue;
-            }
+        if direct.put(level, lines, i, width, &mut at, &mut c) {
+            continue;
         }
+        let line = lines.get(i);
         let Some(cells) = splitter.split(line) else {
             c.rejected.push((i as u32, None));
             continue;
@@ -486,13 +608,73 @@ mod tests {
     use super::*;
     use crate::delimiter::Delimiter;
 
+    /// Numbers that look random, the same each run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % n
+        }
+    }
+
+    /// Lines made of the pieces that matter to a splitter, in any order.
+    fn made_up(dice: &mut Dice, n: usize, pieces: &[&str]) -> Vec<String> {
+        (0..n)
+            .map(|_| (0..dice.roll(14)).map(|_| pieces[dice.roll(pieces.len())]).collect::<String>())
+            .collect()
+    }
+
+    /// Split `texts` each way and for each width up to `widths`: the same
+    /// rows, the same cells, the same lines left out and why.  Then each
+    /// line where it is the last of the text, with no block to read after it.
+    /// Gives how many rows there were and how many cells were not of a line.
+    fn same_each_way(sp: &Splitter, widths: usize, texts: &[String]) -> (usize, usize) {
+        let mut lines = Lines::default();
+        lines.extend(texts.iter().map(|s| s.as_str()), 0.0, 0);
+        let ids: Vec<u32> = (0..lines.len() as u32).collect();
+        let shown = |c: &Chunk, lines: &Lines, width: usize| -> Vec<Vec<String>> {
+            let mut t = Table::new(sp.clone(), width, 0);
+            t.cells = c.cells.clone();
+            t.row_line = c.row_line.clone();
+            t.pool = c.pool.clone();
+            (0..t.rows()).map(|r| t.row(lines, r).map(|s| s.to_string()).collect()).collect()
+        };
+        let (mut rows, mut pooled) = (0, 0);
+        for width in 1..=widths {
+            let old = parse_chunk(sp, width, &lines, &ids, 0);
+            rows += old.row_line.len();
+            pooled += old.pool.len();
+            for mode in [1, 2] {
+                let new = parse_chunk(sp, width, &lines, &ids, mode);
+                assert_eq!(new.rejected, old.rejected, "{:?} width {width} way {mode}", sp.delim);
+                assert_eq!(new.row_line, old.row_line, "{:?} width {width} way {mode}", sp.delim);
+                assert_eq!(shown(&new, &lines, width), shown(&old, &lines, width), "{:?} width {width} way {mode}", sp.delim);
+                // a cell is a span of its line each way, or of the pool each way
+                assert_eq!(new.cells, old.cells, "{:?} width {width} way {mode}", sp.delim);
+            }
+        }
+        let mut some = Lines::default();
+        for (n, text) in texts.iter().enumerate() {
+            some.push(text, 0.0, 0);
+            for width in [1, 3] {
+                let old = parse_chunk(sp, width, &some, &[n as u32], 0);
+                let new = parse_chunk(sp, width, &some, &[n as u32], 2);
+                assert_eq!((new.cells, new.rejected, new.pool), (old.cells, old.rejected, old.pool), "{:?} line {text:?}", sp.delim);
+            }
+        }
+        (rows, pooled)
+    }
+
     /// A comma table is split into the same cells each way: by the
-    /// splitter, and straight into the table by a loop or 32 bytes at a time.
+    /// splitter, and straight into the table by a loop or many bytes at a
+    /// time.
     #[test]
     fn a_comma_table_is_split_the_same_each_way() {
         let long = format!("{},{},{}", "a".repeat(31), "b".repeat(32), "c".repeat(33));
         let at_the_edges = format!("{},x,{}", "p".repeat(31), "q".repeat(29));
-        let texts: Vec<String> = [
+        let quoted_far = format!("\"{}\",\"{}\",\"x,y\"", "q".repeat(30), "r,".repeat(20));
+        let mut texts: Vec<String> = [
             "a,b,c",
             "1,2,3",
             " 1 , 2 ,3 ",
@@ -502,50 +684,106 @@ mod tests {
             "1,2",
             "1,2,3,4",
             "1,\"x,y\",3",
+            "\"1\",\"2\",\"3\"",
+            "\"1\",\"\",\" 3 \"",
+            "  \"1\",2,\"3\"  ",
+            "\"1\",2,\"3\",",
+            "\"a,b\",\"c\"",
             "1,say \"hi\",3",
+            "1,\"say \"\"hi\"\"\",3",
+            "1,\"x\"y,3",
+            "1, \"x\",3",
+            "1,\"x\" ,3",
+            "1,\"x,3",
+            "\"",
+            "\"\"",
+            "\"\",\"\",\"\"",
             "1,\t2,3",
             "1,2\t2,3",
             "\t1,2,3\t",
+            "1,\"a\tb\",3",
             "h\u{e9}llo,\u{a0}w\u{f6}rld\u{a0},\u{3000}",
+            "\u{a0}\"1\",2,3\u{a0}",
             "1,2,3\r",
             long.as_str(),
             at_the_edges.as_str(),
+            quoted_far.as_str(),
             "1,2,\"3",
             "x,y,z",
         ]
         .iter()
         .map(|s| s.to_string())
         .chain((0..70).map(|n| format!("{},{},{}", "x".repeat(n), "y".repeat(n % 7), "z".repeat(70 - n))))
-        .chain(["end,of,text".to_string(), "a,b".to_string(), "1,2,3".to_string()])
+        .chain((0..70).map(|n| format!("\"{}\",{},\"{}\"", "x".repeat(n), "y".repeat(n % 7), ",".repeat(70 - n))))
         .collect();
-        let mut lines = Lines::default();
-        lines.extend(texts.iter().map(|s| s.as_str()), 0.0, 0);
-        let ids: Vec<u32> = (0..lines.len() as u32).collect();
-        let sp = Splitter::new(Delimiter::Str(",".into()));
-        let shown = |c: &Chunk| -> Vec<Vec<String>> {
-            let mut t = Table::new(sp.clone(), 3, 0);
-            t.cells = c.cells.clone();
-            t.row_line = c.row_line.clone();
-            t.pool = c.pool.clone();
-            (0..t.rows()).map(|r| t.row(&lines, r).map(|s| s.to_string()).collect()).collect()
-        };
-        let old = parse_chunk(&sp, 3, &lines, &ids, 0);
-        assert!(old.row_line.len() > 80 && !old.pool.is_empty() && old.rejected.len() >= 4);
-        for mode in [1, 2] {
-            let new = parse_chunk(&sp, 3, &lines, &ids, mode);
-            assert_eq!(new.row_line, old.row_line, "way {mode}");
-            assert_eq!(new.rejected, old.rejected, "way {mode}");
-            assert_eq!(shown(&new), shown(&old), "way {mode}");
+        let mut dice = Dice(11);
+        texts.extend(made_up(&mut dice, 3000, &[",", ",", ",", "\"", "\"", " ", "ab", "c", "\u{e9}", "\t", "\",\"", "\"\""]));
+        texts.extend(["end,of,text".to_string(), "a,b".to_string(), "\"1\",2,\"3\"".to_string()]);
+        let (rows, pooled) = same_each_way(&Splitter::new(Delimiter::Str(",".into())), 6, &texts);
+        assert!(rows > 2000 && pooled > 100, "{rows} rows, {pooled} cells of the pool");
+    }
+
+    /// And so is a table of any other delimiter.
+    #[test]
+    fn every_table_is_split_the_same_each_way() {
+        let mut dice = Dice(5);
+        // one byte: a tab is cut at where it is the delimiter, and widened
+        // in a cell where it is not; a quote is text
+        for d in ["\t", "|", ";", " ", "\""] {
+            let mut texts = made_up(&mut dice, 3000, &[d, d, d, "\"", " ", "  ", "ab", "c", "\u{e9}", "\t", ","]);
+            texts.extend([format!("{0}a{0}b{0}", d), String::new(), "   ".into(), format!("{}{d}{}", "a".repeat(31), "b".repeat(40))]);
+            let (rows, _) = same_each_way(&Splitter::new(Delimiter::Str(d.into())), 6, &texts);
+            assert!(rows > 2000, "{d:?}: {rows} rows");
         }
-        // and a line at a time, where each line is the end of the text
-        for n in 1..=lines.len() {
-            let mut some = Lines::default();
-            some.extend(texts[..n].iter().map(|s| s.as_str()), 0.0, 0);
-            let last = [n as u32 - 1];
-            let old = parse_chunk(&sp, 3, &some, &last, 0);
-            let new = parse_chunk(&sp, 3, &some, &last, 2);
-            assert_eq!((new.cells, new.rejected, new.pool), (old.cells, old.rejected, old.pool), "line {n}");
+        // a text of several bytes, one that can overlap itself among them
+        for d in [", ", "||", " | ", "aa", "\u{2502}"] {
+            let mut texts = made_up(&mut dice, 3000, &[d, d, d, "|", " ", "a", "bc", "\u{e9}", "\t", ","]);
+            texts.extend([format!("{0}a{0}b{0}", d), String::new(), "aaa".into(), "aaaa".into(), " a ".into()]);
+            let (rows, _) = same_each_way(&Splitter::new(Delimiter::Str(d.into())), 6, &texts);
+            assert!(rows > 2000, "{d:?}: {rows} rows");
         }
+        // spaces: any number, and two or more; a cap on the cells, where the
+        // last takes what is left; rules under a header; other blank bytes
+        let pieces = [" ", " ", "  ", "   ", "ab", "c", "ab", "c", "--", "==", "-", "+", "\t", "\u{a0}", "\u{e9}", "\u{1f}"];
+        for d in [Delimiter::Space, Delimiter::DoubleSpace] {
+            for max in [0, 1, 2, 3, 5] {
+                let mut texts = made_up(&mut dice, 3000, &pieces);
+                texts.extend(made_up(&mut dice, 2000, &[" ", "  ", "   ", "ab", "c", "defgh", "-"]));
+                texts.extend(["---  ---  ---", "--- --- ---", "=== ==", "  a  b  ", " a b ", "a  b c  d   e", "", "    "].map(String::from));
+                texts.extend((0..40).map(|n| format!("{} {}  {}", "x".repeat(n), "y".repeat(40 - n), "z".repeat(n % 5 + 1))));
+                let mut sp = Splitter::new(d.clone());
+                sp.max_fields = max;
+                let (rows, _) = same_each_way(&sp, 6, &texts);
+                assert!(rows > 2000, "{d:?} cap {max}: {rows} rows");
+                // a table read by its header: a row short of cells is cut
+                // where the columns start
+                sp.aligned = Some(vec![0, 4, 9]);
+                let (rows, _) = same_each_way(&sp, 6, &texts);
+                assert!(rows > 1000, "{d:?} cap {max}, by its header: {rows} rows");
+            }
+        }
+        // the line as it is
+        let mut texts = made_up(&mut dice, 2000, &[" ", "ab", "\t", "\u{e9}", ",", "\r"]);
+        texts.extend([String::new(), "   ".into(), "a\tb".into()]);
+        let (rows, pooled) = same_each_way(&Splitter::new(Delimiter::Raw), 2, &texts);
+        assert!(rows > 2000 && pooled > 100, "raw: {rows} rows, {pooled} cells of the pool");
+        // the groups of a pattern: one that is not in the line, one with a tab
+        let re = Delimiter::regex(r"(?P<a>\w+) (?P<b>[\w\t ]*?)(?P<c>-\w+)?(?P<d>,.*)?$").unwrap();
+        let mut texts = made_up(&mut dice, 3000, &[" ", " ", "ab", "c", "\t", "-", ",", "\u{e9}"]);
+        texts.extend(["ab c".into(), "ab c\td-e,f".into(), "ab ".into(), String::new()]);
+        let (rows, pooled) = same_each_way(&Splitter::new(re), 5, &texts);
+        assert!(rows > 200 && pooled > 30, "pattern: {rows} rows, {pooled} cells of the pool");
+        // and what is not put straight into the table is split as it was
+        let mut sp = Splitter::new(Delimiter::Str("|".into()));
+        sp.bordered = true;
+        let texts: Vec<String> = ["| a | b |", "+---+---+", "| 1 | 2 |", "|---|---|", "1 | 2"].map(String::from).into();
+        assert_eq!(same_each_way(&sp, 3, &texts).0, 3);
+        let mut sp = Splitter::new(Delimiter::Space);
+        sp.column_positions = Some(vec![0, 4, 9]);
+        let texts = made_up(&mut dice, 500, &[" ", "  ", "ab", "c", "defgh"]);
+        assert!(same_each_way(&sp, 4, &texts).0 > 300);
+        let texts: Vec<String> = [r#"{"a": 1, "b": "x"}"#, r#"{"a": 2}"#, "no", r#"[1, 2]"#].map(String::from).into();
+        assert_eq!(same_each_way(&Splitter::new(Delimiter::Json), 2, &texts).0, 2);
     }
 
     #[test]

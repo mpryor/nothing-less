@@ -121,7 +121,7 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
     // becomes a line per object, as the TUI's reader regroups it
     let regrouped;
     let raw_lines = if matches!(opts.delimiter.as_deref(), None | Some("json"))
-        && crate::input::looks_like_json(lines)
+        && crate::input::looks_like_json(lines.iter().map(String::as_str))
         && crate::pyfmt::json_loads(&lines[0]).is_err()
     {
         let mut held = lines.to_vec();

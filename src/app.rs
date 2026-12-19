@@ -807,7 +807,7 @@ impl App {
                     let st = &mut self.streams[s];
                     st.first_at.get_or_insert(at);
                     st.arrived += lines.len();
-                    st.data.lines.extend(lines.iter().map(String::as_str), at, si);
+                    st.data.lines.append(&lines, at, si);
                     n += lines.len();
                 }
                 Event::Done { source, error } => {

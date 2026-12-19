@@ -27,6 +27,7 @@ mod pyfmt;
 mod screens;
 mod pyjson;
 mod recipe;
+mod scan;
 mod sessions;
 mod stats;
 mod statusbar;
