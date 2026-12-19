@@ -39,6 +39,8 @@ mod types;
 mod ui;
 mod wrappers;
 #[cfg(test)]
+mod detect_tests;
+#[cfg(test)]
 mod golden;
 #[cfg(test)]
 mod live_tests;
