@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0-rc.1 (unreleased)
+## 2.0.0-rc.2 (unreleased)
 
 nless is now written in Rust. The keys, commands, options, config files,
 sessions, views and recipes are the same as before.
@@ -9,6 +9,7 @@ sessions, views and recipes are the same as before.
 
 - ship as a self-contained program; Python is no longer needed to run it
 - load and update views much faster: a CSV file with a million rows opens in under a second, and sorting, filtering and grouping it each take well under a second on an 8-core laptop
+- split a file's lines into columns several times faster in the TUI, for every delimiter, for a regex with groups (the built-in log formats too) and for JSON: on an 8-core desktop a million JSON lines open in 0.15 s where they took 0.44 s, and a Spring Boot log of a million lines in 0.1 s where it took 0.43 s. `--no-tui` is as fast as before
 - search keybindings and ex-mode commands in the help screen, by their words in any order and form (`columns splitting` finds `Split column`) and by what other tools call them (`cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`)
 - edit settings from the help screen's Config tab
 - open each table of an output that holds several (`kubectl get all`, `netstat -an`) in a buffer of its own, named by the title above it or `table 2`, `table 3`; a notice says at which line the first ends. `--table N` shows the Nth first, and with `--no-tui` writes it instead of the first
@@ -27,6 +28,7 @@ sessions, views and recipes are the same as before.
 
 ### Fix
 
+- show a big file's columns at their full width as soon as it has loaded; they could stay as narrow as its first rows until a key was pressed
 - detect columns separated by two or more spaces as such (`space+`) also when a single space would split the first lines alike, so a value with a space further down stays in one cell
 - detect a table under title lines that do not split, instead of opening it as `raw`
 - read a table under a title of several words (`Active Internet connections (only servers)`) with its own header, instead of taking the title for the header
