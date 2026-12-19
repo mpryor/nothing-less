@@ -24,7 +24,7 @@ The short version, with the largest gains first:
 3. **Each action does only its own work.** A search in 1.x also sorted every row again, and a new batch of lines on a sorted stream sorted everything again. In 2.0 a search only searches, and 5,000 new rows are merged into a sorted million in 5 ms.
 4. **Every core is used.** Python threads made the split slower. In Rust the same step on 8 cores is 3.5 times faster, and the actions in the table above gain 1.3 to 5 times from the 8 cores.
 5. **Memory is managed at compile time.** Python's cyclic garbage collector alone was 63% of the split. In Rust a different allocator ([mimalloc](https://github.com/microsoft/mimalloc)) nearly halves the sort by a text column.
-6. **SIMD pays when it takes the text a block at a time.** Looking for the next comma with `memchr` is no faster than a byte loop, because the commas are ten bytes apart. Comparing 32 bytes at once and reading off every comma in them is nearly 4 times faster. That, and keeping the lines as one text from the reader on, took the load from 141 ms to 70 ms. A search for plain text in one pass over that text went from 106 ms to 17 ms.
+6. **SIMD pays when it takes the text a block at a time.** Looking for the next comma with `memchr` is no faster than a byte loop, because the commas are ten bytes apart. Comparing 32 bytes at once and reading off every comma in them is nearly 4 times faster. That, and keeping the lines as one text from the reader on, took the load from 141 ms to 70 ms. A search for plain text in one pass over that text went from 106 ms to 17 ms. Lines cut by a regex or read as JSON gained 4 to 26 times from something else: code written for that one job, with the library kept for the lines it is not sure of.
 7. **There is no interpreter to start.** Python needs 270 ms to import the app before it reads a byte.
 
 ## How it was measured
@@ -544,9 +544,8 @@ That is two changes, and the speed test times them apart (`split_ways` in `src/p
 | Tab | 262 | 121 | 62 | 48 | 27 | 18 |
 | Runs of spaces | 280 | 133 | 89 | 55 | 29 | 22 |
 | Space, bar, space | 256 | 105 | 105 | 48 | 24 | 24 |
-| A regex with groups | 1,674 | 1,598 | 1,596 | 286 | 281 | 272 |
 
-The larger half of the gain is not SIMD. It is section 2 again: no list for each line, and no copy. SIMD then takes a third to a half off what is left on one thread, and a quarter to a third on eight. A delimiter of several bytes was found with `memmem` in both columns, so it gains only from the first change. A line cut by a regex gains nothing from either, because its time is spent in the regex. These figures are from the AVX2 path. The SSE2 and NEON paths are held to the same answers by a test, and were not timed.
+The larger half of the gain is not SIMD. It is section 2 again: no list for each line, and no copy. SIMD then takes a third to a half off what is left on one thread, and a quarter to a third on eight. A delimiter of several bytes was found with `memmem` in both columns, so it gains only from the first change. These figures are from the AVX2 path. The SSE2 and NEON paths are held to the same answers by a test, and were not timed.
 
 **The reader.** Cutting the input into lines was a byte loop over a copy of each read. It is now `memchr` over the bytes as they were read, with the lines appended to one block (section 2). Cutting a million lines out of reads of 1 MiB took 84 ms and takes 26 ms (`line_ends` in the speed test).
 
@@ -593,6 +592,38 @@ For cells of nine characters the search algorithm hardly matters in either langu
 |---|---:|---:|---:|
 | Every row loaded | 141 ms | 99 ms | 70 ms |
 | Search for `name0012` | 106 ms | | 17 ms |
+**A regex with groups, and JSON.** Neither of these gains from finding bytes faster. A line cut by a regex took 1.7 µs, six times a comma line, and five sixths of that was inside the regex engine. A line of JSON took the same, most of it in the JSON parser and the rest in writing the values out again. Both were made faster the same way: by code that does only what this one job needs, with the general code kept for every line it is not sure of.
+
+The `regex` crate can say quickly whether a line matches. To say where each group began and ended it falls back on slower engines that carry the group positions along with every step. A log format, though, is nearly always a simple pattern: `(\S+) (\d+),(.*?),(.*)` is a run of one kind of byte, then a literal, then another run. So when a pattern is given, nless now tries to turn it into a short list of steps of that kind ([`src/pattern.rs`](https://github.com/mpryor/nothing-less/blob/main/src/pattern.rs)), and runs the steps on each line:
+
+- A run that cannot be followed by one of its own bytes never has to give any back. `\S+` before a space is like that, and so is `\d+` before a comma. It is one loop.
+- A run that can, such as `.*?` before a comma, can only end where the next literal starts. `memchr` finds that place, where a regex engine would try every byte on the way.
+- Everything else backtracks as a textbook matcher does, with a limit on the work for each line.
+
+The pattern is read through `fancy-regex`'s own parser, so that it means here what it means there. Look-arounds, backreferences, possessive groups, Unicode classes and lines that are not ASCII are left to the engine, and so is a line on which the steps reach their limit.
+
+JSON was read by `serde_json` into a tree: a map, with a `String` for each key and each value, built and thrown away for each line. Each value was then written out again as a cell. [`src/jsonrow.rs`](https://github.com/mpryor/nothing-less/blob/main/src/jsonrow.rs) walks the line once and builds nothing:
+
+- A string with no escape in it is a range of the line, as in section 2. So is a number that Python would write the same way.
+- Log lines have the same keys in the same order. What stands between two values, such as `,"status":"`, is on this line what it was on the last one, so it is compared with the last line's in one step, and not read again as a comma, a key and a colon.
+- The end of a string is looked for 8 bytes at a time, in a `u64`, with ordinary arithmetic.
+- A list or an object inside is written out once, in the form `json.dumps` gives it, straight from the text.
+
+A key with an escape in it, a key that comes twice, `\u` in a string, `NaN`, and anything that is not JSON are left to the parser, which has the last word on what is valid.
+
+Splitting a million lines, in ms (`split_ways` again):
+
+| Lines | Before, 1 thread | Now | Before, 8 threads | Now |
+|---|---:|---:|---:|---:|
+| A regex of eight groups on comma lines | 1,690 | 188 | 309 | 37 |
+| The Spring Boot log format | 2,098 | 244 | 347 | 42 |
+| A pattern with `.*?` in it | 3,752 | 142 | 598 | 26 |
+| JSON, eight plain values | 1,673 | 171 | 303 | 38 |
+| JSON with a list and an escaped string | 2,312 | 395 | 429 | 91 |
+
+In the app, a file of a million JSON lines was loaded in 438 ms and is now loaded in 151 ms. A Spring Boot log of a million lines went from 425 ms to 95 ms (`a_million_lines_of_json_and_of_a_log`). `--no-tui` still splits the general way and gains nothing here.
+
+There is no SIMD of nless's own in either file, and no `unsafe`. Both are the opposite of the usual advice to use the library. The libraries are right, and are still what decides every doubtful line. They are also general, and a pager reads a million lines that all look alike. Each file is held to the library by a test on random input: 400 random patterns and every built-in log format against `fancy-regex`, and 60,000 random lines against `serde_json`, with the same cells required from both.
 
 The sorts, the filter and the group did not move. None of their time goes to finding bytes.
 
@@ -601,7 +632,9 @@ What nless 2.0 uses, then:
 - `memchr` to cut the input into lines, and in the reader of quoted CSV fields.
 - `src/scan.rs` to cut a line into cells, a block at a time.
 - `memmem` for a delimiter of several bytes.
-- The `regex` crate, through `fancy-regex`, for search, filters and log formats. A search for plain text runs it once over the whole text.
+- The `regex` crate, through `fancy-regex`, for search and filters. A search for plain text runs it once over the whole text.
+- `src/pattern.rs` to cut a line by a log format or another regex with groups, with `fancy-regex` behind it for the patterns and lines it does not take.
+- `src/jsonrow.rs` to read a line of JSON, with `serde_json` behind it.
 
 ## 8. Nothing to start
 
@@ -622,9 +655,9 @@ Before the Python version reads a byte it imports about 600 modules. A pager is 
 
 ## What it cost
 
-The Rust version is 39,100 lines, of which 9,800 are tests. The Python version was 24,700 lines, with 20,400 lines of tests beside it. Rust took more code for the same features, partly because the pieces of Python that 1.x defined its cells by (`str.strip`, `csv.reader`, `json.dumps`, how a float prints) had to be matched by hand in `src/pyfmt.rs`.
+The Rust version is 40,700 lines, of which 10,200 are tests. The Python version was 24,700 lines, with 20,400 lines of tests beside it. Rust took more code for the same features, partly because the pieces of Python that 1.x defined its cells by (`str.strip`, `csv.reader`, `json.dumps`, how a float prints) had to be matched by hand in `src/pyfmt.rs`.
 
-A rewrite that is faster and subtly different would be worse than no rewrite. Three things guard against that: screens and batch output recorded from the Python version and compared with the Rust output (`tests/golden/`), views checked against the same query in SQLite (`src/reconcile.rs`), and the test that holds `update` to `rebuild`.
+A rewrite that is faster and subtly different would be worse than no rewrite. Three things guard against that: screens and batch output recorded from the Python version and compared with the Rust output (`tests/golden/`), views checked against the same query in SQLite (`src/reconcile.rs`), and the test that holds `update` to `rebuild`. Each fast path of section 7 is held to the general code in the same way.
 
 There is `unsafe` code in two places. One is two calls into libc (`getuid` and `kill`) for the control socket, and one line in a test. The other is `src/scan.rs`, which reads 16 or 32 bytes at a time through a pointer, where the compiler cannot check that the bytes are there. Each of those reads comes after a test that the whole block is inside the text, and a test runs every wide routine against the plain byte loop on 16,000 pieces of text of up to 200 bytes, with five things to look for in each, and requires the same answer. That file is worth up to half of the split on one thread and a third of it on eight. The rest of the speed above comes from code the compiler checks.
 
