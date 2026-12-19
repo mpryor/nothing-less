@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use crate::buffer::{Buffer, Column, Data, FAR_RIGHT, Filter, make_columns};
 use crate::cli::Options;
 use crate::delimiter::{
-    Delimiter, Splitter, aligned_columns, detect_space_splitting_strategy, find_header_index, find_preamble_end,
+    Delimiter, Splitter, aligned_columns, detect_space_splitting_strategy,
     infer_delimiter, py_regex, split_aligned_row, split_by_positions, split_double_space,
 };
 use crate::pyfmt::py_strip;
@@ -245,6 +245,7 @@ pub fn setup(
     // spaces that were asked for too, as `--no-tui` reads them
     (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &sp.delim);
     sp.aligned = aligned_columns(&sample, &sp.delim);
+    sp.bordered = crate::delimiter::bordered(&sample, &sp.delim);
     if let (true, Some(at), true) = (p.inferred, &sp.aligned, sp.column_positions.is_some()) {
         sp.delim = crate::delimiter::aligned_delimiter(&sample, at);
     }
@@ -281,12 +282,7 @@ pub fn setup(
     // 3. preamble
     let mut first = p.start;
     if p.inferred && !headerless(&sp.delim) {
-        let n = title
-            + if sp.column_positions.is_some() {
-                find_preamble_end(&batch[title..])
-            } else {
-                find_header_index(&batch[title..], &sp.delim, sp.max_fields)
-            };
+        let n = title + sp.header_index(&batch[title..]);
         p.preamble = (p.start..p.start + n).map(|i| i as u32).collect();
         first += n;
     }
@@ -505,6 +501,49 @@ fn warn_mismatch_once(p: &mut Parse, count: usize, notes: &mut Notes) {
 /// as `space`.  It is a title when the line below it names columns two
 /// spaces apart, and not as many of them as it has words.
 pub fn table_below_title(inferred: &Delimiter, lines: &[&str]) -> Option<(Delimiter, usize)> {
+    plain_below_title(inferred, lines).or_else(|| headed_below_title(inferred, lines, None))
+}
+
+/// How far down a table may start under lines that are not part of it (the
+/// summary of `top` is six lines and a blank one).
+const TITLE_LINES: usize = 12;
+
+/// A table that names its columns in its first line ([`aligned_columns`]),
+/// under lines that are not laid out in those columns: a title (`netstat`,
+/// `w`), a summary (`top`) or a legend (`dpkg -l`).
+///
+/// `given` is the delimiter to read the table with, when it was chosen.
+fn headed_below_title(inferred: &Delimiter, lines: &[&str], given: Option<&Delimiter>) -> Option<(Delimiter, usize)> {
+    let spaces = matches!(inferred, Delimiter::Raw | Delimiter::Space | Delimiter::DoubleSpace);
+    use crate::delimiter::{fits, heading_line, named_words, names_apart, space_cells};
+    let headed = |sample: &[&str], d: &Delimiter| aligned_columns(sample, d).is_some() || named_words(sample, d).is_some();
+    if !spaces || headed(&sample_lines(lines, FIRST_BATCH_LINES), inferred) {
+        return None;
+    }
+    (1..lines.len().min(TITLE_LINES + 1)).filter(|&k| !py_strip(lines[k]).is_empty()).find_map(|k| {
+        let below = sample_lines(&lines[k..], FIRST_BATCH_LINES);
+        let d = given.cloned().unwrap_or_else(|| infer_delimiter(&below));
+        let mut above = lines[..k].iter().filter(|l| !py_strip(l).is_empty());
+        if let Some(columns) = aligned_columns(&below, &d) {
+            let header = names_apart(&below, &d, Some(&columns));
+            return (header && above.all(|l| !fits(&columns, l))).then_some((d, k));
+        }
+        if !names_apart(&below, &d, None) {
+            return None;
+        }
+        // split on spaces alone, a line above is told from a row by how
+        // many words it has; where the last column takes the rest of each
+        // row, only one line that cannot name columns is taken for a title
+        let (n, rest) = named_words(&below, &d)?;
+        let apart = |l: &&str| {
+            let w = space_cells(l, &d);
+            w < n || (w > n && !rest) || (k == 1 && !heading_line(l, &d))
+        };
+        above.all(apart).then_some((d, k))
+    })
+}
+
+fn plain_below_title(inferred: &Delimiter, lines: &[&str]) -> Option<(Delimiter, usize)> {
     match inferred {
         Delimiter::Raw => {
             let delims = [",", "\t", "|", ";"].map(|d| Delimiter::Str(d.into()));
@@ -642,18 +681,20 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
             }
             // the first line is the header, below any title lines
             let mut k = title_lines(&cands, lines, &new);
+            let below: Vec<&str> = cands[k..].iter().take(200).map(|&i| lines.get(i as usize)).collect();
+            sp.bordered = crate::delimiter::bordered(&sample_lines(&below, FIRST_BATCH_LINES), &new);
             if new.is_space() {
                 // spaces are read as they are when a file opens with them,
                 // or going to another delimiter and back would lose rows
-                let below: Vec<&str> = cands[k..].iter().take(200).map(|&i| lines.get(i as usize)).collect();
+                let mut below = below;
+                if let Some((_, t)) = headed_below_title(&new, &below, Some(&new)) {
+                    k += t;
+                    below.drain(..t);
+                }
                 let sample = sample_lines(&below, FIRST_BATCH_LINES);
                 (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &new);
                 sp.aligned = aligned_columns(&sample, &new);
-                k += if sp.column_positions.is_some() {
-                    find_preamble_end(&below)
-                } else {
-                    find_header_index(&below, &new, sp.max_fields)
-                };
+                k += sp.header_index(&below);
             }
             p.preamble.extend_from_slice(&cands[..k]);
             header = cands[k];

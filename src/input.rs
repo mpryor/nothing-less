@@ -147,6 +147,13 @@ pub(crate) fn json_batch(lines: &mut Vec<String>, eof: bool) -> Option<Vec<Strin
                 break;
             }
             Some(Err(_)) => {
+                // a value that ends in the middle of a line is not one: the
+                // lines are text that starts like JSON (`[    0.000000] Linux`
+                // from `dmesg`), and stay as they are
+                let mid_line = !text[..at].trim_end_matches([' ', '\t']).ends_with('\n') && at > 0;
+                if mid_line && (eof || !out.is_empty()) {
+                    return Some(std::mem::take(lines));
+                }
                 if eof || !out.is_empty() {
                     // Not JSON after all (or broken): pass the rest through.
                     out.extend(text[at..].lines().map(str::to_string));
@@ -382,6 +389,15 @@ mod tests {
         assert_eq!(all_lines(&["{\"a\": 1}\n", "{\"a\": 2}\n"], None), [r#"{"a": 1}"#, r#"{"a": 2}"#]);
         assert_eq!(all_lines(&["{\n\"a\"", ": 1\n}\n"], Some(true)), [r#"{"a": 1}"#]);
         assert_eq!(all_lines(&["{not json\nplain\n"], None), ["{not json", "plain"]);
+    }
+
+    /// `dmesg`: a time in brackets starts each line, and is no JSON array.
+    #[test]
+    fn lines_that_start_like_json_stay_as_they_are() {
+        let text = "[    0.000000] Linux version 5.15\n[    0.000012] Command line: quiet\n[    1.250000] usb 1-1: new device\n";
+        assert_eq!(all_lines(&[text], None), text.lines().collect::<Vec<_>>());
+        // an array of numbers on each line is JSON, and is still taken apart
+        assert_eq!(all_lines(&["[1, 2]\n[3]\n"], None), ["[1, 2]", "[3]"]);
     }
 
     #[test]

@@ -25,6 +25,8 @@ struct Case {
     /// Lines above the header, and lines left out below it.
     above: usize,
     skipped: usize,
+    /// Told only from all of its lines: the first few read otherwise.
+    whole: bool,
 }
 
 fn case(name: &'static str, text: &str, delim: &'static str, columns: &[&'static str], rows: usize, first: &[&'static str]) -> Case {
@@ -37,6 +39,7 @@ fn case(name: &'static str, text: &str, delim: &'static str, columns: &[&'static
         first: first.to_vec(),
         above: 0,
         skipped: 0,
+        whole: false,
     }
 }
 
@@ -54,6 +57,11 @@ impl Case {
 
     fn skipped(mut self, n: usize) -> Case {
         self.skipped = n;
+        self
+    }
+
+    fn whole(mut self) -> Case {
+        self.whole = true;
         self
     }
 
@@ -574,6 +582,373 @@ fn commands() -> Vec<Case> {
             &["root", "1", "0.0", "0.0", "2616", "1752", "?", "Sl", "07:17", "0:00", "/init"],
         )
         .above(1),
+        case(
+            "free, a first column without a name",
+            &[
+                "               total        used        free      shared  buff/cache   available",
+                "Mem:            15Gi       2.5Gi        10Gi       3.0Mi       3.0Gi        12Gi",
+                "Swap:          8.0Gi          0B       8.0Gi",
+            ]
+            .join("\n"),
+            "space",
+            &["", "total", "used", "free", "shared", "buff/cache", "available"],
+            2,
+            &["Mem:", "15Gi", "2.5Gi", "10Gi", "3.0Mi", "3.0Gi", "12Gi"],
+        ),
+        case(
+            "ps aux, one command far longer than the rest",
+            &[
+                "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND",
+                "root           1  0.0  0.0 170088 12092 ?        Ss   Dec17   0:01 /sbin/init",
+                "root           2  0.0  0.0   2616  1444 ?        Sl   Dec17   0:00 /init",
+                "root          61  0.0  0.1  68680 17208 ?        S<s  Dec17   0:00 /lib/systemd/systemd-journald",
+                "syslog       214  0.0  0.0 224344  4660 ?        Ssl  Dec17   0:00 /usr/sbin/rsyslogd -n -iNONE",
+                "matt         611  0.4  2.3 39636512 379816 pts/1 Sl+  08:34   9:01 node /usr/lib/node_modules/app/server.js --flag-0=value-0 --flag-1=value-1 --flag-2=value-2 --flag-3=value-3 --flag-4=value-4 --flag-5=value-5 --flag-6=value-6 --flag-7=value-7 --flag-8=value-8 --flag-9=value-9 --flag-10=value-10 --flag-11=value-11 --flag-12=value-12 --flag-13=value-13 --flag-14=value-14 --flag-15=value-15 --flag-16=value-16 --flag-17=value-17 --flag-18=value-18 --flag-19=value-19 --flag-20=value-20 --flag-21=value-21 --flag-22=value-22 --flag-23=value-23 --flag-24=value-24 --flag-25=value-25 --flag-26=value-26 --flag-27=value-27 --flag-28=value-28 --flag-29=value-29",
+                "matt         702  0.0  0.0  10072  3460 pts/1    R+   18:40   0:00 ps aux",
+            ]
+            .join("\n"),
+            "space",
+            &["USER", "PID", "%CPU", "%MEM", "VSZ", "RSS", "TTY", "STAT", "START", "TIME", "COMMAND"],
+            6,
+            &["root", "1", "0.0", "0.0", "170088", "12092", "?", "Ss", "Dec17", "0:01", "/sbin/init"],
+        ),
+        case(
+            "ps -ef, one command far longer than the rest",
+            &[
+                "UID          PID    PPID  C STIME TTY          TIME CMD",
+                "root           1       0  0 Dec17 ?        00:00:01 /sbin/init",
+                "root           2       1  0 Dec17 ?        00:00:00 /init",
+                "root          61       1  0 Dec17 ?        00:00:00 /lib/systemd/systemd-journald",
+                "matt         611     374  0 08:34 pts/1    00:09:01 node /usr/lib/node_modules/app/server.js --flag-0=value-0 --flag-1=value-1 --flag-2=value-2 --flag-3=value-3 --flag-4=value-4 --flag-5=value-5 --flag-6=value-6 --flag-7=value-7 --flag-8=value-8 --flag-9=value-9 --flag-10=value-10 --flag-11=value-11 --flag-12=value-12 --flag-13=value-13 --flag-14=value-14 --flag-15=value-15 --flag-16=value-16 --flag-17=value-17 --flag-18=value-18 --flag-19=value-19 --flag-20=value-20 --flag-21=value-21 --flag-22=value-22 --flag-23=value-23 --flag-24=value-24 --flag-25=value-25 --flag-26=value-26 --flag-27=value-27 --flag-28=value-28 --flag-29=value-29",
+                "matt         702     374  0 18:40 pts/1    00:00:00 ps -ef",
+            ]
+            .join("\n"),
+            "space",
+            &["UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"],
+            5,
+            &["root", "1", "0", "0", "Dec17", "?", "00:00:01", "/sbin/init"],
+        ),
+        case(
+            "findmnt, a tree in the first column",
+            &[
+                "TARGET                         SOURCE                  FSTYPE   OPTIONS",
+                "/                              /dev/sdc                ext4     rw,relatime,discard,errors=remount-ro,data=ordered",
+                "├─/mnt/wsl                     none                    tmpfs    rw,relatime",
+                "├─/usr/lib/wsl/drivers         drivers                 9p       ro,nosuid,nodev,noatime,dirsync,aname=drivers;fmask=222;dmask=222,mmap,access=client",
+                "├─/mnt/wslg                    none                    tmpfs    rw,relatime",
+                "│ ├─/mnt/wslg/distro           /dev/sdc                ext4     ro,relatime,discard,errors=remount-ro,data=ordered",
+                "│ └─/mnt/wslg/doc              none[/usr/share/doc]    overlay  rw,relatime,lowerdir=/systemvhd,upperdir=/system/rw/upper,workdir=/system/rw/work",
+                "├─/init                        rootfs[/init]           rootfs   ro,size=8185608k,nr_inodes=2046402",
+                "├─/dev                         none                    devtmpfs rw,nosuid,relatime,size=8185608k,nr_inodes=2046402,mode=755",
+                "│ └─/dev/pts                   devpts                  devpts   rw,nosuid,noexec,noatime,gid=5,mode=620,ptmxmode=000",
+                "└─/proc                        proc                    proc     rw,nosuid,nodev,noexec,noatime",
+            ]
+            .join("\n"),
+            "space+",
+            &["TARGET", "SOURCE", "FSTYPE", "OPTIONS"],
+            10,
+            &["/", "/dev/sdc", "ext4", "rw,relatime,discard,errors=remount-ro,data=ordered"],
+        ),
+        case(
+            "w, a line of load above and a command of one word",
+            &[
+                " 18:40:52 up 1 day, 10:06,  1 user,  load average: 3.11, 2.16, 1.45",
+                "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT",
+                "matt     pts/1    -                Thu08   34:06m  0.29s  0.29s -zsh",
+            ]
+            .join("\n"),
+            "space",
+            &["USER", "TTY", "FROM", "LOGIN@", "IDLE", "JCPU", "PCPU", "WHAT"],
+            1,
+            &["matt", "pts/1", "-", "Thu08", "34:06m", "0.29s", "0.29s", "-zsh"],
+        )
+        .above(1),
+        case(
+            "w, commands of several words",
+            &[
+                " 18:40:52 up 1 day, 10:06,  3 users,  load average: 3.11, 2.16, 1.45",
+                "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT",
+                "matt     pts/1    -                Thu08   34:06m  0.29s  0.29s -zsh",
+                "matt     pts/2    10.0.0.7         09:12    2.00s  1.10s  0.02s vim src/main.rs",
+                "root     tty1     -                Wed21    1day   0.05s  0.01s tail -f /var/log/syslog",
+            ]
+            .join("\n"),
+            "space",
+            &["USER", "TTY", "FROM", "LOGIN@", "IDLE", "JCPU", "PCPU", "WHAT"],
+            3,
+            &["matt", "pts/1", "-", "Thu08", "34:06m", "0.29s", "0.29s", "-zsh"],
+        )
+        .above(1),
+        case(
+            "top, a summary above",
+            &[
+                "top - 18:40:51 up 1 day, 10:06,  1 user,  load average: 3.39, 2.20, 1.45",
+                "Tasks:  84 total,   1 running,  83 sleeping,   0 stopped,   0 zombie",
+                "%Cpu(s):  0.0 us,  0.0 sy,  0.8 ni, 98.4 id,  0.0 wa,  0.0 hi,  0.8 si,  0.0 st",
+                "MiB Mem :  15998.0 total,  10338.6 free,   2596.0 used,   3063.5 buff/cache",
+                "MiB Swap:   8192.0 total,   8192.0 free,      0.0 used.  13072.9 avail Mem ",
+                "",
+                "    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND",
+                "  20952 matt      20   0   37.8g 379816 182200 S   6.7   2.3   9:01.12 node",
+                "      1 root      20   0  170088  12092   8440 S   0.0   0.1   0:01.97 systemd",
+                "      2 root      20   0    2616   1444   1320 S   0.0   0.0   0:00.01 init",
+                "     61 root      19  -1   68680  17208  16100 S   0.0   0.1   0:00.48 systemd-journal",
+                "    214 syslog    20   0  224344   4660   3800 S   0.0   0.0   0:00.11 rsyslogd",
+            ]
+            .join("\n"),
+            "space",
+            &["PID", "USER", "PR", "NI", "VIRT", "RES", "SHR", "S", "%CPU", "%MEM", "TIME+", "COMMAND"],
+            5,
+            &["20952", "matt", "20", "0", "37.8g", "379816", "182200", "S", "6.7", "2.3", "9:01.12", "node"],
+        )
+        .above(6),
+        case(
+            "dpkg -l, a legend above and marks for a name",
+            &[
+                "Desired=Unknown/Install/Remove/Purge/Hold",
+                "| Status=Not/Inst/Conf-files/Unpacked/halF-conf/Half-inst/trig-aWait/Trig-pend",
+                "|/ Err?=(none)/Reinst-required (Status,Err: uppercase=bad)",
+                "||/ Name                Version                   Architecture Description",
+                "+++-===================-=========================-============-=============================================",
+                "ii  accountsservice     0.6.55-0ubuntu12~20.04.7  amd64        query and manipulate user account information",
+                "ii  acl                 2.2.53-6                  amd64        access control list - utilities",
+                "ii  adduser             3.118ubuntu2              all          add and remove users and groups",
+                "rc  apport              2.20.11-0ubuntu27.27      all          automatically generate crash reports",
+            ]
+            .join("\n"),
+            "space",
+            &["||/", "Name", "Version", "Architecture", "Description"],
+            4,
+            &["ii", "accountsservice", "0.6.55-0ubuntu12~20.04.7", "amd64", "query and manipulate user account information"],
+        )
+        .above(3)
+        .skipped(1),
+        case(
+            "pip list, a rule under the header",
+            &[
+                "Package          Version",
+                "---------------- -------",
+                "aiohappyeyeballs 2.6.1",
+                "aiohttp          3.12.15",
+                "attrs            25.3.0",
+            ]
+            .join("\n"),
+            "space",
+            &["Package", "Version"],
+            3,
+            &["aiohappyeyeballs", "2.6.1"],
+        )
+        .skipped(1),
+        case(
+            "vmstat, a title and numbers wider than their columns",
+            &[
+                "procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----",
+                " r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st",
+                " 0  0      0 10586280  47172 3089824    0    0    24    28   41   28  4  1 95  0  0",
+                " 0  0      0 10586280  47172 3089956    0    0     0     0  316 1420  0  0 99  0  0",
+            ]
+            .join("\n"),
+            "space",
+            &["r", "b", "swpd", "free", "buff", "cache", "si", "so", "bi", "bo", "in", "cs", "us", "sy", "id", "wa", "st"],
+            2,
+            &["0", "0", "0", "10586280", "47172", "3089824", "0", "0", "24", "28", "41", "28", "4", "1", "95", "0", "0"],
+        )
+        .above(1),
+        case(
+            "ss -s, a table under its summary",
+            &[
+                "Total: 333",
+                "TCP:   35 (estab 11, closed 4, orphaned 0, timewait 4)",
+                "",
+                "Transport Total     IP        IPv6",
+                "RAW\t  0         0         0        ",
+                "UDP\t  16        9         7        ",
+                "TCP\t  31        24        7        ",
+                "INET\t  47        33        14       ",
+                "FRAG\t  0         0         0        ",
+            ]
+            .join("\n"),
+            "space",
+            &["Transport", "Total", "IP", "IPv6"],
+            5,
+            &["RAW", "0", "0", "0"],
+        )
+        .above(3),
+        case(
+            "lspci, commas in sentences",
+            &[
+                "46db:00:00.0 System peripheral: Red Hat, Inc. Device 105a (rev 01)",
+                "5582:00:00.0 SCSI storage controller: Red Hat, Inc. Virtio console (rev 01)",
+                "6eef:00:00.0 3D controller: Microsoft Corporation Device 008e",
+                "8a2c:00:00.0 System peripheral: Red Hat, Inc. Device 105a (rev 01)",
+            ]
+            .join("\n"),
+            "raw",
+            &["log"],
+            4,
+            &["46db:00:00.0 System peripheral: Red Hat, Inc. Device 105a (rev 01)"],
+        ),
+        case(
+            "cargo tree, a tree",
+            &[
+                "nless v2.0.0 (/src/nless)",
+                "├── ahash v0.8.17",
+                "│   [build-dependencies]",
+                "│   └── version_check v0.9.5",
+                "├── anyhow v1.0.105",
+                "├── chrono v0.4.46",
+                "│   └── num-traits v0.2.19",
+                "└── clap v4.6.10",
+            ]
+            .join("\n"),
+            "raw",
+            &["log"],
+            8,
+            &["nless v2.0.0 (/src/nless)"],
+        ),
+        case(
+            "dmesg, times in brackets",
+            &[
+                "[    0.000000] Linux version 5.15.153.1 (gcc 11.2.0, GNU ld 2.37) #1 SMP",
+                "[    0.000000] Command line: initrd=\\initrd.img panic=-1 nr_cpus=8",
+                "[    0.000000] KERNEL supported cpus:",
+                "[    0.000000]   Intel GenuineIntel",
+                "[    0.012345] x86/fpu: Supporting XSAVE feature 0x001: 'x87 floating point registers'",
+                "[    1.204511] EXT4-fs (sdc): mounted filesystem with ordered data mode",
+            ]
+            .join("\n"),
+            "raw",
+            &["log"],
+            6,
+            &["[    0.000000] Linux version 5.15.153.1 (gcc 11.2.0, GNU ld 2.37) #1 SMP"],
+        ),
+        case(
+            "timedatectl, names set against their colons",
+            &[
+                "               Local time: Fri 2026-12-18 19:02:14 MST",
+                "           Universal time: Sat 2026-12-19 02:02:14 UTC",
+                "                 RTC time: Sat 2026-12-19 02:02:14    ",
+                "                Time zone: America/Denver (MST, -0700)",
+                "System clock synchronized: yes                        ",
+                "              NTP service: inactive                   ",
+                "          RTC in local TZ: no                         ",
+            ]
+            .join("\n"),
+            "raw",
+            &["log"],
+            7,
+            &["               Local time: Fri 2026-12-18 19:02:14 MST"],
+        )
+        .whole(),
+        case(
+            "ls -la, a total above and no header",
+            &[
+                "total 688",
+                "drwxr-xr-x  157 root root  4096 Dec 10 10:33 .",
+                "drwxr-xr-x   14 root root  4096 Apr 23  2020 ..",
+                "drwxr-xr-x    3 root root  4096 Apr 23  2020 GConf",
+                "drwxr-xr-x    3 root root  4096 Sep 30  2025 ModemManager",
+                "drwxr-xr-x    2 root root  4096 Sep 30  2025 OVMF",
+                "-rw-r--r--    1 root root  2981 Jun  3  2026 adduser.conf",
+            ]
+            .join("\n"),
+            "space",
+            &["drwxr-xr-x", "157", "root", "root_2", "4096", "Dec", "10", "10:33", "."],
+            5,
+            &["drwxr-xr-x", "14", "root", "root", "4096", "Apr", "23", "2020", ".."],
+        )
+        .above(1),
+        case(
+            "ipcs, three headers and no rows",
+            &[
+                "",
+                "------ Message Queues --------",
+                "key        msqid      owner      perms      used-bytes   messages    ",
+                "",
+                "------ Shared Memory Segments --------",
+                "key        shmid      owner      perms      bytes      nattch     status      ",
+                "",
+                "------ Semaphore Arrays --------",
+                "key        semid      owner      perms      nsems     ",
+            ]
+            .join("\n"),
+            "raw",
+            &["log"],
+            9,
+            &[""],
+        )
+        .whole(),
+        case(
+            "a table drawn with + - and |",
+            &[
+                "+----+-------------+-------+",
+                "| id |    name     | score |",
+                "+----+-------------+-------+",
+                "|  1 | alice smith |   3.5 |",
+                "|  2 | bob         |  4.25 |",
+                "|  3 | carol jones |   1.0 |",
+                "+----+-------------+-------+",
+            ]
+            .join("\n"),
+            "|",
+            &["id", "name", "score"],
+            3,
+            &["1", "alice smith", "3.5"],
+        )
+        .above(1)
+        .skipped(2),
+        case(
+            "a markdown table",
+            &[
+                "| Name  | Stars | Notes |",
+                "|:------|------:|:-----:|",
+                "| nless |   120 | pager |",
+                "| jq    | 30000 | -     |",
+                "| fx    |       | json  |",
+            ]
+            .join("\n"),
+            "|",
+            &["Name", "Stars", "Notes"],
+            3,
+            &["nless", "120", "pager"],
+        )
+        .skipped(1),
+        case(
+            "a table drawn with box lines",
+            &[
+                "┌────┬─────────────┬───────┐",
+                "│ id │    name     │ score │",
+                "├────┼─────────────┼───────┤",
+                "│  1 │ alice smith │   3.5 │",
+                "│  2 │ bob         │  4.25 │",
+                "│  3 │ carol jones │   1.0 │",
+                "└────┴─────────────┴───────┘",
+            ]
+            .join("\n"),
+            "│",
+            &["id", "name", "score"],
+            3,
+            &["1", "alice smith", "3.5"],
+        )
+        .above(1)
+        .skipped(2),
+        case(
+            "psql, a rule under the header and a count below",
+            &[
+                " id |    name     | score ",
+                "----+-------------+-------",
+                "  1 | alice smith |   3.5",
+                "  2 | bob         |  4.25",
+                "  3 | carol jones |   1.0",
+                "(3 rows)",
+            ]
+            .join("\n"),
+            "|",
+            &["id", "name", "score"],
+            3,
+            &["1", "alice smith", "3.5"],
+        )
+        .skipped(2),
     ]
 }
 
@@ -654,6 +1029,9 @@ fn files_are_read_as_expected() {
 #[test]
 fn the_pieces_do_not_matter() {
     each(|c| {
+        if c.whole {
+            return;
+        }
         // what the first piece must hold: the titles and three lines below
         let least = (c.above + 3).min(c.lines.len());
         for cut in [least, least + 1, c.lines.len() - 1] {
@@ -747,7 +1125,8 @@ fn switching_loses_nothing() {
 }
 
 /// `D` puts the delimiter that was inferred first, and `P` too. Of raw lines
-/// the most likely delimiter may stand above `raw`: few lines say little.
+/// the most likely delimiters may stand above `raw` (` ` and `  ` often split
+/// alike): few lines say little.
 #[test]
 fn the_inferred_delimiter_is_listed_first() {
     each(|c| {
@@ -756,7 +1135,7 @@ fn the_inferred_delimiter_is_listed_first() {
         let percent = |d: &str| d.split_once('%').unwrap().0.parse::<u32>().unwrap();
         assert!(all.is_sorted_by(|a, b| percent(&a.1) >= percent(&b.1)), "{}: {all:?}", c.name);
         let current = all.iter().position(|o| o.1.ends_with("(current)")).expect("the one in use");
-        assert!(current == 0 || c.delim == "raw" && current == 1, "{}: {all:?}", c.name);
+        assert!(current == 0 || c.delim == "raw" && current <= 2, "{}: {all:?}", c.name);
         for _ in 0..3 {
             assert_eq!(crate::layout::line_delimiters(&l.app, &[]), all, "{}", c.name);
         }

@@ -110,7 +110,6 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
             match crate::ingest::table_below_title(&inferred, lines) {
                 Some((d, k)) => {
                     title = k;
-                    eprintln!("nless: {k} line{} above the table left out", if k == 1 { "" } else { "s" });
                     sample = lines[k..].iter().take(20).copied().collect();
                     d
                 }
@@ -147,11 +146,17 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 (None, n)
             } else {
                 let (positions, max_fields) = detect_space_splitting_strategy(&sample, &delim);
-                let idx = title + if positions.is_some() {
+                aligned = aligned_columns(&sample, &delim);
+                let idx = title + if aligned.is_some() {
+                    0
+                } else if positions.is_some() {
                     find_preamble_end(&sample)
                 } else {
                     find_header_index(&sample, &delim, max_fields)
                 };
+                if idx > 0 && opts.delimiter.is_none() {
+                    eprintln!("nless: {idx} line{} above the table left out", if idx == 1 { "" } else { "s" });
+                }
                 let hl = lines[idx];
                 let cells: Vec<String> = if let Some(p) = &positions {
                     split_by_positions(hl, p).iter().map(|c| clean(c)).collect()
@@ -165,15 +170,16 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 } else {
                     let mut sp = Splitter::new(delim.clone());
                     sp.max_fields = 0;
+                    sp.bordered = crate::delimiter::bordered(&sample, &delim);
                     sp.split(hl).unwrap_or_default().into_iter().map(Cow::into_owned).collect()
                 };
-                aligned = aligned_columns(&sample, &delim);
                 (Some((idx, positions)), cells)
             };
             let names = dedup_names(header);
             let mut sp = Splitter::new(delim.clone());
             sp.max_fields = names.len();
             sp.aligned = aligned;
+            sp.bordered = crate::delimiter::bordered(&sample, &delim);
             let start = match &header_idx {
                 Some((idx, p)) => {
                     sp.column_positions = p.clone();

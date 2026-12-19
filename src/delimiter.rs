@@ -277,27 +277,51 @@ pub struct Splitter {
     /// Where the columns start in a table read by its header
     /// ([`aligned_columns`]), however its rows are split.
     pub aligned: Option<Vec<usize>>,
+    /// Whether the rows stand between two of the delimiter ([`bordered`]):
+    /// what is outside them is no column, and the lines drawn between
+    /// them are no rows.
+    pub bordered: bool,
 }
 
 impl Splitter {
     pub fn new(delim: Delimiter) -> Self {
-        Splitter { delim, column_positions: None, max_fields: 0, aligned: None }
+        Splitter { delim, column_positions: None, max_fields: 0, aligned: None, bordered: false }
     }
 
     /// Whether a line is laid out as the rows of the table are: nothing
     /// written across the start of a column, and something in two of them.
     /// True of any line when the table was not read by its header.
     pub fn laid_out(&self, line: &str) -> bool {
-        let Some(p) = &self.aligned else { return true };
-        let chars: Vec<char> = line.trim_end_matches(is_py_space).chars().collect();
-        let across = p.iter().any(|&s| s > 0 && s < chars.len() && chars[s - 1] != ' ');
-        !across && split_by_positions(line, p).iter().filter(|c| !c.is_empty()).count() >= 2
+        self.aligned.as_ref().is_none_or(|p| fits(p, line))
+    }
+
+    /// How many lines stand above the header in `lines`: none above a table
+    /// read by its header, which is found as its first line.
+    pub fn header_index(&self, lines: &[&str]) -> usize {
+        if self.aligned.is_some() {
+            0
+        } else if self.column_positions.is_some() {
+            find_preamble_end(lines)
+        } else {
+            find_header_index(lines, &self.delim, self.max_fields)
+        }
     }
 
     /// The cells of one line, cleaned as split_line cleans them: tabs
     /// widened to two spaces, then stripped (raw keeps the line).
     /// `None` when the line does not parse (bad JSON, regex no match).
     pub fn split<'a>(&self, line: &'a str) -> Option<Vec<Cow<'a, str>>> {
+        if self.delim.is_space() && is_rule(line) {
+            return None;
+        }
+        let mut line = line;
+        if let (true, Delimiter::Str(bar)) = (self.bordered, &self.delim) {
+            if border_rule(line) {
+                return None;
+            }
+            let inside = py_strip(line).strip_prefix(bar.as_str()).and_then(|t| t.strip_suffix(bar.as_str()));
+            line = inside.unwrap_or(line);
+        }
         let raw: Vec<Cow<'a, str>> = match &self.delim {
             d if d.is_space() && self.column_positions.as_ref().is_some_and(|p| !p.is_empty()) => {
                 if py_strip(line).is_empty() {
@@ -449,6 +473,9 @@ pub fn find_header_index(lines: &[&str], d: &Delimiter, max_fields: usize) -> us
 
 /// `infer_delimiter`, step for step.
 pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
+    // the lines drawn in a table say nothing of how its rows are split
+    let rows: Vec<&str> = sample.iter().copied().filter(|l| !border_rule(l)).collect();
+    let sample = if rows.is_empty() || border_bar(sample).is_some() { sample } else { &rows[..] };
     let d = infer_from(sample);
     if matches!(d, Delimiter::Raw) {
         // a legend or a count under a short table is half of what there is
@@ -461,6 +488,13 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
             if aligned_columns(&table, &t).is_some() {
                 return t;
             }
+        }
+        // rows of different numbers of words, each word in a column the
+        // first line names (`free`: its first column has no name)
+        let whole = filled.len() == table.len();
+        let columns = aligned_columns(&table, &Delimiter::Space).filter(|_| whole && table.len() > 2);
+        if columns.is_some_and(|p| table.iter().all(|l| fits(&p, l))) {
+            return Delimiter::Space;
         }
     }
     d
@@ -489,6 +523,11 @@ fn infer_from(sample: &[&str]) -> Delimiter {
         if non_empty > 0 && json_count == non_empty {
             return Delimiter::Json;
         }
+    }
+
+    // a table drawn with bars: the lines between its rows have none
+    if let Some(bar) = border_bar(sample) {
+        return Delimiter::Str(bar.into());
     }
 
     const DELIMS: [&str; 6] = [",", "\t", "|", ";", " ", "  "];
@@ -633,8 +672,9 @@ fn infer_from(sample: &[&str]) -> Delimiter {
         }
     }
 
-    // `a | b | c`: the spaces only stand around the pipes
-    if scores[2] > 0.0 && sample.iter().filter(|l| !py_strip(l).is_empty()).all(|l| l.contains(" | ")) {
+    // `a | b | c`: the spaces only stand around the pipes (a count under the
+    // rows, `(3 rows)`, has none)
+    if scores[2] > 0.0 && sample.iter().filter(|l| l.contains('|')).all(|l| l.contains(" | ")) {
         scores[4] = 0.0;
         scores[5] = 0.0;
     }
@@ -649,9 +689,52 @@ fn infer_from(sample: &[&str]) -> Delimiter {
         scores[5] = 0.0;
     }
 
+    // a comma in most lines, and after each a space: a sentence or a name
+    // (`Red Hat, Inc.` in `lspci`), when it makes two columns and some lines
+    // have none
+    if scores[0] > 0.0 && field_counts[0].len() < non_empty_lines && consensus(&field_counts[0]) == 2 {
+        let spaced = |l: &&str| l.match_indices(',').all(|(i, _)| l[i + 1..].starts_with(' '));
+        if sample.iter().all(spaced) {
+            scores[0] = 0.0;
+        }
+    }
+
+    // `key: value` lines with the keys set against their colons
+    // (`timedatectl`, `hostnamectl`): one column of names, one of values
+    let colon = |l: &&str| l.find(": ").or_else(|| l.trim_end().strip_suffix(':').map(str::len));
+    let mut colons = sample.iter().filter(|l| !py_strip(l).is_empty()).map(|l| colon(l));
+    if let Some(Some(at)) = colons.next() {
+        let indented = sample.iter().any(|l| l.starts_with(' ') && !py_strip(l).is_empty());
+        if non_empty_lines > 1 && indented && colons.all(|c| c == Some(at)) {
+            return Delimiter::Raw;
+        }
+    }
+
+    // a tree (`cargo tree`, `tree`, `pstree`): its branches are not columns
+    let branches = sample.iter().filter(|l| py_strip(l).starts_with(['├', '└', '│'])).count();
+    if branches * 2 > non_empty_lines {
+        return Delimiter::Raw;
+    }
+
+    // `[    0.000000] Linux version` (`dmesg`): the spaces pad a number in
+    // its brackets, and a column of nothing but `[` is none
+    let padded = |l: &&str| {
+        let mut c = py_strip(l).chars();
+        matches!(c.next(), Some('[' | '(' | '<')) && c.next() == Some(' ')
+    };
+    if non_empty_lines > 0 && sample.iter().filter(|l| !py_strip(l).is_empty()).all(padded) {
+        scores[4] = 0.0;
+        scores[5] = 0.0;
+        if scores.iter().all(|&s| s <= 0.0) {
+            return Delimiter::Raw;
+        }
+    }
+
     let best = scores.iter().cloned().fold(0.0, f64::max);
     if best <= 0.0 {
-        return Delimiter::Raw;
+        // rows of very different numbers of words (command lines in `ps`)
+        // under a header whose every name stands over a word of most rows
+        return if aligned_words(sample, 0.6) > 2 { Delimiter::Space } else { Delimiter::Raw };
     }
     let di = scores.iter().position(|&s| s == best).unwrap();
     match DELIMS[di] {
@@ -741,6 +824,16 @@ pub fn detect_space_splitting_strategy(
     if let Some(found) = by_header(sample, d) {
         return found;
     }
+    if matches!(d, Delimiter::Space) {
+        // a header whose every name stands over a word of most of the lines:
+        // as many columns as it has words, and the last takes the rest.
+        // Where the columns start says less: a number too wide for its own
+        // (VSZ in `ps aux`) stands in the next one as well
+        let n = aligned_words(sample, 0.6);
+        if n > 2 {
+            return (None, n);
+        }
+    }
     let positions = detect_column_positions(sample);
     if positions.len() > 2 {
         let expected = positions.len();
@@ -787,29 +880,73 @@ pub fn detect_space_splitting_strategy(
             }
         }
     }
-    if matches!(d, Delimiter::Space) {
-        // a header over most of the lines, with a legend or a count under
-        // the table: as many columns as it has words
-        let n = aligned_words(sample, 0.6);
-        if n > 2 {
-            return (None, n);
-        }
-    }
     (None, detect_space_max_fields(sample, d))
 }
 
-/// The table a sample starts with: not the short lines above it, nor what
-/// follows a blank line under it (`7 timers listed.`).
+/// Whether a line is laid out in the columns that start at `positions`:
+/// nothing written across the start of one, and something in two of them.
+pub fn fits(positions: &[usize], line: &str) -> bool {
+    let chars: Vec<char> = line.trim_end_matches(is_py_space).chars().collect();
+    let across = positions.iter().any(|&s| s > 0 && s < chars.len() && chars[s - 1] != ' ');
+    !across && split_by_positions(line, positions).iter().filter(|c| !c.is_empty()).count() >= 2
+}
+
+/// A line drawn between the rows of a bordered table: `+----+----+`,
+/// `|----|:---:|`, `├────┼────┤`.
+pub fn border_rule(line: &str) -> bool {
+    let t = py_strip(line);
+    let ascii = t.chars().all(|c| matches!(c, '+' | '-' | '=' | '|' | ':' | ' ')) && (t.contains("--") || t.contains("=="));
+    let drawn = t.chars().all(|c| c == ' ' || ('\u{2500}'..='\u{257f}').contains(&c)) && t.contains(['─', '━', '═']);
+    !t.is_empty() && (ascii || drawn)
+}
+
+/// The bar a table is drawn with, when each of its rows stands between two
+/// of them: `| a | b |` under `+---+---+` or over `|---|---|`, `│ a │ b │`.
+pub fn border_bar(sample: &[&str]) -> Option<&'static str> {
+    let filled = || sample.iter().map(|l| py_strip(l)).filter(|l| !l.is_empty());
+    let rows: Vec<&str> = filled().filter(|l| !border_rule(l)).collect();
+    let ruled = filled().count() > rows.len();
+    ["|", "│"].into_iter().find(|bar| {
+        let n = rows.first().map_or(0, |l| l.matches(bar).count());
+        let between = |l: &&str| l.starts_with(bar) && l.ends_with(bar) && l.matches(bar).count() == n;
+        n >= 3 && (rows.len() >= 2 || ruled) && rows.iter().all(between)
+    })
+}
+
+/// Whether `d` is the bar of a bordered table: every sampled line it splits
+/// starts and ends with it.
+pub fn bordered(sample: &[&str], d: &Delimiter) -> bool {
+    let Delimiter::Str(bar) = d else { return false };
+    if bar != "|" && bar != "│" {
+        return false;
+    }
+    let mut rows = sample.iter().map(|l| py_strip(l)).filter(|l| l.contains(bar.as_str()) && !border_rule(l)).peekable();
+    rows.peek().is_some() && rows.all(|l| l.len() > bar.len() && l.starts_with(bar.as_str()) && l.ends_with(bar.as_str()))
+}
+
+/// A line drawn under a header: `----- ---` or `+++-====-====`.
+pub fn is_rule(line: &str) -> bool {
+    let mut words = line.split(' ').filter(|w| !w.is_empty()).peekable();
+    words.peek().is_some()
+        && words.all(|w| w.chars().count() >= 2 && w.contains(['-', '=']) && w.chars().all(|c| matches!(c, '-' | '=' | '+')))
+}
+
+/// The table a sample starts with, its first line the header: not the rule
+/// under that, nor lines much shorter than the others, nor what follows a
+/// blank line under it (`7 timers listed.`).
 fn table_lines<'a>(sample: &[&'a str]) -> Vec<&'a str> {
     let len = |l: &str| l.trim_end_matches(is_py_space).chars().count();
-    let longest = sample.iter().map(|l| len(l)).max().unwrap_or(0);
+    let mut filled = sample.iter().copied().filter(|l| !py_strip(l).is_empty());
+    let Some(head) = filled.next() else { return vec![] };
+    // a header can be short next to its rows (command lines in `ps -ef`)
+    let usual = usual_length(sample).min(len(head));
     let mut table = vec![];
     for &l in sample {
         if py_strip(l).is_empty() {
             if table.len() >= 2 {
                 break;
             }
-        } else if len(l) * 2 >= longest {
+        } else if table.is_empty() || len(l) * 2 >= usual && !is_rule(l) {
             table.push(l);
         }
     }
@@ -867,8 +1004,9 @@ fn header_positions(table: &[&str]) -> Vec<usize> {
             .collect();
         if both.is_empty() { 0.0 } else { both.iter().filter(|&&c| c).count() as f64 / both.len() as f64 }
     };
+    // the first column may have no name (`Mem:` and `Swap:` in `free`)
     while columns.len() > 1 {
-        let Some(k) = columns.iter().position(|&c| text(head, c).is_none()) else { break };
+        let Some(k) = (1..columns.len()).find(|&k| text(head, columns[k]).is_none()) else { break };
         let left = k > 0
             && (k + 1 == columns.len() || close(columns[k - 1], columns[k]) >= close(columns[k], columns[k + 1]));
         let k = if left { k - 1 } else { k };
@@ -884,7 +1022,7 @@ fn header_positions(table: &[&str]) -> Vec<usize> {
         // which name a word is part of: `NODE NAME` in `lsof` is two
         let apart = (1..columns.len()).any(|k| filled(k - 1) && filled(k) && one_space(k - 1, k));
         let join = (0..columns.len()).find_map(|k| {
-            if filled(k) {
+            if filled(k) || text(head, columns[k]).is_none() {
                 return None;
             }
             let left = k > 0 && one_space(k - 1, k);
@@ -898,6 +1036,25 @@ fn header_positions(table: &[&str]) -> Vec<usize> {
         let Some(k) = join else { break };
         columns[k].1 = columns[k + 1].1;
         columns.remove(k + 1);
+    }
+    // the last name set one character left of its values (`WHAT` in `w`)
+    // leaves no blank between it and the column before, whose values are a
+    // character longer than its name: the rows say where the two part
+    if let Some(&(s, e)) = columns.last() {
+        let gaps: Vec<usize> = (s + 1..e.min(head.len()).saturating_sub(1))
+            .filter(|&i| head[i] == ' ' && head[i - 1] != ' ' && head[i + 1] != ' ')
+            .collect();
+        if let [g] = gaps[..] {
+            let word = |r: &Vec<char>| {
+                let first = (s..=g).find(|&i| r.get(i).is_some_and(|&c| c != ' '));
+                first.is_some_and(|f| (f..=g).all(|i| r.get(i).is_some_and(|&c| c != ' '))) && r.get(g + 1) == Some(&' ') && text(r, (g + 1, e)).is_some()
+            };
+            let filled = rows.iter().filter(|r| text(r, (s, e)).is_some()).count();
+            if filled >= 2 && rows.iter().filter(|r| text(r, (s, e)).is_some()).all(word) {
+                columns.last_mut().unwrap().1 = g + 1;
+                columns.push((g + 1, e));
+            }
+        }
     }
     // two names in one column that each stand over a word of most rows are
     // two columns run together by a value too wide for its own (a large VSZ
@@ -934,9 +1091,14 @@ fn header_positions(table: &[&str]) -> Vec<usize> {
 }
 
 /// A name a column can have in a header: as [`crate::logformats::is_column_name`],
-/// and a colon between two letters (`Address:Port`).
+/// and a colon between two letters (`Address:Port`).  Not half of what a
+/// sentence puts in brackets: `(servers`, `established)`.
 fn heading(cell: &str, first: bool) -> bool {
     let c: Vec<char> = cell.chars().collect();
+    let count = |ch: char| c.iter().filter(|&&x| x == ch).count();
+    if count('(') != count(')') || count('[') != count(']') {
+        return false;
+    }
     let between_letters = |i: usize| i > 0 && c[i - 1].is_alphabetic() && c.get(i + 1).is_some_and(|n| n.is_alphabetic());
     let plain: String = c.iter().enumerate().filter(|&(i, &ch)| !(ch == ':' && between_letters(i))).map(|(_, &ch)| ch).collect();
     crate::logformats::is_column_name(&plain, first)
@@ -951,25 +1113,85 @@ pub fn aligned_columns(sample: &[&str], d: &Delimiter) -> Option<Vec<usize>> {
     let table = table_lines(sample);
     let positions = header_positions(&table);
     let n = positions.len();
-    if n <= 2 || !split_by_positions(table[0], &positions).iter().enumerate().all(|(i, c)| !c.is_empty() && heading(c, i == 0)) {
+    // the first column may have no name, or marks for one (`||/` in `dpkg -l`)
+    let named = |(i, c): (usize, &&str)| if i == 0 { c.is_empty() || mark(c) || heading(c, true) } else { !c.is_empty() && heading(c, false) };
+    if n <= 2 || !split_by_positions(table[0], &positions).iter().enumerate().all(named) {
         return None;
     }
-    // lines the delimiter splits alike are a table without it: columns that
-    // would cut them otherwise are not theirs (rows shorter than the header,
-    // two spaces apart)
-    fn split<'a>(l: &'a str, d: &Delimiter) -> Vec<&'a str> {
-        match d {
-            Delimiter::Space => split_aligned_row(l, 0),
-            _ => split_double_space(l, 0),
-        }
-    }
+    let split = space_split;
     if matches!(d, Delimiter::DoubleSpace) && split(table[0], d).len() < 2 {
         // nothing in the header is two spaces apart: not this delimiter's
         return None;
     }
-    let alike = table.iter().all(|l| split(l, d).len() == n);
+    // lines the delimiter splits alike, into as many cells as there are
+    // columns or more, are a table without it: columns that would cut them
+    // otherwise are not theirs (rows shorter than the header, two spaces
+    // apart; numbers wider than their column in `vmstat`)
+    let m = split(table[0], d).len();
+    let alike = m >= n && table.iter().all(|l| split(l, d).len() == m);
     let agree = |l: &&str| split(l, d).iter().zip(split_by_positions(l, &positions)).all(|(a, b)| py_strip(a) == py_strip(b));
-    (!alike || table.iter().all(agree)).then_some(positions)
+    (!alike || m == n && table.iter().all(agree)).then_some(positions)
+}
+
+fn space_split<'a>(l: &'a str, d: &Delimiter) -> Vec<&'a str> {
+    match d {
+        Delimiter::Space => split_aligned_row(l, 0),
+        _ => split_double_space(l, 0),
+    }
+}
+
+/// Marks in place of a name: no letter or digit in them.
+fn mark(cell: &str) -> bool {
+    !cell.chars().any(char::is_alphanumeric)
+}
+
+/// Whether every cell `d` splits the line into can name a column.
+pub fn heading_line(line: &str, d: &Delimiter) -> bool {
+    space_split(line, d).iter().enumerate().all(|(i, c)| heading(c, i == 0))
+}
+
+/// How many cells `d` splits the line into.
+pub fn space_cells(line: &str, d: &Delimiter) -> usize {
+    space_split(line, d).len()
+}
+
+/// Whether the first line of the sample is told from its rows as a header
+/// is: no name twice, and no row with two of them as the values of their
+/// own columns (one can be: `S` for sleeping under `S` in `top`), a row that
+/// is the header over again aside.  A listing without a header (`ls -l`)
+/// has a first row like any other.
+pub fn names_apart(sample: &[&str], d: &Delimiter, columns: Option<&[usize]>) -> bool {
+    let table = table_lines(sample);
+    let cells = |l: &str| -> Vec<String> {
+        let c = match columns {
+            Some(p) => split_by_positions(l, p),
+            None => space_split(l, d),
+        };
+        c.iter().map(|c| py_strip(c).to_string()).collect()
+    };
+    let Some(head) = table.first().map(|l| cells(l)) else { return false };
+    let names: std::collections::HashSet<&String> = head.iter().filter(|c| !c.is_empty()).collect();
+    let back = |l: &&str| {
+        let row = cells(l);
+        row != head && row.iter().zip(&head).filter(|(v, h)| !h.is_empty() && v == h).count() > 1
+    };
+    names.len() == head.iter().filter(|c| !c.is_empty()).count() && !table[1..].iter().any(back)
+}
+
+/// A table split on spaces whose first line names its columns, three or
+/// more, and whose rows each have a cell for every one: how many, and
+/// whether a row has more (the last column is then the rest of the line).
+pub fn named_words(sample: &[&str], d: &Delimiter) -> Option<(usize, bool)> {
+    if !d.is_space() {
+        return None;
+    }
+    let table = table_lines(sample);
+    let n = space_cells(table.first()?, d);
+    if n < 3 || table.len() < 2 || !heading_line(table[0], d) {
+        return None;
+    }
+    let mut widths = table[1..].iter().map(|l| space_cells(l, d));
+    widths.clone().all(|w| w >= n).then(|| (n, widths.any(|w| w > n)))
 }
 
 /// What to call the delimiter of a table that is cut where its columns
@@ -1009,14 +1231,23 @@ fn by_header(sample: &[&str], d: &Delimiter) -> Option<(Option<Vec<usize>>, usiz
     Some(if same { (None, n) } else { (Some(positions), 0) })
 }
 
-/// `find_preamble_end`
-pub fn find_preamble_end(lines: &[&str]) -> usize {
-    let max_len = lines
+/// How long the lines of a table are: the length that three in four of the
+/// lines reach.  The longest says little, as one command line in `ps -ef`
+/// can be a hundred times the others, and next to it the header is short.
+fn usual_length(lines: &[&str]) -> usize {
+    let mut lengths: Vec<usize> = lines
         .iter()
         .filter(|l| !py_strip(l).is_empty())
-        .map(|l| l.chars().count())
-        .max()
-        .unwrap_or(0);
+        .map(|l| l.trim_end_matches(is_py_space).chars().count())
+        .collect();
+    lengths.sort_unstable();
+    lengths.get(lengths.len() / 4).copied().unwrap_or(0)
+}
+
+/// `find_preamble_end`: the lines above a table are those less than half as
+/// long as its lines.
+pub fn find_preamble_end(lines: &[&str]) -> usize {
+    let max_len = usual_length(lines);
     let mut end = 0;
     for (i, l) in lines.iter().enumerate() {
         if !py_strip(l).is_empty() && (l.chars().count() as f64) < max_len as f64 * 0.5 {

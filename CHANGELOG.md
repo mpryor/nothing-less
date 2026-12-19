@@ -34,6 +34,13 @@ sessions, views and recipes are the same as before.
 - end such a table at a blank line that is followed by lines not laid out like its rows (the legend and the count under `systemctl list-units`): they are counted as skipped instead of read as rows, or instead of the table being split on every space
 - keep a row whose last cells are one space apart in a `space+` table (`enabled-runtime disabled` in `systemctl list-unit-files`), instead of skipping it
 - read plain `ps` output with all its rows and columns, and other indented tables without skipping their rows
+- read a table under the summary a command prints first (`top`, `w`, `ss -s`, `vmstat`, the legend of `dpkg -l`): the lines above are left out and counted, in the TUI and with `--no-tui`, instead of being taken for the header or leaving the table `raw`
+- read a table whose first column has no name (`free`), one with a tree in its first column (`findmnt`), and one where a single cell is far longer than the rest (a long command in `ps aux` or `ps -ef`)
+- read `PCPU` and `WHAT` in `w` as two columns when a command has several words: the last name stands one character left of its values
+- leave out the rule under a header (`pip list`, `psql`) instead of reading it as a row, and infer the delimiter from the other lines, so a `psql` result of one row is split at its `|`
+- read a table drawn with borders (`+---+` and `|`, Markdown, the box lines of `sqlite3 -box`) by its cells, without empty columns at the edges or rows of dashes; `│` is offered by `D` and `P` for such a table
+- open lines that are not a table as `raw` instead of splitting them: sentences with commas (`lspci`), a tree (`cargo tree`), times in padded brackets (`dmesg`, which was also taken for a JSON array), names set against their colons (`timedatectl`, `hostnamectl`), and several headers without rows (`ipcs`)
+- list the delimiter in use first with `D` when the other of `space` and `space+` also finds the header
 - split `a | b | c` at the pipes, not at the spaces around them
 - keep the title lines above a table when switching to `json` finds no JSON
 - take the first line of the table, not a title above it, as the header when switching the delimiter with `D` or `P`

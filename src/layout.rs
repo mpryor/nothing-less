@@ -97,7 +97,7 @@ fn delimiter_confidence(d: &Delimiter, lines: &[&str], inferred: &Delimiter) -> 
     let (share, columns) = lf::even_columns(lines, d);
     let kind = if matches!(d, Delimiter::Json) {
         0.98
-    } else if lf::header_columns(lines, d).is_some() {
+    } else if lf::header_columns(lines, d).is_some() || is_inferred && d.is_space() && spaced_header(lines) {
         if is_inferred { 0.98 } else { 0.9 }
     } else if is_inferred {
         0.85
@@ -109,12 +109,21 @@ fn delimiter_confidence(d: &Delimiter, lines: &[&str], inferred: &Delimiter) -> 
     share * kind
 }
 
+/// A header over columns set apart by spaces, however its rows are split: by
+/// one space or two, or by where the names stand.
+fn spaced_header(lines: &[&str]) -> bool {
+    [Delimiter::Space, Delimiter::DoubleSpace].iter().any(|d| lf::header_columns(lines, d).is_some())
+}
+
 /// Every plain delimiter as (typed, delimiter, confidence).
 fn rated_delimiters(src: Source, lines: &[&str], inferred: &Delimiter) -> Vec<(&'static str, Delimiter, f64)> {
     let spread_json = crate::joined::preview(src.1, &src.0.tables[src.2], &src.0.lines).is_some();
     // space+ first: of two that split alike it says more
+    // the bar of a table drawn with box lines is offered only where it is
+    let bar = matches!(inferred, Delimiter::Str(b) if b == "│").then_some("│");
     [",", "\\t", "space+", "space", "|", ";", ":", "json", "raw"]
         .into_iter()
+        .chain(bar)
         .filter_map(|v| Some((v, ingest::parse_delimiter_input(v).ok()?)))
         .map(|(v, d)| {
             let conf = match &d {
