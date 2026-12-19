@@ -50,3 +50,12 @@ custom_shape: the lines have no header: the columns are numbered and the first l
 iso_logs: as custom_shape
 nginx_err: as custom_shape
 nginx: as custom_shape: the columns in the message
+apache: --no-tui reads a log by its format, as the TUI does when it opens the file; Python split it on spaces, or printed it as it was. stderr names the format
+nginx: as apache: the columns in the message are the format's
+nginx_err: as apache
+syslog: as apache
+pylogs: as apache
+logfmt: as apache: the format is one inferred from the lines
+applog: as apache: the format is one inferred from the lines, which are split at `~` and not at spaces: the columns are poor, and they are the ones the TUI shows
+spring: as apache: the lines of the stack trace do not match the format and are left out, as in the TUI
+spring_early: as spring

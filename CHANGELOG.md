@@ -58,6 +58,8 @@ sessions, views and recipes are the same as before.
 - read a CSV file as CSV when its cells hold many words
 - keep CSV files and other tables as they are when a broad saved format also matches their lines
 - read JSON arrays and pretty-printed JSON in batch mode
+- read a log by its format with `--no-tui`, as the TUI does when it opens the file: an access log, syslog or Spring Boot log comes out in the format's columns and the format is named on stderr, where the lines used to be split at spaces or printed as they were; lines that do not match (a stack trace) are left out and counted on stderr
+- take the delimiter with `--no-tui` from the same lines of a file as the TUI (some from its start, middle and end, where it was the first twenty), so the two agree on `last`, `ss` and other output with a note under its rows
 - read .tsv files in the TUI
 - work out the columns again after switching to the space delimiter
 

@@ -1003,6 +1003,18 @@ nless: 3 lines left out: not 5 columns like the header (first: line 1042)
 
 In the TUI the same lines are in the `~` view, and `=` counts them.
 
+A log is read by its format, as in the TUI, and the format is named on stderr:
+
+```bash
+nless --no-tui -f 'status=500' -c 'ip|path|status' access.log
+```
+
+```
+nless: detected log format: Apache/nginx Combined
+```
+
+Give `-d` (`-d raw` for the lines as they are, `-d ' '` to split at spaces) to read it another way.
+
 ### Interactive pipe mode
 
 When stdout is a pipe but no CLI transforms are specified, nless opens the TUI normally. When you quit (`q`), the current buffer is automatically written to stdout:

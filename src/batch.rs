@@ -72,6 +72,34 @@ pub fn run(opts: &Options) -> Result<(), Fatal> {
     }
 }
 
+/// The lines the TUI looks at to tell how a file is laid out: some from the
+/// start, the middle and the end of its first batch, which is what one read
+/// of a file holds.
+fn first_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let mut bytes = 0;
+    let read = lines.iter().take_while(|l| {
+        bytes += l.len() + 1;
+        bytes <= 1 << 20
+    });
+    let first = &lines[..read.count().max(1).min(lines.len())];
+    crate::ingest::sample_lines(first, crate::ingest::FIRST_BATCH_LINES)
+}
+
+/// The log format the TUI reads these lines by when it opens them
+/// (`ingest::setup`, step 2), and its name.
+fn log_format(inferred: &Delimiter, lines: &[&str]) -> Option<(Delimiter, Option<String>)> {
+    use crate::ingest::LogDetection;
+    let sample = first_lines(lines);
+    let named = crate::delimiter::named_by_header(&sample, inferred.clone());
+    if !crate::ingest::may_be_a_log(&named) {
+        return None;
+    }
+    match crate::logformats::on_load_detector(&sample, &named) {
+        LogDetection::Apply { pattern, name } => Delimiter::regex(&pattern).ok().map(|d| (d, name)),
+        _ => None,
+    }
+}
+
 fn echo(lines: &[String], w: &mut impl Write) -> Result<(), Fatal> {
     for l in lines {
         writeln!(w, "{l}").map_err(|_| Fatal("broken pipe".into()))?;
@@ -101,19 +129,26 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
     };
     let lines: Vec<&str> = raw_lines.iter().map(|l| crate::pyfmt::py_rstrip_chars(l, &['\n', '\r'])).collect();
     let lines = &lines[..];
-    let mut sample: Vec<&str> = lines.iter().take(20).copied().collect();
+    let mut sample = first_lines(lines);
     let mut title = 0;
     let delim = match &opts.delimiter {
         Some(d) => Delimiter::from_name(d).map_err(|e| Fatal(format!("nless: bad delimiter {d:?}: {e}")))?,
         None => {
             let inferred = infer_delimiter(&sample);
-            match crate::ingest::table_below_title(&inferred, lines) {
+            let d = match crate::ingest::table_below_title(&inferred, lines) {
                 Some((d, k)) => {
                     title = k;
-                    sample = lines[k..].iter().take(20).copied().collect();
+                    sample = first_lines(&lines[k..]);
                     d
                 }
                 None => inferred,
+            };
+            match log_format(&d, &lines[title..]) {
+                Some((format, name)) => {
+                    eprintln!("nless: detected log format: {}", name.as_deref().unwrap_or("auto-detected"));
+                    format
+                }
+                None => d,
             }
         }
     };
@@ -150,9 +185,9 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 let idx = title + if aligned.is_some() {
                     0
                 } else if positions.is_some() {
-                    find_preamble_end(&sample)
+                    find_preamble_end(&lines[title..])
                 } else {
-                    find_header_index(&sample, &delim, max_fields)
+                    find_header_index(&lines[title..], &delim, max_fields)
                 };
                 if idx > 0 && opts.delimiter.is_none() {
                     eprintln!("nless: {idx} line{} above the table left out", if idx == 1 { "" } else { "s" });

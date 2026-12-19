@@ -561,6 +561,48 @@ fn commands() -> Vec<Case> {
             &["accounts-daemon.service", "loaded", "active", "running", "Accounts Service"],
         )
         .skipped(7),
+        // the tables under the first are not its rows read wrongly: the
+        // header of the second is not put over the rows of the first.  (In
+        // pieces: `tables_under_a_table_leave_its_header`.)
+        case(
+            "kubectl get all, three tables",
+            &[
+                "NAME                       READY   STATUS    RESTARTS   AGE",
+                "pod/web-7d4b9c6f5-abcde    1/1     Running   0          2d",
+                "pod/cache-0                1/1     Running   0          5m",
+                "pod/web-7d4b9c6f5-fghij    1/1     Running   3          2d",
+                "",
+                "NAME                 TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)   AGE",
+                "service/kubernetes   ClusterIP   10.43.0.1      <none>        443/TCP   30d",
+                "service/web          ClusterIP   10.43.12.200   <none>        80/TCP    2d",
+                "",
+                "NAME                  READY   UP-TO-DATE   AVAILABLE   AGE",
+                "deployment.apps/web   2/2     2            2           2d",
+            ]
+            .join("\n"),
+            "space",
+            &["NAME", "READY", "STATUS", "RESTARTS", "AGE"],
+            3,
+            &["pod/web-7d4b9c6f5-abcde", "1/1", "Running", "0", "2d"],
+        )
+        .skipped(7)
+        .whole(),
+        // more lines than are looked at, and a note under them: the lines
+        // looked at are the same ones with and without the TUI.  (The first
+        // three lines alone split at every space, so they are not fed alone.)
+        case(
+            "last, a note under more rows than are looked at",
+            &format!(
+                "{}\nwtmp begins Thu Dec 17 08:34:01 2026",
+                (0..21).map(|i| format!("al       pts/{i:<8} tmux({}).%0  Fri Dec 18 17:{i:02} - 17:{:02}  (00:01)\n", 456000 + i, i + 1)).collect::<String>()
+            ),
+            "space+",
+            &["col1", "col2", "col3", "col4", "col5"],
+            21,
+            &["al", "pts/0", "tmux(456000).%0", "Fri Dec 18 17:00 - 17:01", "(00:01)"],
+        )
+        .skipped(2)
+        .whole(),
         case(
             "systemctl list-timers, dates and spans",
             &[
@@ -1189,24 +1231,76 @@ fn the_pieces_do_not_matter() {
     });
 }
 
+/// The tables `kubectl get all` prints under the first are left out, however
+/// the lines arrive: more lines are left out than are rows, and still no
+/// other way to split them is looked for.
+#[test]
+fn tables_under_a_table_leave_its_header() {
+    let c = cases().into_iter().find(|c| c.name == "kubectl get all, three tables").unwrap();
+    for cut in [3, 4, 5, 6, 8, c.lines.len() - 1] {
+        let (a, b) = c.lines.split_at(cut);
+        let l = open(&[], &[a, b]);
+        let s = seen(&l);
+        assert_eq!(s.columns, c.columns, "cut at {cut}");
+        assert_eq!((s.rows.len(), s.skipped), (3, 7), "cut at {cut}: {:?}", s.rows);
+        assert_eq!(s.rows[0], c.first, "cut at {cut}");
+        assert!(!notices(&l).iter().any(|n| n.contains("Switched delimiter")), "cut at {cut}: {:?}", notices(&l));
+    }
+}
+
 /// `--no-tui` reads a file as the TUI does.
 #[test]
 fn batch_mode_agrees() {
-    each(|c| {
-        let mut out = vec![];
-        let r = crate::batch::run_inner(&options(&["--no-tui", "-o", "csv"]), &c.lines, &mut out);
-        assert!(r.is_ok(), "{}", c.name);
-        let out = String::from_utf8(out).unwrap();
-        if c.delim == "raw" {
-            assert_eq!(out.lines().collect::<Vec<_>>(), c.lines, "{}", c.name);
-            return;
+    each(|c| assert_eq!(batch_agrees(c.name, &c.lines), c.delim));
+}
+
+/// Checks that `--no-tui` gives the table the TUI shows of these lines, and
+/// returns the delimiter the TUI read them by.
+fn batch_agrees(name: &str, text: &[String]) -> String {
+    let mut out = vec![];
+    let r = crate::batch::run_inner(&options(&["--no-tui", "-o", "csv"]), text, &mut out);
+    assert!(r.is_ok(), "{name}");
+    let out = String::from_utf8(out).unwrap();
+    let s = seen(&open(&[], &[text]));
+    if s.delim == "raw" {
+        assert_eq!(out.lines().collect::<Vec<_>>(), text, "{name}");
+        return s.delim;
+    }
+    let got: Vec<Vec<String>> =
+        out.lines().map(|l| crate::pyfmt::py_csv_row_cow(l).into_iter().map(|c| c.into_owned()).collect()).collect();
+    assert_eq!(got[0], s.columns, "{name}");
+    assert_eq!(got.len() - 1, s.rows.len(), "{name}: rows");
+    for (i, (g, t)) in got[1..].iter().zip(&s.rows).enumerate() {
+        assert_eq!(g, t, "{name}: row {}", i + 1);
+    }
+    s.delim
+}
+
+/// Logs are read by their format in `--no-tui` as they are in the TUI:
+/// the same columns and the same rows, for every log there is to try.
+#[test]
+fn batch_mode_reads_logs_as_the_tui_does() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let mut by_format = 0;
+    let mut tried = vec![];
+    for dir in ["tests/golden/inputs", "example_data"] {
+        let mut files: Vec<_> = std::fs::read_dir(format!("{root}/{dir}")).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        for f in files {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            // one read of a file is the TUI's first batch: larger files are fed in pieces
+            let small = f.metadata().is_ok_and(|m| m.is_file() && m.len() < 1 << 20);
+            let Some(text) = small.then(|| std::fs::read_to_string(&f).ok()).flatten() else { continue };
+            // a JSON document over several lines is put together by the reader, and
+            // lines of JSON with other keys than the first are another matter
+            if text.trim().is_empty() || name.ends_with(".json") || name.ends_with(".jsonl") {
+                continue;
+            }
+            by_format += usize::from(batch_agrees(&name, &lines(&text)).starts_with("regex"));
+            tried.push(name);
         }
-        let got: Vec<Vec<String>> =
-            out.lines().map(|l| crate::pyfmt::py_csv_row_cow(l).into_iter().map(|c| c.into_owned()).collect()).collect();
-        let s = seen(&open(&[], &[&c.lines]));
-        assert_eq!(got[0], s.columns, "{}", c.name);
-        assert_eq!(got[1..], s.rows, "{}", c.name);
-    });
+    }
+    assert!(by_format >= 5, "{by_format} of {tried:?} read by a log format");
 }
 
 /// `-d` is taken at its word, whatever the lines look like.

@@ -109,7 +109,7 @@ pub struct Table {
     /// A table read by its header ends at a blank line with something under
     /// it that is not laid out as its rows are (`7 timers listed.`): no line
     /// from there on is a row.
-    ended: bool,
+    pub ended: bool,
     after_blank: bool,
 }
 

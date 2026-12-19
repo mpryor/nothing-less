@@ -37,6 +37,13 @@ pub enum LogDetection {
     Hint(usize),
 }
 
+/// Whether lines inferred to split so are looked at for a log format: raw
+/// lines, and those that spaces or commas happen to split.
+pub fn may_be_a_log(inferred: &Delimiter) -> bool {
+    matches!(inferred, Delimiter::Raw | Delimiter::Space | Delimiter::DoubleSpace)
+        || matches!(inferred, Delimiter::Str(s) if s == ",")
+}
+
 /// What a tab knows about how its lines split (Python's `DelimiterState`
 /// plus `first_log_line`).
 #[derive(Clone, Debug, Default)]
@@ -304,11 +311,7 @@ pub fn setup(
     }
 
     // 2. log formats
-    if p.inferred
-        && !p.log_checked
-        && (matches!(sp.delim, Delimiter::Raw | Delimiter::Space | Delimiter::DoubleSpace)
-            || matches!(&sp.delim, Delimiter::Str(s) if s == ","))
-    {
+    if p.inferred && !p.log_checked && may_be_a_log(&sp.delim) {
         p.log_checked = true;
         if let Some(det) = detect {
             match det(&sample, &sp.delim) {
@@ -473,8 +476,12 @@ pub fn try_auto_switch(data: &mut Data, p: &mut Parse, buf: &Buffer, notes: &mut
     let n_total = t.planned();
     // a log format's regex expects lines it does not match (stack traces)
     let regex = p.splitter.as_ref().is_some_and(|s| matches!(s.delim, Delimiter::Regex { .. }));
+    // an aligned table that ended leaves out what is under it, which is
+    // not its rows read wrongly: `kubectl get all` prints other tables
+    // there, and the header of one would be put over the rows of this one
     let eligible = p.inferred
         && !regex
+        && !t.ended
         && !p.suggestion_shown
         && !p.initial_load_done
         && n_bad >= 3
