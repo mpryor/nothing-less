@@ -223,6 +223,10 @@ fn split_ways() {
         ("two spaces or more", Delimiter::DoubleSpace, 8, 8, Box::new(|r| r.replace(',', "   "))),
         ("raw", Delimiter::Raw, 0, 1, Box::new(|r| r.to_string())),
         ("pattern", Delimiter::regex(pattern).unwrap(), 0, 8, Box::new(|r| r.to_string())),
+        ("log pattern (Spring Boot)", Delimiter::regex(SPRING).unwrap(), 0, 6, Box::new(|r| spring(r))),
+        ("lazy pattern", Delimiter::regex(r"(\S+) (.*?),(.*?),(.*)").unwrap(), 0, 4, Box::new(|r| spring(r))),
+        ("json", Delimiter::Json, 0, 8, Box::new(|r| json(r))),
+        ("json, a list and an escape", Delimiter::Json, 0, 10, Box::new(|r| json(r).replace("\"note\": \"", "\"note\": [1, 2], \"more\": \"a\\tb ").replace("\"id\": ", "\"ok\": true, \"idn\": "))),
     ];
     let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     println!("{:<26} {:>30}   {:>30}", "", "one thread, ms", "every thread, ms");
@@ -254,6 +258,30 @@ fn split_ways() {
         println!("{name:<26} {:>9.1} {:>10.1} {:>9.1}   {:>9.1} {:>10.1} {:>9.1}", single[0], single[1], single[2], all[0], all[1], all[2]);
     }
     crate::store::SPLIT_MODE.store(2, Relaxed);
+}
+
+/// The Spring Boot format of `logformats`.
+const SPRING: &str = concat!(
+    r"(?P<timestamp>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}\.\d+\S*) +",
+    r"(?P<level>[A-Z]+) +",
+    r"(?P<pid>\d+) +--- +\[ *(?P<thread>[^\]]+)\] ",
+    r"(?P<logger>\S+) +: ",
+    r"(?P<message>.*)",
+);
+
+/// The cells of a comma row as a line of a Spring Boot log.
+fn spring(r: &str) -> String {
+    let c: Vec<&str> = r.split(',').collect();
+    format!("{}T12:00:00.123  INFO {} --- [{:>15}] com.example.{}.{} : {},{},{}", c[5], c[0], c[2], c[3], c[1], c[6], c[4], c[7])
+}
+
+/// The cells of a comma row as an object of JSON.
+fn json(r: &str) -> String {
+    let c: Vec<&str> = r.split(',').collect();
+    format!(
+        r#"{{"id": {}, "name": "{}", "dept": "{}", "city": "{}", "amount": {}, "date": "{}", "status": "{}", "note": "{}"}}"#,
+        c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]
+    )
 }
 
 /// Experiment: a search for plain text by cells, by lines, by the text.
@@ -353,6 +381,49 @@ fn a_million_rows() {
     assert!(filtered > ROWS / 5 && filtered < ROWS / 3, "{filtered} rows");
     t.step("group by status", "U", 1000);
     t.done();
+}
+
+/// A million lines of JSON, and a million of a log that a pattern reads,
+/// opened as files: until every row is in the table, the general way and
+/// straight into the table.
+#[test]
+#[ignore = "timing: cargo test --release --bin nless perf_tests -- --ignored --nocapture"]
+fn a_million_lines_of_json_and_of_a_log() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _home = fresh_config();
+    for (name, line, columns) in [("json", json as fn(&str) -> String, 9), ("spring", spring, 7)] {
+        let path = dir.path().join(format!("big-{name}.log"));
+        let mut text = String::new();
+        for i in 0..ROWS {
+            writeln!(text, "{}", line(&row(i))).unwrap();
+        }
+        std::fs::write(&path, &text).unwrap();
+        drop(text);
+        for mode in [0, 2] {
+            crate::store::SPLIT_MODE.store(mode, Relaxed);
+            let took = best(3, || {
+                let start = Instant::now();
+                let mut app = App::new(options(&[path.to_str().unwrap()]), false);
+                app.size = SIZE;
+                app.open_initial();
+                let mut t = Timed::new(app);
+                while !t.app.streams.iter().all(|s| s.done) || t.shown() < ROWS {
+                    assert!(start.elapsed() < Duration::from_secs(60), "{} rows after a minute", t.shown());
+                    std::thread::sleep(Duration::from_millis(1));
+                    t.frame();
+                }
+                let took = start.elapsed();
+                let g = &t.app.groups[t.app.cur_group];
+                let names: Vec<String> = g.tabs[g.cur].buf.as_ref().unwrap().columns.iter().map(|c| format!("{:?}", c.name)).collect();
+                assert_eq!(names.len(), columns, "{name}: {names:?}");
+                took
+            });
+            println!("{name:<8} {:<28} {took:>8.1} ms", if mode == 0 { "the general way" } else { "straight into the table" });
+        }
+    }
+    crate::store::SPLIT_MODE.store(2, Relaxed);
 }
 
 #[test]

@@ -29,7 +29,9 @@ pub enum Delimiter {
     Json,
     /// `re.match` from the line start; every group is a cell.  `re` is
     /// the pattern anchored at the start, as re.match reads it.
-    Regex { pattern: String, re: Box<Regex> },
+    /// `quick` is the same pattern as steps that need no regex engine,
+    /// when it can be written so (`pattern.rs`).
+    Regex { pattern: String, re: Box<Regex>, quick: Option<std::sync::Arc<crate::pattern::Program>> },
 }
 
 impl Delimiter {
@@ -77,8 +79,11 @@ impl Delimiter {
     }
 
     pub fn regex(pattern: &str) -> anyhow::Result<Delimiter> {
-        let re = Regex::new(&format!("^(?:{})", to_rust_regex(pattern)))?;
-        Ok(Delimiter::Regex { pattern: pattern.to_string(), re: Box::new(re) })
+        let rust = to_rust_regex(pattern);
+        let re = Regex::new(&format!("^(?:{rust})"))?;
+        // the steps only if they have the groups the engine has
+        let quick = crate::pattern::Program::new(&rust).filter(|p| p.groups() + 1 == re.captures_len()).map(std::sync::Arc::new);
+        Ok(Delimiter::Regex { pattern: pattern.to_string(), re: Box::new(re), quick })
     }
 
     pub fn is_space(&self) -> bool {

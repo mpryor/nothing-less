@@ -367,7 +367,7 @@ pub static SPLIT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8
 /// made for a line, and its text is looked at once.  Each way gives what
 /// `Splitter::split` gives, or leaves the line to it.
 enum Direct<'a> {
-    /// Not at all: JSON, columns cut at fixed places, a table with borders.
+    /// Not at all: columns cut at fixed places, a table with borders.
     No,
     /// Cut at one byte.  `csv`: at commas, where a quote can hold one.
     Byte { marks: Marks, csv: bool },
@@ -377,8 +377,22 @@ enum Direct<'a> {
     Words { gaps: bool, max: usize, aligned: bool },
     /// The line is the one cell.
     Raw,
-    /// The groups of a pattern.
-    Groups(&'a fancy_regex::Regex),
+    /// The groups of a pattern: by its steps where it has them and the
+    /// line is ASCII, else by the regex engine.
+    Groups(&'a fancy_regex::Regex, Option<&'a crate::pattern::Program>),
+    /// The values of a JSON object.
+    Json,
+}
+
+/// What a chunk keeps from one line to the next.
+struct Work {
+    /// The places to cut the line.
+    at: Vec<u32>,
+    groups: crate::pattern::Scratch,
+    keys: crate::jsonrow::Keys,
+    /// Where `True`, `False` and `None` are in the chunk's pool, once
+    /// they are.
+    words: [u32; 3],
 }
 
 impl<'a> Direct<'a> {
@@ -400,7 +414,8 @@ impl<'a> Direct<'a> {
             D::Space if !cut => Direct::Words { gaps: false, max: s.max_fields, aligned: false },
             D::DoubleSpace if !cut => Direct::Words { gaps: true, max: s.max_fields, aligned: s.aligned.is_some() },
             D::Raw => Direct::Raw,
-            D::Regex { re, .. } => Direct::Groups(re),
+            D::Regex { re, quick, .. } => Direct::Groups(re, quick.as_deref().filter(|_| mode == 2)),
+            D::Json if mode == 2 => Direct::Json,
             _ => Direct::No,
         }
     }
@@ -408,7 +423,8 @@ impl<'a> Direct<'a> {
     /// Put line `i` in the chunk, as a row or as a line that is none.
     /// False: the line is left to `Splitter::split`, and nothing was put.
     #[inline]
-    fn put(&self, level: Level, lines: &Lines, i: usize, width: usize, at: &mut Vec<u32>, c: &mut Chunk) -> bool {
+    fn put(&self, level: Level, lines: &Lines, i: usize, width: usize, w: &mut Work, c: &mut Chunk) -> bool {
+        let at = &mut w.at;
         let line = lines.get(i);
         let text = lines.text.as_bytes();
         let before = c.cells.len();
@@ -518,7 +534,85 @@ impl<'a> Direct<'a> {
                 c.cells.push(if cell.is_empty() { CellRef::default() } else { CellRef { start: 0, len: cell.len() as u32 } });
                 1
             }
-            Direct::Groups(re) => {
+            Direct::Json => {
+                use crate::jsonrow::Cell;
+                let (from, to) = lines.span(i);
+                let pooled = c.pool.len();
+                let (cells, pool, words) = (&mut c.cells, &mut c.pool, &mut w.words);
+                let count = crate::jsonrow::read(&lines.text, from, to, &mut w.keys, |cell| {
+                    cells.push(match cell {
+                        Cell::Text(t) => {
+                            let t = crate::pyfmt::py_strip(t);
+                            match t.is_empty() {
+                                true => CellRef::default(),
+                                false => CellRef { start: (t.as_ptr() as usize - text.as_ptr() as usize - from) as u32, len: t.len() as u32 },
+                            }
+                        }
+                        Cell::Made(s) => {
+                            pool.push(crate::delimiter::clean_cell(Cow::Owned(s)).into_owned());
+                            CellRef { start: POOL | (pool.len() - 1) as u32, len: 0 }
+                        }
+                        Cell::Word(word) => {
+                            let k = match word.as_bytes()[0] {
+                                b'T' => 0,
+                                b'F' => 1,
+                                _ => 2,
+                            };
+                            if words[k] == u32::MAX {
+                                pool.push(word.to_string());
+                                words[k] = (pool.len() - 1) as u32;
+                            }
+                            CellRef { start: POOL | words[k], len: 0 }
+                        }
+                    })
+                });
+                if count == Some(width) {
+                    c.row_line.push(i as u32);
+                    return true;
+                }
+                // not a row: nothing of it is kept
+                c.cells.truncate(before);
+                c.pool.truncate(pooled);
+                for k in w.words.iter_mut().filter(|k| **k != u32::MAX && **k as usize >= pooled) {
+                    *k = u32::MAX;
+                }
+                let Some(count) = count else { return false };
+                c.rejected.push((i as u32, Some(count)));
+                return true;
+            }
+            Direct::Groups(re, quick) => {
+                if let Some(p) = quick
+                    && line.is_ascii()
+                {
+                    use crate::pattern::Found;
+                    match p.find(line.as_bytes(), &mut w.groups) {
+                        Found::No => {
+                            c.rejected.push((i as u32, None));
+                            return true;
+                        }
+                        Found::Yes if p.groups() != width => {
+                            c.rejected.push((i as u32, Some(p.groups())));
+                            return true;
+                        }
+                        Found::Yes => {
+                            let tab = memchr::memchr(b'\t', line.as_bytes()).is_some();
+                            for g in w.groups.slots[2..].chunks_exact(2) {
+                                let (a, b) = (g[0] as usize, g[1] as usize);
+                                if g[0] == crate::pattern::NONE || a == b {
+                                    c.cells.push(CellRef::default());
+                                } else if tab && line[a..b].contains('\t') {
+                                    c.pool.push(crate::delimiter::clean_cell(Cow::Borrowed(&line[a..b])).into_owned());
+                                    c.cells.push(CellRef { start: POOL | (c.pool.len() - 1) as u32, len: 0 });
+                                } else {
+                                    c.cells.push(span(line, a, b));
+                                }
+                            }
+                            c.row_line.push(i as u32);
+                            return true;
+                        }
+                        Found::GaveUp => {}
+                    }
+                }
                 let Ok(Some(groups)) = re.captures(line) else {
                     c.rejected.push((i as u32, None));
                     return true;
@@ -570,10 +664,10 @@ fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, ids: &[u32], mo
     };
     let direct = Direct::of(splitter, mode);
     let level = if mode == 1 { Level::Loop } else { Level::best() };
-    let mut at: Vec<u32> = Vec::with_capacity(64);
+    let mut work = Work { at: Vec::with_capacity(64), groups: Default::default(), keys: Default::default(), words: [u32::MAX; 3] };
     for &i in ids {
         let i = i as usize;
-        if direct.put(level, lines, i, width, &mut at, &mut c) {
+        if direct.put(level, lines, i, width, &mut work, &mut c) {
             continue;
         }
         let line = lines.get(i);
@@ -640,6 +734,7 @@ mod tests {
             t.pool = c.pool.clone();
             (0..t.rows()).map(|r| t.row(lines, r).map(|s| s.to_string()).collect()).collect()
         };
+        let json = matches!(sp.delim, Delimiter::Json);
         let (mut rows, mut pooled) = (0, 0);
         for width in 1..=widths {
             let old = parse_chunk(sp, width, &lines, &ids, 0);
@@ -650,8 +745,11 @@ mod tests {
                 assert_eq!(new.rejected, old.rejected, "{:?} width {width} way {mode}", sp.delim);
                 assert_eq!(new.row_line, old.row_line, "{:?} width {width} way {mode}", sp.delim);
                 assert_eq!(shown(&new, &lines, width), shown(&old, &lines, width), "{:?} width {width} way {mode}", sp.delim);
-                // a cell is a span of its line each way, or of the pool each way
-                assert_eq!(new.cells, old.cells, "{:?} width {width} way {mode}", sp.delim);
+                // a cell is a span of its line each way, or of the pool each
+                // way; but a value of JSON was never a span before
+                if !json {
+                    assert_eq!(new.cells, old.cells, "{:?} width {width} way {mode}", sp.delim);
+                }
             }
         }
         let mut some = Lines::default();
@@ -660,7 +758,11 @@ mod tests {
             for width in [1, 3] {
                 let old = parse_chunk(sp, width, &some, &[n as u32], 0);
                 let new = parse_chunk(sp, width, &some, &[n as u32], 2);
-                assert_eq!((new.cells, new.rejected, new.pool), (old.cells, old.rejected, old.pool), "{:?} line {text:?}", sp.delim);
+                assert_eq!(new.rejected, old.rejected, "{:?} line {text:?}", sp.delim);
+                assert_eq!(shown(&new, &some, width), shown(&old, &some, width), "{:?} line {text:?}", sp.delim);
+                if !json {
+                    assert_eq!((new.cells, new.pool), (old.cells, old.pool), "{:?} line {text:?}", sp.delim);
+                }
             }
         }
         (rows, pooled)
@@ -784,6 +886,52 @@ mod tests {
         assert!(same_each_way(&sp, 4, &texts).0 > 300);
         let texts: Vec<String> = [r#"{"a": 1, "b": "x"}"#, r#"{"a": 2}"#, "no", r#"[1, 2]"#].map(String::from).into();
         assert_eq!(same_each_way(&Splitter::new(Delimiter::Json), 2, &texts).0, 2);
+    }
+
+    /// Lines of JSON put together at random go straight into the table as
+    /// the general way puts them: the same rows, the same lines left out.
+    #[test]
+    fn json_is_read_the_same_each_way() {
+        let mut dice = Dice(3);
+        let values = [
+            "1", "-0", "12.5", "1.50", "0.05", "1e5", "true", "false", "null", "\"\"", "\"text\"", "\" two words \"", "\"a\\nb\"", "\"\u{e9}\"",
+            "\"tab\\there\"", "[]", "[1, \"a\", null]", "{\"k\": [1.0, 2]}", "NaN", "01", "\"open", "\"a\tb\"",
+        ];
+        let mut texts = vec![];
+        for _ in 0..4000 {
+            let n = dice.roll(5);
+            let mut line = String::from("{");
+            for i in 0..n {
+                let key = if dice.roll(15) == 0 { "a" } else { ["a", "b", "c", "d", "e"][i] };
+                let pad = ["", " ", "  "][dice.roll(3)];
+                line.push_str(&format!("\"{key}\":{pad}{}{}", values[dice.roll(values.len())], if i + 1 < n { ", " } else { "" }));
+            }
+            line.push_str(["}", "}", "}", "} ", "", "]"][dice.roll(6)]);
+            texts.push(line);
+        }
+        texts.extend(["{}".into(), "[1]".into(), String::new(), "{\"a\": true, \"b\": true}".into(), "{\"a\": true}".into()]);
+        let (rows, _) = same_each_way(&Splitter::new(Delimiter::Json), 4, &texts);
+        assert!(rows > 1000, "{rows} rows");
+    }
+
+    /// A pattern is matched by its steps as by the regex engine: lines of
+    /// ASCII and not, with a tab in a group, with a group left out.
+    #[test]
+    fn a_pattern_is_matched_the_same_each_way() {
+        let mut dice = Dice(9);
+        let pieces = ["ab", "c", "12", "7", " ", "  ", "\t", "-", ",", "[", "]", ": ", "\u{e9}", "INFO"];
+        let texts = made_up(&mut dice, 4000, &pieces);
+        for (pattern, width) in [
+            (r"(\w+) +(\d+)(?: \[([^\]]*)\])?(.*)", 4),
+            (r"(?P<a>\S+)\s(?P<b>.*?)[-,](?P<c>.*)", 3),
+            (r"(\d+|ab)(,|-)?\s*(\S*)", 3),
+            (r"(.*) (.*) (.*) (.*) (.*)x", 5),
+        ] {
+            let re = Delimiter::regex(pattern).unwrap();
+            assert!(matches!(&re, Delimiter::Regex { quick: Some(_), .. }), "{pattern}");
+            let (rows, _) = same_each_way(&Splitter::new(re), width, &texts);
+            assert!(rows > 30 || pattern.ends_with('x'), "{pattern}: {rows} rows");
+        }
     }
 
     #[test]
