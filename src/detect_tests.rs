@@ -361,6 +361,31 @@ fn commands() -> Vec<Case> {
             3,
             &["/dev/sda1", "50G", "20G", "28G", "42%", "/"],
         ),
+        // a header of fewer words than its rows: `Date Modified` is one
+        // name over three words, so only the positions say what goes where
+        case(
+            "eza -lh, Date Modified",
+            "Permissions Size User Date Modified Git Name\n\
+             .rw-r--r--   10k matt 17 Dec 08:34   -- agents.md\n\
+             drwxr-xr-x     - matt 14 Dec 17:47   -- assets\n\
+             .rw-r--r--   19k matt 18 Dec 14:27   -- configuration.md\n\
+             .rw-r--r--    41 matt  3 Mar 19:32   -- contributing.md",
+            "space",
+            &["Permissions", "Size", "User", "Date Modified", "Git", "Name"],
+            4,
+            &[".rw-r--r--", "10k", "matt", "17 Dec 08:34", "--", "agents.md"],
+        ),
+        case(
+            "eza -lh, icons before the names",
+            "Permissions Size User Date Modified Name\n\
+             .rw-r--r--   10k matt 17 Dec 08:34  \u{f48a} agents.md\n\
+             drwxr-xr-x     - matt 14 Dec 17:47  \u{e5ff} assets\n\
+             .rw-r--r--   19k matt 18 Dec 14:27  \u{f48a} configuration.md",
+            "space",
+            &["Permissions", "Size", "User", "Date Modified", "Name"],
+            3,
+            &[".rw-r--r--", "10k", "matt", "17 Dec 08:34", "\u{f48a} agents.md"],
+        ),
         case(
             "docker ps, cells of several words",
             "CONTAINER ID   IMAGE                    COMMAND                  CREATED         STATUS         PORTS                    NAMES\n\

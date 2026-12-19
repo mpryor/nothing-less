@@ -725,7 +725,16 @@ pub fn detect_space_splitting_strategy(
                 .first()
                 .map(|l| split_by_positions(l, &positions).iter().any(|f| f.is_empty()))
                 .unwrap_or(false);
-            if pos_consistent && !has_empty_header && header_overflow {
+            // a header that names a column in two words (`Date Modified`
+            // over `18 Dec 17:53`) has more words than there are columns and
+            // fewer than the rows: only where the columns start says which
+            // words go together
+            let named_in_words = first > expected
+                && long.first().is_some_and(|l| {
+                    let cells = split_by_positions(l, &positions);
+                    cells.iter().enumerate().all(|(i, c)| crate::logformats::is_column_name(c, i == 0))
+                });
+            if pos_consistent && !has_empty_header && (header_overflow || named_in_words) {
                 return (Some(positions), 0);
             }
             if pos_consistent && !has_empty_header && !header_overflow {

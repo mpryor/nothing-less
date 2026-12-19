@@ -29,6 +29,7 @@ sessions, views and recipes are the same as before.
 - read a table under a title of several words (`Active Internet connections (only servers)`) with its own header, instead of taking the title for the header
 - read a `space` table the same when the delimiter is given with `-d` or chosen with `D` as when it is inferred: going to another delimiter and back no longer loses rows or splits `Mounted on` in two
 - rate `space` in the `D` list by the columns the table is read with
+- keep the header of a table whose header names a column in two words over cells of several (`Date Modified` in `eza -lh`), instead of leaving it out as a line above the table
 - read plain `ps` output with all its rows and columns, and other indented tables without skipping their rows
 - split `a | b | c` at the pipes, not at the spaces around them
 - keep the title lines above a table when switching to `json` finds no JSON

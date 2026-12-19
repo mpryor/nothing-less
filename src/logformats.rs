@@ -574,7 +574,7 @@ pub fn header_columns(sample: &[&str], d: &Delimiter) -> Option<usize> {
 
 /// `id`, `First Name`, `Price (USD)`, a year, or the empty name pandas gives
 /// an index; not a timestamp, `[main]`, `key=value` or JSON.
-fn is_column_name(cell: &str, first: bool) -> bool {
+pub(crate) fn is_column_name(cell: &str, first: bool) -> bool {
     let Some(c) = cell.chars().next() else { return true };
     let number = cell.chars().all(|c| c.is_ascii_digit());
     (c.is_alphabetic() || matches!(c, '_' | '#' | '%' | '$') || (number && !first))
