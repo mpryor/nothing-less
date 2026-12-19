@@ -40,7 +40,7 @@ fn line_ids((d, p, table): Source) -> (Vec<u32>, usize) {
 }
 
 /// Up to `SAMPLE` lines: the first ones, then blocks spread evenly.
-fn sample(s: Source) -> Vec<&str> {
+fn sample(s: Source<'_>) -> Vec<&str> {
     let (lead, n) = line_ids(s);
     let (d, _, table) = s;
     let plan = &d.tables[table].plan;
@@ -97,6 +97,76 @@ fn delimiter_confidence(d: &Delimiter, lines: &[&str], inferred: &Delimiter) -> 
     share * kind
 }
 
+/// Every plain delimiter as (typed, delimiter, confidence).
+fn rated_delimiters(src: Source, lines: &[&str], inferred: &Delimiter) -> Vec<(&'static str, Delimiter, f64)> {
+    let spread_json = crate::joined::preview(src.1, &src.0.tables[src.2], &src.0.lines).is_some();
+    [",", "\\t", "space", "space+", "|", ";", ":", "json", "raw"]
+        .into_iter()
+        .filter_map(|v| Some((v, ingest::parse_delimiter_input(v).ok()?)))
+        .map(|(v, d)| {
+            let conf = match &d {
+                // objects over several lines: no line says so by itself
+                Delimiter::Json if spread_json => 0.98,
+                d => delimiter_confidence(d, lines, inferred),
+            };
+            (v, d, conf)
+        })
+        .collect()
+}
+
+/// The delimiters for the `D` prompt and those typed there before, as (typed,
+/// description), sorted by confidence.
+pub fn line_delimiters(app: &App, history: &[String]) -> Vec<(String, String)> {
+    let Some((t, src)) = app.cur_tab().and_then(|t| Some((t, crate::joined::source(app, t)?))) else { return vec![] };
+    let lines = sample(src);
+    let inferred = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
+    let rated = rated_delimiters(src, &lines, &inferred);
+    let mut seen: std::collections::HashSet<String> = rated.iter().map(|(_, d, _)| d.label()).collect();
+
+    let mut all: Vec<(f64, String, String)> = vec![];
+    for h in history.iter().rev() {
+        let Ok(d) = ingest::parse_delimiter_input(h) else { continue };
+        if h.is_empty() || !seen.insert(d.label()) {
+            continue;
+        }
+        let (conf, n) = match &d {
+            // typed once is not saved: `(.*) (.*)` matches nearly anything,
+            // and should not stand above the delimiter of the lines
+            Delimiter::Regex { pattern, .. } => lf::LogFormat::new("", pattern, 0.0).map_or((0.0, 0), |f| {
+                let n = f.regex.captures_len() - 1;
+                let kind = match n {
+                    1 => 0.2,
+                    2 => 0.5,
+                    _ => 0.7,
+                };
+                let broad = if lf::table_fits_better(&f, &lines, &inferred) { 0.5 } else { 1.0 };
+                (lf::matched(&f, &lines) * kind * broad, n)
+            }),
+            d => (delimiter_confidence(d, &lines, &inferred), lf::even_columns(&lines, d).1),
+        };
+        all.push((conf, h.clone(), columns_text(n)));
+    }
+    for (v, d, conf) in rated {
+        let n = if matches!(d, Delimiter::Raw | Delimiter::Json) { 0 } else { lf::even_columns(&lines, &d).1 };
+        all.push((conf, v.to_string(), columns_text(n)));
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.into_iter()
+        .map(|(conf, v, columns)| {
+            let current = if in_use(t, &v) { " (current)" } else { "" };
+            (v, format!("{:.0}%{columns}{current}", conf * 100.0))
+        })
+        .collect()
+}
+
+fn columns_text(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => ": 1 column".into(),
+        n => format!(": {n} columns"),
+    }
+}
+
 /// Up to `SAMPLE` values of column `c` of the current view.
 fn column_sample(t: &Tab, d: &Data, c: usize) -> Vec<String> {
     let Some(b) = t.buf.as_ref() else { return vec![] };
@@ -147,7 +217,6 @@ pub fn choose(app: &mut App) {
     let Some(t) = app.cur_tab() else { return };
     let Some(src) = crate::joined::source(app, t) else { return };
     let lines = sample(src);
-    let spread_json = crate::joined::preview(src.1, &src.0.tables[src.2], &src.0.lines).is_some();
     if lines.is_empty() {
         app.notify("No data to analyze", Severity::Warning);
         return;
@@ -172,24 +241,8 @@ pub fn choose(app: &mut App) {
         let value = format!("{}\u{0}{}", f.name, f.pattern);
         all.push((conf, names.len(), label, f.pattern, value));
     }
-    for (value, d) in [
-        (",", Delimiter::Str(",".into())),
-        ("\\t", Delimiter::Str("\t".into())),
-        ("space", Delimiter::Space),
-        ("space+", Delimiter::DoubleSpace),
-        ("|", Delimiter::Str("|".into())),
-        (";", Delimiter::Str(";".into())),
-        (":", Delimiter::Str(":".into())),
-        ("json", Delimiter::Json),
-        ("raw", Delimiter::Raw),
-    ] {
-        let label = d.display().to_string();
-        let conf = match &d {
-            // objects over several lines: no line says so by itself
-            Delimiter::Json if spread_json => 0.98,
-            d => delimiter_confidence(d, &lines, &inferred),
-        };
-        all.push((conf, 0, label, d.label(), format!("\u{0}{value}")));
+    for (value, d, conf) in rated_delimiters(src, &lines, &inferred) {
+        all.push((conf, 0, d.display().to_string(), d.label(), format!("\u{0}{value}")));
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
 

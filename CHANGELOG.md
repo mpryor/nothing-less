@@ -20,9 +20,11 @@ sessions, views and recipes are the same as before.
 - scroll sideways with the left and right arrow keys, also along a raw line or a cell wider than the screen, and with a sideways wheel
 - rename the columns of an auto-detected format when saving it
 - detect HAProxy HTTP, HTTPS and TCP logs
+- list the delimiters for `D` sorted by confidence, as `P` does, with those typed before and `json`
 
 ### Fix
 
+- detect columns separated by two or more spaces as such (`space+`) also when a single space would split the first lines alike, so a value with a space further down stays in one cell
 - read pretty-printed JSON when switching a raw view to `json` with `D` or `P`
 - keep a delimiter chosen with `D` or `P` while the first lines are still coming in
 - show the columns that `d` splits raw lines into

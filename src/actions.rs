@@ -190,12 +190,12 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         // ---- delimiters and columns from cells
         "delimiter" => {
             let h = history(app, "delimiter_input");
-            let opts = [",", "\\t", "space", "space+", "|", ";", ":", "raw"].map(String::from).to_vec();
+            let rated = crate::layout::line_delimiters(app, &h);
             app.open_prompt_with(
                 "delimiter_input",
                 "Type delimiter character (e.g. ',', '\\t', ' ', '|') or 'raw' for no parsing",
                 None,
-                Some(Box::new(suggest::StaticProvider::new(opts, &h))),
+                Some(Box::new(suggest::RatedProvider::new(rated, &h))),
             )
         }
         "column_delimiter" => {

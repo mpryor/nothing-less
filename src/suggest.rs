@@ -181,7 +181,38 @@ impl Provider for StaticProvider {
 // ColumnDelimiterSuggestionProvider
 // ---------------------------------------------------------------------------
 
-/// Delimiter options for the `D` prompt (`_DELIMITER_OPTIONS` in Python).
+/// The `D` (delimiter) prompt: delimiters as `(typed, description)`, likeliest
+/// first, or history and the fixed options while there are no lines to rate.
+#[derive(Clone, Debug)]
+pub struct RatedProvider {
+    items: Vec<(String, String)>,
+}
+
+impl RatedProvider {
+    pub fn new(rated: Vec<(String, String)>, history: &[String]) -> Self {
+        if !rated.is_empty() {
+            return RatedProvider { items: rated };
+        }
+        let p = StaticProvider::new(DELIMITER_OPTIONS.map(String::from).to_vec(), history);
+        RatedProvider { items: p.history.into_iter().chain(p.options).map(|o| (o, String::new())).collect() }
+    }
+}
+
+impl Provider for RatedProvider {
+    fn suggestions(&self, value: &str) -> Vec<String> {
+        let all = self.items.iter().map(|(v, _)| v);
+        if value.is_empty() {
+            return all.take(MAX_RESULTS).cloned().collect();
+        }
+        capped(prefix_then_substring(all, &py_lower(value)), MAX_RESULTS)
+    }
+
+    fn description(&self, item: &str) -> Option<String> {
+        self.items.iter().find(|(v, _)| v == item).map(|(_, d)| d.clone())
+    }
+}
+
+/// Delimiter options for the `d` prompt (`_DELIMITER_OPTIONS` in Python).
 pub const DELIMITER_OPTIONS: [&str; 8] = [",", "\\t", "space", "space+", "|", ";", ":", "raw"];
 
 /// The `d` (column delimiter) prompt: delimiters detected in the cell under

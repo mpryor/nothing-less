@@ -811,6 +811,33 @@ mod streaming {
         assert_eq!(flash(&typed(&few, "D")), (2, "Preview: only 2 of the 6 lines fit".into()));
     }
 
+    /// `D` lists the delimiters by how well they split the lines, with what
+    /// was typed before among them.
+    #[test]
+    fn delimiters_are_listed_by_confidence() {
+        let mut l = live(&["--raw"]);
+        l.feed(&["jas  hia  hii"; 5]);
+        let list = |h: &[&str]| {
+            let h: Vec<String> = h.iter().map(|s| s.to_string()).collect();
+            crate::layout::line_delimiters(&l.app, &h)
+        };
+        let all = list(&["  ", r"(\S+)  (.*)", "#"]);
+        let top: Vec<_> = all[..4].iter().map(|(v, d)| (v.as_str(), d.as_str())).collect();
+        let want = [
+            ("space+", "85%: 3 columns"),
+            ("space", "70%: 3 columns"),
+            (r"(\S+)  (.*)", "50%: 2 columns"),
+            ("raw", "20% (current)"),
+        ];
+        assert_eq!(top, want);
+        assert!(all.iter().any(|(v, d)| v == "json" && d == "0%"));
+        assert_eq!(all.len(), 11, "two spaces are space+ already: {all:?}");
+        press(&mut l, "D");
+        let p = l.app.prompt.as_ref().unwrap();
+        assert!(p.input.items().contains(&"json".to_string()));
+        assert!(p.input.description(0).unwrap().contains('%'));
+    }
+
     /// `D` json on a raw tab reads a document spread over many lines, keeps
     /// up with more of it, and `raw` gives the lines back.
     #[test]

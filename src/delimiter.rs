@@ -540,7 +540,8 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
         }
     }
 
-    // Prefer "  " over " " when its raw agreement is strictly better
+    // Prefer "  " over " " when its raw agreement is strictly better, or when
+    // both split alike and the gaps are plainly columns
     if scores[4] > 0.0 && scores[5] > 0.0 {
         let agree = |c: &Vec<usize>| {
             let m = consensus(c);
@@ -548,7 +549,8 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
         };
         if !field_counts[4].is_empty()
             && !field_counts[5].is_empty()
-            && agree(&field_counts[5]) > agree(&field_counts[4])
+            && (agree(&field_counts[5]) > agree(&field_counts[4])
+                || field_counts[4] == field_counts[5] && double_spaced(sample))
         {
             scores[4] = 0.0;
         }
@@ -596,6 +598,22 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
         "  " => Delimiter::DoubleSpace,
         s => Delimiter::Str(s.into()),
     }
+}
+
+/// Whether the lines, with no single space in them, are meant to be split at
+/// two or more: every gap is exactly two, or every column starts at the same
+/// place.  Columns aligned to the right are neither, and a longer number
+/// further down can leave one space between them.
+fn double_spaced(sample: &[&str]) -> bool {
+    let lines = || sample.iter().filter(|l| !py_strip(l).is_empty());
+    let exact = lines().all(|l| !py_strip(l).contains("   "));
+    let starts = |l: &str| -> Vec<usize> {
+        let cells = split_double_space(l, 0);
+        cells.iter().map(|c| l[..c.as_ptr() as usize - l.as_ptr() as usize].chars().count()).collect()
+    };
+    let mut all = lines().map(|l| starts(l));
+    let first = all.next();
+    exact || all.all(|s| Some(&s) == first.as_ref())
 }
 
 /// `detect_space_max_fields`
@@ -745,6 +763,17 @@ mod tests {
         assert_eq!(split_double_space("NAME  LAST SEEN   AGE", 0), ["NAME", "LAST SEEN", "AGE"]);
         assert_eq!(split_double_space("  a  b", 0), ["a", "b"]);
         assert_eq!(split_double_space("a  b  c  d", 2), ["a", "b  c  d"]);
+    }
+
+    #[test]
+    fn two_spaces_win_a_tie_when_they_are_meant() {
+        let label = |l: &[&str]| infer_delimiter(l).display().to_string();
+        assert_eq!(label(&["ab  cde  f"; 4]), Delimiter::DoubleSpace.display());
+        assert_eq!(label(&["a  bcd  e", "abc  d  efg"]), Delimiter::DoubleSpace.display());
+        assert_eq!(label(&["NAME   READY   AGE", "ab     1/1     3d"]), Delimiter::DoubleSpace.display());
+        // a longer number would leave one space
+        assert_eq!(label(&["abc    12   345", "abc   123    45"]), Delimiter::Space.display());
+        assert_eq!(label(&["a b  c", "d e  f"]), Delimiter::Space.display());
     }
 
     #[test]
