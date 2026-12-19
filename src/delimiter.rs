@@ -35,8 +35,8 @@ pub enum Delimiter {
 impl Delimiter {
     pub fn from_name(s: &str) -> anyhow::Result<Delimiter> {
         Ok(match s {
-            " " | "space" => Delimiter::Space,
-            "  " | "space+" => Delimiter::DoubleSpace,
+            " " | "space" | "\\s+" => Delimiter::Space,
+            "  " | "space+" | "\\s{2,}" | "\\s\\s+" => Delimiter::DoubleSpace,
             "raw" => Delimiter::Raw,
             "json" => Delimiter::Json,
             "\\t" | "tab" | "\t" => Delimiter::Str("\t".into()),
@@ -510,6 +510,11 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
         if columns.is_some_and(|p| table.iter().all(|l| fits(&p, l) || pushed(l, &p))) {
             return Delimiter::Space;
         }
+    }
+    // one line of words is a sentence (`uptime`, `date`), not the header of
+    // a table with no rows
+    if matches!(d, Delimiter::Space) && sample.iter().filter(|l| !py_strip(l).is_empty()).count() == 1 {
+        return Delimiter::Raw;
     }
     d
 }

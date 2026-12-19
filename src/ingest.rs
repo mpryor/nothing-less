@@ -149,8 +149,9 @@ pub fn parse_delimiter_input(value: &str) -> Result<Delimiter, String> {
     }
     Ok(match value {
         "\\t" => Delimiter::Str("\t".into()),
-        "space" | " " => Delimiter::Space,
-        "space+" | "  " => Delimiter::DoubleSpace,
+        // (whitespace written as a regex is no four characters to split at)
+        "space" | " " | "\\s+" => Delimiter::Space,
+        "space+" | "  " | "\\s{2,}" | "\\s\\s+" => Delimiter::DoubleSpace,
         "raw" => Delimiter::Raw,
         "json" => Delimiter::Json,
         _ => Delimiter::Str(value.to_string()),

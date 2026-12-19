@@ -1253,9 +1253,7 @@ fn a_few_first_lines_are_read_again() {
     let c = cases().into_iter().find(|c| c.name == "no header: the same word in every line").unwrap();
     let mut l = live(&[]);
     l.feed(&c.lines[..1]);
-    let first = seen(&l);
-    assert_eq!(first.columns, c.first, "one line is taken for a header");
-    assert_eq!(first.rows.len(), 0);
+    assert_eq!(seen(&l).delim, "raw", "one line of words is no table");
     l.feed(&c.lines[1..]);
     check(&c, &seen(&l), "the stream still open");
     let said = l.tab(0).flash_text().unwrap_or_default().to_string();
@@ -1268,17 +1266,58 @@ fn a_few_first_lines_are_read_again() {
 /// A tab sorted in the meantime keeps the reading it was sorted in.
 #[test]
 fn a_tab_changed_by_hand_is_not_read_again() {
-    let c = cases().into_iter().find(|c| c.name == "no header: the same word in every line").unwrap();
+    let c = cases().into_iter().find(|c| c.name == "title, csv").unwrap();
     let mut l = live(&[]);
     l.feed(&c.lines[..1]);
-    let by = c.first[0].to_string();
-    crate::actions::set_sort(l.app.cur_tab_mut().unwrap().buf.as_mut().unwrap(), Some((by, true)));
+    assert_eq!(seen(&l).delim, "raw");
+    crate::actions::set_sort(l.app.cur_tab_mut().unwrap().buf.as_mut().unwrap(), Some(("log".into(), true)));
     l.feed(&c.lines[1..]);
     l.finish();
     let s = seen(&l);
-    assert_eq!(s.columns, c.first);
-    assert_eq!(s.rows.len(), c.lines.len() - 1);
+    assert_eq!((s.delim.as_str(), s.rows.len()), ("raw", c.lines.len()));
     assert_eq!(l.tab(0).flash_text(), None);
+}
+
+/// One line of words is a sentence, in the TUI and without it; one line
+/// split by commas or tabs is the header of a table with no rows.
+#[test]
+fn one_line_of_words_is_no_header() {
+    for line in [" 22:24:55 up 1 day,  2:03,  1 user,  load average: 0.00, 0.01, 0.00", "hello world", "Fri Dec 18 22:40:00 MST 2026"] {
+        let text = vec![line.to_string()];
+        let s = seen(&open(&[], &[&text]));
+        assert_eq!((s.delim.as_str(), s.rows), ("raw", vec![vec![line.to_string()]]));
+        assert_eq!(batch_agrees(line, &text), "raw");
+        // said to be split at its spaces, it is
+        let s = seen(&open(&["-d", "space"], &[&text]));
+        assert_eq!((s.delim.as_str(), s.rows.len()), ("space", 0));
+    }
+    for (line, delim, columns) in [
+        ("name,age,city", "csv", 3),
+        ("name\tage\tcity", "tab", 3),
+    ] {
+        let s = seen(&open(&[], &[&[line.to_string()]]));
+        assert_eq!((s.delim.as_str(), s.columns.len(), s.rows.len()), (delim, columns, 0), "{line}");
+    }
+}
+
+/// Whitespace written as a regex where a delimiter is asked for means the
+/// spaces, not those characters.
+#[test]
+fn whitespace_as_a_regex_is_the_spaces() {
+    for (typed, name) in [(r"\s+", "space"), (r"\s{2,}", "space+"), (r"\s\s+", "space+")] {
+        assert_eq!(crate::ingest::parse_delimiter_input(typed).unwrap().display(), name, "{typed}");
+    }
+    let text: Vec<String> = ["a b c", "1 2 3", "4 5 6"].map(String::from).to_vec();
+    let mut l = open(&["-d", "raw"], &[&text]);
+    do_switch(&mut l.app, r"\s+");
+    l.turn();
+    let s = seen(&l);
+    assert_eq!((s.delim.as_str(), s.columns, s.rows.len()), ("space", vec!["a".to_string(), "b".into(), "c".into()], 2));
+    let s = seen(&open(&["-d", r"\s+"], &[&text]));
+    assert_eq!((s.delim.as_str(), s.rows.len()), ("space", 2));
+    let mut out = vec![];
+    assert!(crate::batch::run_inner(&options(&["--no-tui", "-d", r"\s+", "-o", "csv"]), &text, &mut out).is_ok());
+    assert_eq!(String::from_utf8(out).unwrap().lines().collect::<Vec<_>>(), ["a,b,c", "1,2,3", "4,5,6"]);
 }
 
 /// Once a first batch of lines is in, the reading stands: a row that does
@@ -1893,21 +1932,22 @@ fn a_delimiter_that_cannot_be_used_changes_nothing() {
     assert_eq!(notices(&l).len(), 4, "one each");
 }
 
-/// A regex with groups is one; without groups the text itself is looked for.
+/// A regex with groups is one; without groups the text itself is looked for
+/// (but for whitespace: `whitespace_as_a_regex_is_the_spaces`).
 #[test]
 fn a_regex_without_groups_is_taken_as_text() {
-    let mut l = open(&[], &[&lines("a\\s+b\\s+c\n1\\s+2\\s+3\n4\\s+5\\s+6")]);
+    let mut l = open(&[], &[&lines("a\\w+b\\w+c\n1\\w+2\\w+3\n4\\w+5\\w+6")]);
     assert_eq!(seen(&l).delim, "raw");
-    crate::actions::switch_delimiter(&mut l.app, r"\s+");
+    crate::actions::switch_delimiter(&mut l.app, r"\w+");
     l.turn();
-    assert_eq!(seen(&l).delim, r"\s+");
+    assert_eq!(seen(&l).delim, r"\w+");
     assert_eq!(table(&l), (row(&["a", "b", "c"]), vec![row(&["1", "2", "3"]), row(&["4", "5", "6"])]));
     assert!(notices(&l).is_empty());
 
-    let mut l = open(&[], &[&lines("a b c\n1 2 3\n4 5 6")]);
-    crate::actions::switch_delimiter(&mut l.app, r"\s+");
+    let mut l = open(&["-d", "raw"], &[&lines("a b c\n1 2 3\n4 5 6")]);
+    crate::actions::switch_delimiter(&mut l.app, r"\w+");
     l.turn();
-    assert_eq!(table(&l), (row(&["a b c"]), vec![row(&["1 2 3"]), row(&["4 5 6"])]), "no whitespace is split on");
+    assert_eq!(table(&l), (row(&["a b c"]), vec![row(&["1 2 3"]), row(&["4 5 6"])]), "no words are split on");
 
     crate::actions::switch_delimiter(&mut l.app, r"(?P<x>\d) (?P<y>.*)");
     l.turn();
