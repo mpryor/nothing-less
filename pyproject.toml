@@ -29,4 +29,4 @@ build-backend = "maturin"
 [tool.maturin]
 bindings = "bin"
 strip = true
-exclude = ["docs/assets/**", "example_data/**", "nless-shim/**", ".github/**"]
+exclude = ["docs/assets/**", "example_data/**", "nless-shim/**", ".github/**", "scripts/rewrite-bench/**"]
