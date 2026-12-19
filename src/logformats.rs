@@ -10,7 +10,7 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use indexmap::IndexMap;
 use regex::Regex;
@@ -20,45 +20,174 @@ use crate::delimiter::Delimiter;
 use crate::pyfmt::py_strip;
 
 /// A named log format.  `pattern` is the Python regex source (what gets
-/// saved, shown and handed to `Delimiter::regex`); `regex` is it compiled.
+/// saved, shown and handed to `Delimiter::regex`).
 #[derive(Clone, Debug)]
 pub struct LogFormat {
     pub name: String,
     pub pattern: String,
-    pub regex: fancy_regex::Regex,
     /// Python's priority is an int for built-ins but is taken unchecked from
     /// JSON for custom formats, so a float is possible.
     pub priority: f64,
-    anchored: fancy_regex::Regex,
+    compiled: std::sync::Arc<Compiled>,
+}
+
+/// A pattern that matches at the start of a line, compiled when a line
+/// first needs it, in one of two forms.  Telling the format of a file tries
+/// every format on its first lines, and compiling them all was most of the
+/// time before the first rows were shown: `\w` and `\d` hold the letters and
+/// digits of every script.  Nearly every line is ASCII, and for those a form
+/// that knows only the ASCII letters and digits matches the same and
+/// compiles in a fifth of the time.
+#[derive(Debug)]
+struct Compiled {
+    src: String,
+    full: OnceLock<Option<fancy_regex::Regex>>,
+    ascii: OnceLock<Option<fancy_regex::Regex>>,
+}
+
+impl Compiled {
+    fn new(pattern: &str) -> Compiled {
+        let src = format!(r"\A(?:{})", crate::delimiter::to_rust_regex(pattern));
+        Compiled { src, full: OnceLock::new(), ascii: OnceLock::new() }
+    }
+
+    /// The form for any line.
+    fn full(&self) -> Option<&fancy_regex::Regex> {
+        self.full.get_or_init(|| fancy_regex::Regex::new(&self.src).ok()).as_ref()
+    }
+
+    /// The form that knows only ASCII, when the pattern can be written so.
+    fn ascii_form(&self) -> Option<&fancy_regex::Regex> {
+        let form = || match is_verbose(&self.src) {
+            // a `[` in a comment is not the start of a class
+            true => None,
+            false => fancy_regex::Regex::new(&ascii_classes(&self.src)).ok(),
+        };
+        self.ascii.get_or_init(form).as_ref()
+    }
+
+    /// The form for a line of ASCII.
+    fn ascii(&self) -> Option<&fancy_regex::Regex> {
+        self.ascii_form().or_else(|| self.full())
+    }
+
+    fn for_line(&self, line: &str) -> Option<&fancy_regex::Regex> {
+        if line.is_ascii() { self.ascii() } else { self.full() }
+    }
+
+    /// Either form: the groups are the same.
+    fn groups(&self) -> Option<&fancy_regex::Regex> {
+        self.full.get().and_then(Option::as_ref).or_else(|| self.ascii())
+    }
 }
 
 impl LogFormat {
-    /// Compile a Python-syntax pattern; None if it does not compile.
+    /// A format of a Python-syntax pattern; None if it does not compile.
     pub fn new(name: &str, pattern: &str, priority: f64) -> Option<LogFormat> {
-        let src = crate::delimiter::to_rust_regex(pattern);
-        let regex = fancy_regex::Regex::new(&src).ok()?;
-        let anchored = fancy_regex::Regex::new(&format!(r"\A(?:{src})")).ok()?;
-        Some(LogFormat { name: name.to_string(), pattern: pattern.to_string(), regex, priority, anchored })
+        // on its own: `a)|(b` compiles once it stands in a group
+        fancy_regex::Regex::new(&crate::delimiter::to_rust_regex(pattern)).ok()?;
+        Some(LogFormat::known(name, pattern, priority))
+    }
+
+    /// A format of a pattern known to compile.
+    fn known(name: &str, pattern: &str, priority: f64) -> LogFormat {
+        let compiled = std::sync::Arc::new(Compiled::new(pattern));
+        LogFormat { name: name.to_string(), pattern: pattern.to_string(), priority, compiled }
+    }
+
+    /// The groups of `line`, when the pattern matches at its start.
+    pub fn captures<'a>(&self, line: &'a str) -> Option<fancy_regex::Captures<'a, str>> {
+        self.compiled.for_line(line)?.captures(line).ok().flatten()
     }
 
     /// `pattern.match(line)` — anchored at the start only.
     pub fn is_match(&self, line: &str) -> bool {
-        matches!(self.anchored.is_match(line), Ok(true))
+        self.compiled.for_line(line).is_some_and(|r| matches!(r.is_match(line), Ok(true)))
     }
 
     /// Named groups in group order (`pattern.groupindex` keys) — the columns.
     pub fn column_names(&self) -> Vec<String> {
-        self.regex.capture_names().flatten().map(str::to_string).collect()
+        let Some(r) = self.compiled.groups() else { return vec![] };
+        r.capture_names().flatten().map(str::to_string).collect()
+    }
+
+    /// Every group of the pattern, named or not.
+    pub fn group_total(&self) -> usize {
+        self.compiled.groups().map_or(0, |r| r.captures_len() - 1)
     }
 
     /// `len(pattern.groupindex)`.
     pub fn group_count(&self) -> usize {
-        self.regex.capture_names().flatten().count()
+        self.compiled.groups().map_or(0, |r| r.capture_names().flatten().count())
     }
+}
+/// Whether `src` turns on the mode in which spaces are left out and a `#`
+/// starts a comment (`(?x)`, or with other flags).
+fn is_verbose(src: &str) -> bool {
+    src.match_indices("(?").any(|(i, _)| {
+        let rest = &src[i + 2..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphabetic() || c == '-')).unwrap_or(rest.len());
+        rest[..end].contains('x') && matches!(rest[end..].chars().next(), Some(')' | ':'))
+    })
+}
+
+/// `src` with `\w`, `\d` and `\s` written as the ASCII characters they
+/// match.  It matches an ASCII line just as `src` does, and compiles in a
+/// fraction of the time: the tables of every letter and digit of every
+/// script are most of a compiled pattern.
+fn ascii_classes(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut in_class = false;
+    let mut chars = src.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let Some(e) = chars.next() else {
+                    out.push(c);
+                    break;
+                };
+                let set = match e {
+                    'w' => Some("0-9A-Za-z_"),
+                    'd' => Some("0-9"),
+                    's' => Some(r"\t\n\x0B\x0C\r\x20"),
+                    _ => None,
+                };
+                match set {
+                    Some(set) if in_class => out.push_str(set),
+                    Some(set) => {
+                        out.push('[');
+                        out.push_str(set);
+                        out.push(']');
+                    }
+                    None => {
+                        out.push(c);
+                        out.push(e);
+                    }
+                }
+            }
+            '[' if !in_class => {
+                in_class = true;
+                out.push(c);
+                // `[]a]` and `[^]a]`: a `]` first is itself
+                if chars.peek() == Some(&'^') {
+                    out.push(chars.next().unwrap());
+                }
+                if chars.peek() == Some(&']') {
+                    out.push(chars.next().unwrap());
+                }
+            }
+            ']' if in_class => {
+                in_class = false;
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn builtin(name: &str, pattern: &str, priority: i32) -> LogFormat {
-    LogFormat::new(name, pattern, priority as f64).expect("built-in log format compiles")
+    LogFormat::known(name, pattern, priority as f64)
 }
 
 /// `LOG_FORMATS`, verbatim and in order.
@@ -500,7 +629,7 @@ fn runs_across_fields(fmt: &LogFormat, sample: &[&str]) -> bool {
     });
     let (mut matched, mut across) = (0, 0);
     for line in sample.iter().filter(|l| !py_strip(l).is_empty()) {
-        let Ok(Some(c)) = fmt.anchored.captures(line) else { continue };
+        let Some(c) = fmt.captures(line) else { continue };
         matched += 1;
         let groups: Vec<_> = c.iter().skip(1).flatten().collect();
         let end = groups.iter().map(|m| m.end()).max().unwrap_or(0);
@@ -513,7 +642,7 @@ fn runs_across_fields(fmt: &LogFormat, sample: &[&str]) -> bool {
 fn keeps_commas(fmt: &LogFormat, sample: &[&str]) -> bool {
     let (mut matched, mut kept) = (0, 0);
     for line in sample.iter().filter(|l| !py_strip(l).is_empty()) {
-        let Ok(Some(c)) = fmt.anchored.captures(line) else { continue };
+        let Some(c) = fmt.captures(line) else { continue };
         matched += 1;
         let groups: Vec<_> = c.iter().skip(1).flatten().collect();
         kept += groups.iter().rev().skip(1).any(|m| m.as_str().ends_with(',')) as usize;
@@ -1039,6 +1168,86 @@ mod tests {
         );
     }
 
+    /// The patterns are compiled when a line needs them, so nothing else
+    /// says that each of them compiles, in the form for ASCII lines too.
+    #[test]
+    fn builtins_compile_in_both_forms() {
+        for f in LOG_FORMATS.iter() {
+            assert!(f.compiled.full().is_some(), "{}", f.name);
+            assert!(f.compiled.ascii_form().is_some(), "{}", f.name);
+            assert!(f.group_count() > 0, "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn ascii_classes_are_written_out() {
+        assert_eq!(ascii_classes(r"\w+ \d{3}\s"), r"[0-9A-Za-z_]+ [0-9]{3}[\t\n\x0B\x0C\r\x20]");
+        assert_eq!(ascii_classes(r"[\w.-]+ [^\s\]]"), r"[0-9A-Za-z_.-]+ [^\t\n\x0B\x0C\r\x20\]]");
+        // not these: a backslash and a letter, the other classes, a `]` first
+        assert_eq!(ascii_classes(r"\\w \W\D\S \[\d\] []\d]"), r"\\w \W\D\S \[[0-9]\] []0-9]");
+        assert_eq!(ascii_classes(r"[^]\w]\w"), r"[^]0-9A-Za-z_][0-9A-Za-z_]");
+    }
+
+    /// The form for ASCII lines reads every such line as the full form does:
+    /// each format on each line of the files here.
+    #[test]
+    fn an_ascii_line_is_read_the_same_by_both_forms() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let mut custom = vec![
+            LogFormat::new("words", r"(?P<a>\w+)\s+(?P<b>[\w.-]+)\s(?P<rest>.*)", 0.0).unwrap(),
+            LogFormat::new("fold", r"(?i)(?P<a>[a-f\d]+)\W+(?P<b>\D*)\b(?P<c>\S*)", 0.0).unwrap(),
+        ];
+        custom.extend(LOG_FORMATS.iter().cloned());
+        let (mut lines, mut matched) = (0, 0);
+        for dir in ["tests/golden/inputs", "example_data"] {
+            for e in std::fs::read_dir(format!("{root}/{dir}")).unwrap() {
+                let path = e.unwrap().path();
+                if path.metadata().unwrap().len() > 1 << 20 {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                for line in text.lines().filter(|l| l.is_ascii()).take(300) {
+                    lines += 1;
+                    for f in &custom {
+                        let cells = |r: &fancy_regex::Regex| {
+                            r.captures(line).unwrap().map(|c| {
+                                c.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect::<Vec<_>>()
+                            })
+                        };
+                        let full = cells(f.compiled.full().unwrap());
+                        assert_eq!(cells(f.compiled.ascii_form().unwrap()), full, "{}: {line}", f.name);
+                        matched += full.is_some() as usize;
+                    }
+                }
+            }
+        }
+        assert!(lines > 2000 && matched > 2000, "{lines} lines, {matched} matched");
+    }
+
+    /// A pattern with comments is not rewritten: a `[` in a comment would
+    /// be taken for the start of a class, and the `\d` after it for a part of it.
+    #[test]
+    fn a_pattern_with_comments_keeps_its_full_form() {
+        let f = LogFormat::new("verbose", "(?x) (?P<a>\\w+) # [ the word\n \\x20 (?P<n>\\d+)", 0.0).unwrap();
+        assert!(f.compiled.ascii_form().is_none());
+        assert_eq!(&f.captures("up 12").unwrap()["n"], "12");
+        assert!(!f.is_match("up -"));
+        for (src, verbose) in [("(?x)a", true), ("(?ix: a )", true), ("(?P<x>a)", false), ("(?i)x", false), ("(?:x)", false)] {
+            assert_eq!(is_verbose(src), verbose, "{src}");
+        }
+    }
+
+    /// A line with other letters is read by the full form.
+    #[test]
+    fn a_line_with_other_letters_is_read_by_the_full_form() {
+        let f = LogFormat::new("words", r"(?P<a>\w+) (?P<n>\d+)", 0.0).unwrap();
+        assert!(f.is_match("cafe 12") && f.is_match("café 12") && f.is_match("ناب ٣"));
+        assert!(!f.is_match("café -"));
+        let c = f.captures("München 80331").unwrap();
+        assert_eq!((&c["a"], &c["n"]), ("München", "80331"));
+        assert_eq!(f.column_names(), ["a", "n"]);
+    }
+
     #[test]
     fn detects_apache_combined() {
         let l = r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://x/" "Mozilla/4.08""#;
@@ -1051,7 +1260,7 @@ mod tests {
     fn haproxy() {
         let cell = |line: &str, col: &str| {
             let best = detect_log_formats_with(&[], &[line], 0.6)[0].0.clone();
-            let caps = best.anchored.captures(line).unwrap().unwrap();
+            let caps = best.captures(line).unwrap();
             (best.name, caps.name(col).map_or(String::new(), |m| m.as_str().to_string()))
         };
         let http = r#"10.0.1.2:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 {1wt.eu} {} "GET /index.html HTTP/1.1""#;
@@ -1306,7 +1515,7 @@ mod tests {
         ];
         for (name, line, want) in cases {
             let f = LOG_FORMATS.iter().find(|f| f.name == *name).unwrap_or_else(|| panic!("no format {name}"));
-            let caps = f.anchored.captures(line).unwrap().unwrap_or_else(|| panic!("{name} does not match {line}"));
+            let caps = f.captures(line).unwrap_or_else(|| panic!("{name} does not match {line}"));
             for (group, value) in *want {
                 let got = caps.name(group).map_or("", |m| m.as_str().trim());
                 assert_eq!(got, *value, "{name}: {group} of {line}");
@@ -1505,7 +1714,7 @@ mod tests {
     /// The group `name` of `line` under the pattern inferred from `lines`.
     fn inferred(lines: &[&str], line: &str, name: &str) -> String {
         let f = infer_log_pattern(lines).unwrap_or_else(|| panic!("nothing inferred from {lines:?}"));
-        let caps = f.anchored.captures(line).unwrap().unwrap_or_else(|| panic!("{} does not match {line}", f.pattern));
+        let caps = f.captures(line).unwrap_or_else(|| panic!("{} does not match {line}", f.pattern));
         caps.name(name).unwrap_or_else(|| panic!("no group {name} in {}", f.pattern)).as_str().to_string()
     }
 

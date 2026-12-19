@@ -154,7 +154,7 @@ pub fn line_delimiters(app: &App, history: &[String]) -> Vec<(String, String)> {
             // typed once is not saved: `(.*) (.*)` matches nearly anything,
             // and should not stand above the delimiter of the lines
             Delimiter::Regex { pattern, .. } => lf::LogFormat::new("", pattern, 0.0).map_or((0.0, 0), |f| {
-                let n = f.regex.captures_len() - 1;
+                let n = f.group_total();
                 let kind = match n {
                     1 => 0.2,
                     2 => 0.5,

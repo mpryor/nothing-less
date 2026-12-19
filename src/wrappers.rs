@@ -137,7 +137,7 @@ mod tests {
     }
 
     fn cells(f: &LogFormat, line: &str) -> Vec<(String, String)> {
-        let c = f.regex.captures(line).unwrap().unwrap();
+        let c = f.captures(line).unwrap();
         f.column_names().into_iter().filter_map(|n| c.name(&n).map(|m| (n.clone(), m.as_str().to_string()))).collect()
     }
 

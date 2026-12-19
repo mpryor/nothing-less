@@ -72,29 +72,32 @@ pub fn run(opts: &Options) -> Result<(), Fatal> {
     }
 }
 
-/// The lines the TUI looks at to tell how a file is laid out: some from the
-/// start, the middle and the end of its first batch, which is what one read
-/// of a file holds.
-fn first_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+/// The lines the TUI has when it tells how a file is laid out: its first
+/// batch, which is what one read of a file holds.
+fn first_read<'s, 'a>(lines: &'s [&'a str]) -> &'s [&'a str] {
     let mut bytes = 0;
     let read = lines.iter().take_while(|l| {
         bytes += l.len() + 1;
         bytes <= 1 << 20
     });
-    let first = &lines[..read.count().max(1).min(lines.len())];
-    crate::ingest::sample_lines(first, crate::ingest::FIRST_BATCH_LINES)
+    &lines[..read.count().max(1).min(lines.len())]
+}
+
+/// The lines the TUI looks at of those: some from the start, the middle and
+/// the end.
+fn first_lines<'a>(read: &[&'a str]) -> Vec<&'a str> {
+    crate::ingest::sample_lines(read, crate::ingest::FIRST_BATCH_LINES)
 }
 
 /// The log format the TUI reads these lines by when it opens them
 /// (`ingest::setup`, step 2), and its name.
-fn log_format(inferred: &Delimiter, lines: &[&str]) -> Option<(Delimiter, Option<String>)> {
+fn log_format(inferred: &Delimiter, sample: &[&str]) -> Option<(Delimiter, Option<String>)> {
     use crate::ingest::LogDetection;
-    let sample = first_lines(lines);
-    let named = crate::delimiter::named_by_header(&sample, inferred.clone());
+    let named = crate::delimiter::named_by_header(sample, inferred.clone());
     if !crate::ingest::may_be_a_log(&named) {
         return None;
     }
-    match crate::logformats::on_load_detector(&sample, &named) {
+    match crate::logformats::on_load_detector(sample, &named) {
         LogDetection::Apply { pattern, name } => Delimiter::regex(&pattern).ok().map(|d| (d, name)),
         _ => None,
     }
@@ -129,21 +132,22 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
     };
     let lines: Vec<&str> = raw_lines.iter().map(|l| crate::pyfmt::py_rstrip_chars(l, &['\n', '\r'])).collect();
     let lines = &lines[..];
-    let mut sample = first_lines(lines);
+    let read = first_read(lines);
+    let mut sample = first_lines(read);
     let mut title = 0;
     let delim = match &opts.delimiter {
         Some(d) => Delimiter::from_name(d).map_err(|e| Fatal(format!("nless: bad delimiter {d:?}: {e}")))?,
         None => {
             let inferred = infer_delimiter(&sample);
-            let d = match crate::ingest::table_below_title(&inferred, lines) {
+            let d = match crate::ingest::table_below_title(&inferred, read) {
                 Some((d, k)) => {
                     title = k;
-                    sample = first_lines(&lines[k..]);
+                    sample = first_lines(&read[k..]);
                     d
                 }
                 None => inferred,
             };
-            match log_format(&d, &lines[title..]) {
+            match log_format(&d, &sample) {
                 Some((format, name)) => {
                     eprintln!("nless: detected log format: {}", name.as_deref().unwrap_or("auto-detected"));
                     format
@@ -185,9 +189,9 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 let idx = title + if aligned.is_some() {
                     0
                 } else if positions.is_some() {
-                    find_preamble_end(&lines[title..])
+                    find_preamble_end(&read[title..])
                 } else {
-                    find_header_index(&lines[title..], &delim, max_fields)
+                    find_header_index(&read[title..], &delim, max_fields)
                 };
                 if idx > 0 && opts.delimiter.is_none() {
                     eprintln!("nless: {idx} line{} above the table left out", if idx == 1 { "" } else { "s" });
