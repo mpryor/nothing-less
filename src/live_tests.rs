@@ -1473,3 +1473,59 @@ mod sessions {
         assert_eq!(s, BufferState { delimiter: Some(",".into()), ..Default::default() });
     }
 }
+
+/// A search for plain text finds the same cells whichever way it looks:
+/// in every cell, in each line first, or in the whole text first.
+#[test]
+fn a_plain_search_finds_the_same_cells_each_way() {
+    use crossterm::event::Event as Term;
+    let mut l = live(&[]);
+    l.feed(&[
+        "id,text,note",
+        // the cell is `say "hi" now`, which the line does not hold
+        r#"1,"say ""hi"" now",alp"#,
+        // "alp" and "ha" lie end to end in the text and are no match
+        "ha,plain,alpha",
+        r#"3,"a,b",Alpha"#,
+        "4,x,beta",
+        "5,,héllo alpha",
+    ]);
+    let found = |l: &Live, what: &str, from: usize| -> Vec<(String, usize)> {
+        let tab = l.app.cur_tab().unwrap();
+        let (b, d) = (tab.buf.as_ref().unwrap(), l.app.data_of(tab));
+        let mut counts = vec![];
+        for pat in ["alpha", "\"hi\" n", "a,b", "x", "zeta", "h", "é", "5", "nothing", "alp"] {
+            let re = fancy_regex::Regex::new(&format!("(?i){pat}")).unwrap();
+            let cells = crate::actions::find_matches_by(b, d, &re, from, 0);
+            for mode in [1, 2] {
+                let got = crate::actions::find_matches_by(b, d, &re, from, mode);
+                assert_eq!(got, cells, "{what}: {pat:?} looked for in way {mode}");
+            }
+            counts.push((pat.to_string(), cells.len()));
+        }
+        counts
+    };
+    let count = |c: &[(String, usize)], pat: &str| c.iter().find(|(p, _)| p == pat).unwrap().1;
+    let c = found(&l, "as loaded", 0);
+    assert_eq!((count(&c, "alpha"), count(&c, "\"hi\" n"), count(&c, "a,b"), count(&c, "zeta")), (3, 1, 1, 0), "{c:?}");
+    // sorted by the last column
+    for k in ["l", "l", "s"] {
+        l.app.on_event(Term::Key(crate::golden::key_event(k)));
+    }
+    l.turn();
+    assert_eq!(count(&found(&l, "sorted", 0), "alpha"), 3);
+    // a column whose cells are rewritten: "zeta" is in no line
+    for k in ["h", ":"] {
+        l.app.on_event(Term::Key(crate::golden::key_event(k)));
+    }
+    l.app.on_event(Term::Paste("s/x/zeta/".into()));
+    l.app.on_event(Term::Key(crate::golden::key_event("enter")));
+    l.turn();
+    assert_eq!(count(&found(&l, "rewritten", 0), "zeta"), 1);
+    // rows that arrive later, looked at from the first of them
+    let before = l.tab(0).rows();
+    l.feed(&[r#"6,"more ""hi"" now",alpha"#, "7,x,y"]);
+    let c = found(&l, "more rows", before.min(l.app.cur_tab().unwrap().rows()));
+    assert!(count(&c, "h") > 0, "{c:?}");
+    found(&l, "all rows again", 0);
+}

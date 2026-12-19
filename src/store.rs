@@ -71,6 +71,47 @@ impl Lines {
     pub fn bytes(&self) -> usize {
         self.text.len()
     }
+
+    /// The lines from `from` on with a match of `re` in them, as a bit a
+    /// line, found in one pass over the text and not line by line.  The
+    /// lines lie end to end, so a match may also run from one line into
+    /// the next: a line marked here may hold one, a line not marked holds
+    /// none.  Only for a pattern whose matches have a fixed length.
+    pub fn lines_matching(&self, re: &regex::Regex, from: usize) -> Vec<u64> {
+        let n = self.len();
+        let mut bits = vec![0u64; n.div_ceil(64)];
+        if from >= n {
+            return bits;
+        }
+        let per = ((n - from) / (rayon::current_num_threads() * 4)).max(4096);
+        let firsts: Vec<usize> = (from..n).step_by(per).collect();
+        let hits: Vec<Vec<u32>> = firsts
+            .par_iter()
+            .map(|&a| {
+                let b = (a + per).min(n);
+                let end = if b < n { self.starts[b] } else { self.text.len() };
+                let hay = &self.text[..end];
+                let mut out = vec![];
+                let mut line = a;
+                let mut at = self.starts[a];
+                while at < end {
+                    let Some(m) = re.find_at(hay, at) else { break };
+                    line += self.starts[line..b].partition_point(|&s| s <= m.start()) - 1;
+                    out.push(line as u32);
+                    line += 1;
+                    if line >= b {
+                        break;
+                    }
+                    at = self.starts[line];
+                }
+                out
+            })
+            .collect();
+        for l in hits.into_iter().flatten() {
+            bits[l as usize / 64] |= 1 << (l % 64);
+        }
+        bits
+    }
 }
 
 /// A cell: `start` and `len` within its line, or (high bit of `start`
@@ -200,6 +241,18 @@ impl Table {
             let line = lines.get(self.row_line[row] as usize);
             &line[r.start as usize..(r.start + r.len) as usize]
         }
+    }
+
+    /// Whether any cell is kept apart from its line.
+    pub fn has_pool(&self) -> bool {
+        !self.pool.is_empty()
+    }
+
+    /// Whether this cell is kept apart from its line, and so may hold
+    /// text the line does not.
+    #[inline]
+    pub fn pooled(&self, row: usize, col: usize) -> bool {
+        self.cells[row * self.width + col].start & POOL != 0
     }
 
     pub fn row<'a>(&'a self, lines: &'a Lines, row: usize) -> impl Iterator<Item = &'a str> + 'a {

@@ -97,10 +97,136 @@ impl Timed {
     }
 }
 
+/// Experiment switches: NLESS_LINE_SCAN=loop, NLESS_SEARCH=0|1|2.
+fn switches() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if std::env::var("NLESS_LINE_SCAN").is_ok_and(|v| v == "loop") {
+        crate::input::LINE_SCAN_SIMD.store(false, Relaxed);
+    }
+    if let Some(m) = std::env::var("NLESS_SEARCH").ok().and_then(|v| v.parse().ok()) {
+        crate::actions::SEARCH_MODE.store(m, Relaxed);
+    }
+}
+
+fn big_text() -> String {
+    let mut text = format!("{HEADER}\n");
+    for i in 0..ROWS {
+        writeln!(text, "{}", row(i)).unwrap();
+    }
+    text
+}
+
+fn best(n: usize, mut f: impl FnMut() -> Duration) -> f64 {
+    (0..n).map(|_| f()).min().unwrap().as_secs_f64() * 1e3
+}
+
+/// Experiment: cutting the input into lines, a byte at a time and with memchr.
+#[test]
+#[ignore = "timing"]
+fn line_ends() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let text = big_text();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.csv");
+    std::fs::write(&path, &text).unwrap();
+    let bytes = text.as_bytes();
+    for round in 0..2 {
+        for simd in [false, true] {
+            crate::input::LINE_SCAN_SIMD.store(simd, Relaxed);
+            let name = if simd { "memchr" } else { "byte loop" };
+            let feed = best(7, || {
+                let mut s = crate::input::LineSplitter::new();
+                let mut out = Vec::new();
+                let t = Instant::now();
+                for chunk in bytes.chunks(1 << 20) {
+                    s.feed(chunk, &mut out);
+                }
+                s.finish(&mut out);
+                let took = t.elapsed();
+                assert_eq!(out.len(), ROWS + 1);
+                took
+            });
+            let pump = best(7, || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let drain = std::thread::spawn(move || {
+                    let mut n = 0;
+                    for e in rx {
+                        if let crate::input::Event::Lines { lines, .. } = e {
+                            n += lines.len();
+                        }
+                    }
+                    n
+                });
+                let f = std::fs::File::open(&path).unwrap();
+                let t = Instant::now();
+                assert!(crate::input::pump(f, 0, Some(false), &tx).is_none());
+                let took = t.elapsed();
+                drop(tx);
+                assert_eq!(drain.join().unwrap(), ROWS + 1);
+                took
+            });
+            println!("round {round}  {name:<10} lines from memory {feed:>7.1} ms   file read to the end {pump:>7.1} ms");
+        }
+    }
+}
+
+/// Experiment: a search for plain text by cells, by lines, by the text.
+#[test]
+#[ignore = "timing"]
+fn search_ways() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.csv");
+    std::fs::write(&path, big_text()).unwrap();
+    let _home = fresh_config();
+    let start = Instant::now();
+    let mut app = App::new(options(&[path.to_str().unwrap()]), false);
+    app.size = SIZE;
+    app.open_initial();
+    let mut t = Timed::new(app);
+    while !t.app.streams.iter().all(|s| s.done) || t.shown() < ROWS {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(1));
+        t.frame();
+    }
+    let views = [("as loaded", ""), ("sorted by name", "g l s"), ("filtered to a quarter", "l l l l l f =^err enter")];
+    for (view, keys) in views {
+        if !keys.is_empty() {
+            t.press(keys);
+        }
+        let app = &t.app;
+        let tab = app.cur_tab().unwrap();
+        let b = tab.buf.as_ref().unwrap();
+        let d = app.data_of(tab);
+        println!("{view}: {} rows", b.len());
+        for pat in ["name0012", "error", "zzzz", "e", "name00[12]5"] {
+            let re = fancy_regex::Regex::new(&format!("(?i){pat}")).unwrap();
+            let mut first = None;
+            let mut line = format!("  {pat:<12}");
+            for mode in 0..3u8 {
+                crate::actions::SEARCH_MODE.store(mode, Relaxed);
+                let mut found = vec![];
+                let ms = best(7, || {
+                    let s = Instant::now();
+                    found = crate::actions::find_matches(b, d, &re);
+                    s.elapsed()
+                });
+                let same = first.get_or_insert_with(|| found.clone()) == &found;
+                assert!(same, "{view} {pat} mode {mode}: {} against {}", found.len(), first.as_ref().unwrap().len());
+                write!(line, " {:>8.1}", ms).unwrap();
+            }
+            println!("{line}   ms by cells / lines / text   ({} matches)", first.unwrap().len());
+        }
+    }
+}
+
 #[test]
 #[ignore = "timing: cargo test --release --bin nless perf_tests -- --ignored --nocapture"]
 fn a_million_rows() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    switches();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("big.csv");
     let mut text = format!("{HEADER}\n");

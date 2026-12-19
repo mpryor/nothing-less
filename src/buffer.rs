@@ -196,6 +196,15 @@ impl Column {
         format!("{} {}", self.name, parts.join(" ")).trim_end().to_string()
     }
 
+    /// The table cell this column shows as it is, if it does: such a cell
+    /// is a piece of its line unless the table keeps it apart.
+    pub fn of_table(&self) -> Option<usize> {
+        match (&self.src, &self.post) {
+            (Src::Data(i), None) => Some(*i),
+            _ => None,
+        }
+    }
+
     fn has_post(&self) -> bool {
         self.substitution.is_some() || self.display_fmt.is_some()
     }

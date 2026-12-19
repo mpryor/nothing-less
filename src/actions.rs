@@ -815,9 +815,66 @@ pub fn find_matches(b: &Buffer, d: &Data, re: &fancy_regex::Regex) -> Vec<(usize
     find_matches_from(b, d, re, 0)
 }
 
+/// Experiment: how a search for plain text finds its rows.  0: the pattern
+/// is tried on every cell.  1: on each line first, and on the cells of a
+/// line that has it.  2: on the whole text in one pass, then on the cells
+/// of the lines it was found in.
+pub static SEARCH_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// `re` as a pattern to look for in a line, when it is plain text: a cell
+/// that is a piece of its line then has it only if the line does.
+fn plain_text(re: &fancy_regex::Regex) -> Option<regex::Regex> {
+    let text = re.as_str().strip_prefix("(?i)")?;
+    if text.is_empty() || regex::escape(text) != text {
+        return None;
+    }
+    regex::Regex::new(re.as_str()).ok()
+}
+
 pub fn find_matches_from(b: &Buffer, d: &Data, re: &fancy_regex::Regex, from: usize) -> Vec<(usize, usize)> {
+    find_matches_by(b, d, re, from, SEARCH_MODE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// `find_matches_from`, looking in the way `mode` names (`SEARCH_MODE`).
+pub fn find_matches_by(b: &Buffer, d: &Data, re: &fancy_regex::Regex, from: usize, mode: u8) -> Vec<(usize, usize)> {
     let vis = b.visible();
     let fixed = vis.iter().take_while(|&&c| b.columns[c].pinned).count();
+    let from = from.min(b.len());
+    if mode > 0 && b.view.groups.is_none() && from < b.len()
+        && let Some(line_re) = plain_text(re)
+    {
+        let t = &d.tables[b.table];
+        // the table cell a column shows as it is in the line, if it does
+        let of_line: Vec<Option<usize>> = vis.iter().map(|&c| b.columns[c].of_table()).collect();
+        let pool = t.has_pool();
+        let bits = (mode == 2).then(|| {
+            let first = b.view.order[from..].iter().map(|&o| t.row_line[o as usize]).min().unwrap_or(0);
+            d.lines.lines_matching(&line_re, first as usize)
+        });
+        return (from..b.len())
+            .into_par_iter()
+            .with_min_len(4096)
+            .flat_map_iter(|i| {
+                let o = b.view.order[i] as usize;
+                let l = t.row_line[o] as usize;
+                let hit = match &bits {
+                    Some(bits) => bits[l / 64] >> (l % 64) & 1 == 1,
+                    None => line_re.is_match(d.lines.get(l)),
+                };
+                let mut out = vec![];
+                for (k, &c) in vis.iter().enumerate().skip(fixed) {
+                    let look = match of_line[k] {
+                        Some(tc) => hit || (pool && t.pooled(o, tc)),
+                        None => true,
+                    };
+                    if look && re.is_match(b.cell(d, i, c).as_ref()).unwrap_or(false) {
+                        out.push((i, k));
+                    }
+                }
+                out
+            })
+            .collect();
+    }
     (from.min(b.len())..b.len())
         .into_par_iter()
         .with_min_len(4096)

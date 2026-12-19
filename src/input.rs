@@ -44,6 +44,9 @@ pub fn decode_ignore(bytes: &[u8]) -> String {
     }
 }
 
+/// Experiment: find line ends with `memchr` (true) or a byte loop.
+pub static LINE_SCAN_SIMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// Splits a byte stream into lines across reads.
 #[derive(Default)]
 pub struct LineSplitter {
@@ -59,6 +62,31 @@ impl LineSplitter {
 
     /// Complete lines in `data` (plus what was left over before).
     pub fn feed(&mut self, data: &[u8], out: &mut Vec<String>) {
+        if !LINE_SCAN_SIMD.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.feed_loop(data, out);
+        }
+        self.pending.extend_from_slice(data);
+        let buf = std::mem::take(&mut self.pending);
+        let mut start = 0;
+        while let Some(k) = memchr::memchr2(b'\n', b'\r', &buf[start..]) {
+            let i = start + k;
+            if buf[i] == b'\n' {
+                self.emit(&buf[start..i], out);
+                start = i + 1;
+            } else {
+                if i + 1 == buf.len() {
+                    // A "\n" may follow in the next read
+                    break;
+                }
+                self.emit(&buf[start..i], out);
+                start = i + if buf[i + 1] == b'\n' { 2 } else { 1 };
+            }
+        }
+        self.pending = buf[start..].to_vec();
+    }
+
+    /// `feed` a byte at a time: what it was, kept to time against.
+    fn feed_loop(&mut self, data: &[u8], out: &mut Vec<String>) {
         self.pending.extend_from_slice(data);
         let buf = std::mem::take(&mut self.pending);
         let mut start = 0;
@@ -332,6 +360,26 @@ mod tests {
         s.feed(b"\nb\rc\r\nd\xffe", &mut out);
         s.finish(&mut out);
         assert_eq!(out, ["a", "b", "c", "de"]);
+    }
+
+    /// The scan with `memchr` cuts the lines the byte loop does, however
+    /// the bytes are dealt out.
+    #[test]
+    fn both_scans_cut_the_same_lines() {
+        let data = b"\xef\xbb\xbfone\ntwo\r\nthree\rfour\r\r\n\n\n\r\rfive, six\xff\r\nlast\r";
+        for size in 1..=data.len() {
+            let (mut a, mut b) = (LineSplitter::new(), LineSplitter::new());
+            let (mut fast, mut slow) = (vec![], vec![]);
+            for chunk in data.chunks(size) {
+                a.feed(chunk, &mut fast);
+                b.feed_loop(chunk, &mut slow);
+                assert_eq!(a.pending, b.pending, "in pieces of {size}");
+            }
+            a.finish(&mut fast);
+            b.finish(&mut slow);
+            assert_eq!(fast, slow, "in pieces of {size}");
+            assert_eq!(fast, ["one", "two", "three", "four", "", "", "", "", "", "five, six", "last"]);
+        }
     }
 
     #[test]
