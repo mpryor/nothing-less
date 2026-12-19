@@ -281,11 +281,14 @@ pub struct Splitter {
     /// what is outside them is no column, and the lines drawn between
     /// them are no rows.
     pub bordered: bool,
+    /// Which columns are written to the right ([`right_edges`]): what a
+    /// row with a value wider than its column is read by.
+    pub right: Vec<(usize, bool)>,
 }
 
 impl Splitter {
     pub fn new(delim: Delimiter) -> Self {
-        Splitter { delim, column_positions: None, max_fields: 0, aligned: None, bordered: false }
+        Splitter { delim, column_positions: None, max_fields: 0, aligned: None, bordered: false, right: vec![] }
     }
 
     /// Whether a line is laid out as the rows of the table are: nothing
@@ -293,6 +296,13 @@ impl Splitter {
     /// True of any line when the table was not read by its header.
     pub fn laid_out(&self, line: &str) -> bool {
         self.aligned.as_ref().is_none_or(|p| fits(p, line))
+    }
+
+    /// Look in the sample for the columns written to the right, once it is
+    /// known where the columns start.
+    pub fn measure(&mut self, sample: &[&str]) {
+        let positions = self.column_positions.as_ref().or(self.aligned.as_ref());
+        self.right = positions.map(|p| right_edges(sample, p)).unwrap_or_default();
     }
 
     /// How many lines stand above the header in `lines`: none above a table
@@ -329,10 +339,9 @@ impl Splitter {
                     // row of empty cells
                     return None;
                 }
-                split_by_positions(line, self.column_positions.as_ref().unwrap())
-                    .into_iter()
-                    .map(Cow::Borrowed)
-                    .collect()
+                let positions = self.column_positions.as_ref().unwrap();
+                let cells = if across(line, positions) { place(line, positions, &self.right) } else { split_by_positions(line, positions) };
+                cells.into_iter().map(Cow::Borrowed).collect()
             }
             Delimiter::Space => split_aligned_row(line, self.max_fields)
                 .into_iter()
@@ -344,7 +353,8 @@ impl Splitter {
                 // row is cut where the columns start, when that fills each
                 if let Some(p) = self.aligned.as_ref().filter(|_| cells.len() < self.max_fields) {
                     let cut = split_by_positions(line, p);
-                    if self.laid_out(line) && cut.len() == self.max_fields && cut.iter().all(|c| !c.is_empty()) {
+                    let cut = if across(line, p) { place(line, p, &self.right) } else { cut };
+                    if (self.laid_out(line) || across(line, p)) && cut.len() == self.max_fields && cut.iter().all(|c| !c.is_empty()) {
                         cells = cut;
                     }
                 }
@@ -891,6 +901,98 @@ pub fn fits(positions: &[usize], line: &str) -> bool {
     !across && split_by_positions(line, positions).iter().filter(|c| !c.is_empty()).count() >= 2
 }
 
+/// Whether a word of the line is written across the start of a column: a
+/// value wider than its column, in a row the columns were not taken from.
+pub fn across(line: &str, positions: &[usize]) -> bool {
+    if line.is_ascii() {
+        let b = line.as_bytes();
+        return positions.iter().any(|&p| p > 0 && p < b.len() && b[p - 1] != b' ' && b[p] != b' ');
+    }
+    let c: Vec<char> = line.chars().collect();
+    positions.iter().any(|&p| p > 0 && p < c.len() && c[p - 1] != ' ' && c[p] != ' ')
+}
+
+/// For each column, where its text ends when the sampled rows all end
+/// theirs at one character, as numbers written to the right do (0 when they
+/// do not), and whether the column is surely written so: its rows start at
+/// different characters, or its name ends with them and starts elsewhere.
+/// It is not when the name starts with them and ends elsewhere.
+pub fn right_edges(sample: &[&str], positions: &[usize]) -> Vec<(usize, bool)> {
+    let lines: Vec<Vec<char>> = sample
+        .iter()
+        .filter(|l| !py_strip(l).is_empty() && !across(l, positions))
+        .map(|l| l.trim_end_matches(is_py_space).chars().collect())
+        .collect();
+    let text = |l: &[char], i: usize| -> Option<(usize, usize)> {
+        let e = positions.get(i + 1).copied().unwrap_or(l.len()).min(l.len());
+        let first = (positions[i]..e).find(|&j| l[j] != ' ')?;
+        Some((first, (positions[i]..e).rfind(|&j| l[j] != ' ')?))
+    };
+    (0..positions.len())
+        .map(|i| {
+            let Some((head, rows)) = lines.split_first() else { return (0, false) };
+            let rows: Vec<(usize, usize)> = rows.iter().filter_map(|l| text(l, i)).collect();
+            let Some(&(first, last)) = rows.first() else { return (0, false) };
+            if rows.len() < 2 || rows.iter().any(|r| r.1 != last) {
+                return (0, false);
+            }
+            if rows.iter().any(|r| r.0 != first) {
+                return (last + 1, true);
+            }
+            match text(head, i) {
+                Some((f, l)) if l == last && f != first => (last + 1, true),
+                Some((f, l)) if f == first && l != last => (0, false),
+                _ => (last + 1, false),
+            }
+        })
+        .collect()
+}
+
+/// The cells of a row with a word written across the start of a column
+/// ([`across`]), which cutting it where the columns start would cut in two.
+/// Each such word is kept whole:
+/// - it is the value of the column it runs into when that column is written
+///   to the right and the word ends where its values end (`931.5G` under
+///   `SIZE`, wider than the sizes sampled): surely so ([`right_edges`]), or
+///   with the column before it filled already;
+/// - or else the value of the column it starts in, too wide for it (an IPv6
+///   address in `netstat`), and what follows in the row stands as much
+///   further right as that pushed it, one space after the word: unless it
+///   is then across a column itself, and is not where the columns start.
+pub fn place<'a>(line: &'a str, positions: &[usize], right: &[(usize, bool)]) -> Vec<&'a str> {
+    let at: Vec<(usize, char)> = line.trim_end_matches(is_py_space).char_indices().collect();
+    let n = at.len();
+    let filled = |i: usize| at[i].1 != ' ';
+    let cut = |from: usize, to: usize| py_strip(&line[at.get(from).map_or(line.len(), |c| c.0)..at.get(to).map_or(line.len(), |c| c.0)]);
+    let mut cells = Vec::with_capacity(positions.len());
+    let (mut start, mut shift) = (0, 0);
+    for i in 0..positions.len() {
+        let end = positions.get(i + 1).map_or(n, |p| (p + shift).min(n)).max(start);
+        if i + 1 == positions.len() || end >= n || end == 0 || !filled(end - 1) || !filled(end) {
+            cells.push(cut(start, end));
+            start = end;
+            continue;
+        }
+        // the word across the start of the next column
+        let a = (start..end).rev().take_while(|&j| filled(j)).last().unwrap_or(end);
+        let b = (end..n).take_while(|&j| filled(j)).last().unwrap_or(end);
+        let (edge, sure) = right.get(i + 1).copied().unwrap_or((0, false));
+        if edge > 0 && b + 1 == edge + shift && (sure || (start..a).any(filled)) {
+            cells.push(cut(start, a));
+            start = a;
+        } else {
+            cells.push(cut(start, b + 1));
+            let pushed = shift + b + 2 - end;
+            let clear = |by: usize| positions[i + 2..].iter().all(|p| p + by >= n || !filled(p + by - 1) || !filled(p + by));
+            if clear(pushed) || !clear(shift) {
+                shift = pushed;
+            }
+            start = b + 1;
+        }
+    }
+    cells
+}
+
 /// A line drawn between the rows of a bordered table: `+----+----+`,
 /// `|----|:---:|`, `├────┼────┤`.
 pub fn border_rule(line: &str) -> bool {
@@ -1383,6 +1485,45 @@ mod tests {
         assert_eq!(s.split("ab       ef").unwrap(), ["ab", "", "ef"]);
         assert_eq!(s.split("ab").unwrap(), ["ab", "", ""]);
         assert_eq!(s.split("日本   cd  é").unwrap(), ["日本", "cd", "é"]);
+    }
+
+    #[test]
+    fn a_value_too_wide_for_its_column_is_kept_whole() {
+        // NAME 0, STATUS 10, NOTE 20, AGE 34; no column written to the right
+        let at = [0, 10, 20, 34];
+        let left = [(0, false); 4];
+        assert!(!across("web-1     Running   first boot    10d", &at));
+        assert_eq!(place("a-long-name-25 Running   boot          10d", &at, &left), ["a-long-name-25", "Running", "boot", "10d"]);
+        // pushed right, past an empty cell and through a value of two words
+        assert_eq!(place("web-20    Terminating               10d", &at, &left), ["web-20", "Terminating", "", "10d"]);
+        assert_eq!(place("a-long-name-25 Running   first boot    10d", &at, &left), ["a-long-name-25", "Running", "first boot", "10d"]);
+        // the rest of the row where it would have been anyway
+        assert_eq!(place("web-20    Terminating             10d", &at, &left), ["web-20", "Terminating", "", "10d"]);
+        // two of them in one row
+        assert_eq!(place("a-long-name-25 Terminating first boot    10d", &at, &left), ["a-long-name-25", "Terminating", "first boot", "10d"]);
+        // é is one character
+        assert_eq!(place("wéb-20    Terminating               10d", &at, &left), ["wéb-20", "Terminating", "", "10d"]);
+
+        // NAME 0, RM 7, SIZE 12, TYPE 17, MOUNT 22: sizes end at 16
+        let sample = ["NAME   RM   SIZE TYPE MOUNT", "sda     0    10G disk", "sdb     1    20G part /mnt/a b", "sdc     0     8G part /"];
+        let at = vec![0, 7, 12, 17, 22];
+        let right = right_edges(&sample, &at);
+        // (`disk` and `part` end with `TYPE` and start with it: either way)
+        assert_eq!(right, [(0, false), (9, true), (16, true), (21, false), (0, false)]);
+        // a size wider than those sampled is the size, not half of the cell before it
+        assert_eq!(place("sdd     0 931.5G disk", &at, &right), ["sdd", "0", "931.5G", "disk", ""]);
+        // (five words in five columns, and not one in each)
+        assert_eq!(place("sdd       931.5G part /mnt/a b", &at, &right), ["sdd", "", "931.5G", "part", "/mnt/a b"]);
+        // sizes all as wide as their name: one wider is the size when the cell before it is filled
+        let unsure = [(0, false), (9, true), (16, false), (0, false), (0, false)];
+        assert_eq!(place("sdd     0 931.5G part /mnt/a b", &at, &unsure), ["sdd", "0", "931.5G", "part", "/mnt/a b"]);
+        // the splitter does so for a row with a word across a column, and cuts the others as before
+        let mut s = Splitter::new(Delimiter::Space);
+        s.column_positions = Some(at.clone());
+        s.measure(&sample);
+        let cells = |l: &str| s.split(l).unwrap().into_iter().map(Cow::into_owned).collect::<Vec<_>>();
+        assert_eq!(cells("sdd     0 931.5G part /mnt/a b"), ["sdd", "0", "931.5G", "part", "/mnt/a b"]);
+        assert_eq!(cells("sde     0    10G part /mnt/a b"), ["sde", "0", "10G", "part", "/mnt/a b"]);
     }
 
     #[test]

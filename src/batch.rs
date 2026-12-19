@@ -187,6 +187,7 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 }
                 None => 0,
             };
+            sp.measure(&sample);
             let parsed: Vec<Result<Option<Vec<String>>, usize>> = lines[start.min(lines.len())..]
                 .par_iter()
                 .enumerate()

@@ -157,7 +157,7 @@ fn opt(s: &Option<String>) -> Value {
     s.as_ref().map_or(Value::Null, |s| Value::String(s.clone()))
 }
 
-fn state_to_value(s: &BufferState) -> Value {
+pub(crate) fn state_to_value(s: &BufferState) -> Value {
     let filters: Vec<Value> = s
         .filters
         .iter()
@@ -1160,7 +1160,7 @@ fn now_secs() -> f64 {
 }
 
 /// Apply `s` to tab `ti` of group `gi` now, or once it is set up.
-fn apply_to(app: &mut App, gi: usize, ti: usize, s: &BufferState) -> Vec<String> {
+pub(crate) fn apply_to(app: &mut App, gi: usize, ti: usize, s: &BufferState) -> Vec<String> {
     let t = &mut app.groups[gi].tabs[ti];
     if t.buf.is_none() {
         t.pending = Some(Box::new(s.clone()));

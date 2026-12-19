@@ -526,6 +526,7 @@ fn keeps_commas(fmt: &LogFormat, sample: &[&str]) -> bool {
 pub fn even_columns(sample: &[&str], d: &Delimiter) -> (f64, usize) {
     let mut sp = crate::delimiter::Splitter::new(d.clone());
     (sp.column_positions, sp.max_fields) = crate::delimiter::detect_space_splitting_strategy(sample, d);
+    sp.bordered = crate::delimiter::bordered(sample, d);
     if sp.max_fields > 0 && sp.column_positions.is_none() {
         // under a header the last column takes the rest: as many columns as
         // it names.  A first line of words is none, or any log would do.
@@ -539,7 +540,8 @@ pub fn even_columns(sample: &[&str], d: &Delimiter) -> (f64, usize) {
     }
     let mut lines = 0;
     let mut widths = std::collections::BTreeMap::<usize, usize>::new();
-    for l in sample.iter().filter(|l| !py_strip(l).is_empty()) {
+    // the lines drawn in a table are no rows of it, whatever splits them
+    for l in sample.iter().filter(|l| !py_strip(l).is_empty() && !crate::delimiter::border_rule(l)) {
         lines += 1;
         let n = match d {
             Delimiter::Json => matches!(crate::pyfmt::json_loads(l), Ok(Value::Object(_))) as usize * 2,
@@ -555,9 +557,11 @@ pub fn even_columns(sample: &[&str], d: &Delimiter) -> (f64, usize) {
 /// The number of columns, if the lines are a table under a header row: rows
 /// of the same width, below distinct names that never come back as values.
 pub fn header_columns(sample: &[&str], d: &Delimiter) -> Option<usize> {
-    let lines: Vec<&str> = sample.iter().copied().filter(|l| !py_strip(l).is_empty()).collect();
+    let rule = crate::delimiter::border_rule;
+    let lines: Vec<&str> = sample.iter().copied().filter(|l| !py_strip(l).is_empty() && !rule(l)).collect();
     let first = crate::delimiter::find_header_index(&lines, d, 0);
-    let sp = crate::delimiter::Splitter::new(d.clone());
+    let mut sp = crate::delimiter::Splitter::new(d.clone());
+    sp.bordered = crate::delimiter::bordered(sample, d);
     let mut rows = lines[first..].iter().filter_map(|l| sp.split(l));
     let header = rows.next()?;
     let rows: Vec<_> = rows.collect();

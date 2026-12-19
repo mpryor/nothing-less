@@ -1124,6 +1124,94 @@ fn switching_loses_nothing() {
     });
 }
 
+/// A value wider than its column, in a row the columns were not taken from
+/// (the sample is the first, middle and last lines; the first twenty for
+/// `--no-tui`), is not cut where the columns start.
+#[test]
+fn a_value_wider_than_its_column_is_kept_whole() {
+    let wide = [40, 44];
+    let table = |head: &[&str], row: &dyn Fn(usize) -> String| -> Vec<String> {
+        head.iter().map(|l| l.to_string()).chain((0..60).map(row)).collect()
+    };
+    // `netstat -tuln`: an address too long pushes the rest of its row right
+    let netstat = table(
+        &["Active Internet connections (only servers)", "Proto Recv-Q Send-Q Local Address           Foreign Address         State      "],
+        &|i| {
+            let (proto, local, state) = match i {
+                40 => ("tcp6", "2001:db8:85a3::8a2e:370:7334:8443".to_string(), "LISTEN"),
+                44 => ("udp6", "fe80::215:5dff:fe3a:68b1:546".to_string(), ""),
+                _ if i % 3 == 2 => ("udp", format!("127.0.0.{i}:{}", 5000 + i), ""),
+                _ => ("tcp", format!("127.0.0.{i}:{}", 8000 + i), "LISTEN"),
+            };
+            let foreign = if i == 40 || i == 44 { ":::*" } else { "0.0.0.0:*" };
+            format!("{proto:<5} {:>6} {:>6} {local:<23} {foreign:<23} {state:<11}", 0, 0)
+        },
+    );
+    // `lsblk`: sizes are written to the right, and one is wider than those sampled
+    let lsblk = table(&["NAME   MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS"], &|i| {
+        let size = if wide.contains(&i) { "931.5G".to_string() } else { format!("{}G", i % 50 + 10) };
+        let (kind, mount) = if i % 3 == 0 { ("disk", String::new()) } else { ("part", format!("/mnt/data {i}")) };
+        format!("{:<6} {:>3}:{:<3} {:>2} {size:>6} {:>2} {kind:<4} {mount}", format!("sd{i}"), 8, i, 0, 0).trim_end().to_string()
+    });
+    // a status too long, beside an empty cell; a name too long, before a value of two words
+    let plain = table(&["NAME      STATUS    NOTE          AGE"], &|i| {
+        let name = if i == 44 { format!("a-long-name-{i}") } else { format!("web-{i}") };
+        let status = if i == 40 { "Terminating" } else { "Running" };
+        let note = if i % 4 == 0 && i != 44 { "" } else { "first boot" };
+        format!("{name:<9} {status:<9} {note:<13} 10d")
+    });
+    // `conda list`: two spaces apart, but for the row with a name too long
+    let conda = table(&["Name                    Version          Build            Channel"], &|i| {
+        let name = if wide.contains(&i) { format!("a-very-long-package-name-{i}") } else { format!("pkg{i}") };
+        format!("{name:<23} {:<16} {:<16} conda-forge", format!("1.{i}.0"), "py311_0")
+    });
+    let cells = |c: &[&str]| c.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+    let expected = [
+        ("netstat", netstat, "space", cells(&["tcp6", "0", "0", "2001:db8:85a3::8a2e:370:7334:8443", ":::*", "LISTEN"]), cells(&["udp6", "0", "0", "fe80::215:5dff:fe3a:68b1:546", ":::*", ""])),
+        ("lsblk", lsblk, "space", cells(&["sd40", "8:40", "0", "931.5G", "0", "part", "/mnt/data 40"]), cells(&["sd44", "8:44", "0", "931.5G", "0", "part", "/mnt/data 44"])),
+        ("plain", plain, "space+", cells(&["web-40", "Terminating", "", "10d"]), cells(&["a-long-name-44", "Running", "first boot", "10d"])),
+        ("conda", conda, "space+", cells(&["a-very-long-package-name-40", "1.40.0", "py311_0", "conda-forge"]), cells(&["a-very-long-package-name-44", "1.44.0", "py311_0", "conda-forge"])),
+    ];
+    for (name, lines, delim, first, second) in expected {
+        let s = seen(&open(&[], &[&lines]));
+        assert_eq!(s.delim, delim, "{name}");
+        assert_eq!((s.rows.len(), s.skipped), (60, 0), "{name}");
+        assert_eq!((&s.rows[40], &s.rows[44]), (&first, &second), "{name}");
+        // the other rows are cut as they were
+        assert!(s.rows.iter().all(|r| r.len() == s.columns.len() && !r[0].contains(' ')), "{name}");
+        let mut out = vec![];
+        assert!(crate::batch::run_inner(&options(&["--no-tui", "-o", "csv"]), &lines, &mut out).is_ok(), "{name}");
+        let out = String::from_utf8(out).unwrap();
+        let got: Vec<Vec<String>> = out.lines().map(|l| crate::pyfmt::py_csv_row_cow(l).into_iter().map(|c| c.into_owned()).collect()).collect();
+        assert_eq!(got[1..], s.rows, "{name}: --no-tui");
+    }
+}
+
+/// A saved view or session reads the lines as they were read: in a tab that
+/// has just inferred the same, and in one that reads them otherwise.
+#[test]
+fn a_saved_tab_is_read_as_it_was() {
+    each(|c| {
+        let l = open(&[], &[&c.lines]);
+        let before = seen(&l);
+        let t = l.app.cur_tab().unwrap();
+        let state = crate::sessions::capture_tab(t, l.app.data_of(t), false);
+        let saved = crate::sessions::state_to_value(&state);
+        let state = crate::sessions::state_from_value(&saved).unwrap();
+        for from in ["", "raw", ",", "space"] {
+            let mut l = open(&[], &[&c.lines]);
+            if !from.is_empty() {
+                do_switch(&mut l.app, from);
+            }
+            let g = l.app.cur_group;
+            let ti = l.app.groups[g].cur;
+            let left = crate::sessions::apply_to(&mut l.app, g, ti, &state);
+            assert_eq!(left, Vec::<String>::new(), "{}: from {from:?}", c.name);
+            assert_eq!(seen(&l), before, "{}: from {from:?}", c.name);
+        }
+    });
+}
+
 /// `D` puts the delimiter that was inferred first, and `P` too. Of raw lines
 /// the most likely delimiters may stand above `raw` (` ` and `  ` often split
 /// alike): few lines say little.
@@ -1144,6 +1232,17 @@ fn the_inferred_delimiter_is_listed_first() {
         let name = first.split_once("%  ").unwrap().1;
         assert!(name.starts_with(c.delim) || c.delim == "raw", "{}: P starts with {first}", c.name);
     });
+}
+
+/// A table drawn with borders is rated by its cells: the lines drawn in it
+/// do not count against the bar, nor what is outside it as columns.
+#[test]
+fn a_drawn_table_is_rated_by_its_cells() {
+    for c in cases().iter().filter(|c| c.name.contains("drawn") || c.name.contains("markdown")) {
+        let l = open(&[], &[&c.lines]);
+        let first = crate::layout::line_delimiters(&l.app, &[]).remove(0);
+        assert_eq!(first, (c.delim.to_string(), "98%: 3 columns (current)".to_string()), "{}", c.name);
+    }
 }
 
 /// The numbers in the `D` list, for one file of each kind.

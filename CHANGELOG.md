@@ -39,6 +39,8 @@ sessions, views and recipes are the same as before.
 - read `PCPU` and `WHAT` in `w` as two columns when a command has several words: the last name stands one character left of its values
 - leave out the rule under a header (`pip list`, `psql`) instead of reading it as a row, and infer the delimiter from the other lines, so a `psql` result of one row is split at its `|`
 - read a table drawn with borders (`+---+` and `|`, Markdown, the box lines of `sqlite3 -box`) by its cells, without empty columns at the edges or rows of dashes; `│` is offered by `D` and `P` for such a table
+- rate a table drawn with borders by its cells in the `D` and `P` lists: `| 98%: 3 columns`, where the lines drawn in it and what is outside the bars counted against it (`49%: 5 columns`)
+- keep a value whole when it is wider than its column in a row further down than the lines the columns are taken from: a size written to the right (`931.5G` in `lsblk` was cut into `0 93` and `1.5G`) stays the size, and a value that pushes the rest of its row right (an IPv6 address in `netstat`, a long name in `conda list`) leaves each value after it in its own column, where the row was cut mid-word or left out
 - open lines that are not a table as `raw` instead of splitting them: sentences with commas (`lspci`), a tree (`cargo tree`), times in padded brackets (`dmesg`, which was also taken for a JSON array), names set against their colons (`timedatectl`, `hostnamectl`), and several headers without rows (`ipcs`)
 - list the delimiter in use first with `D` when the other of `space` and `space+` also finds the header
 - split `a | b | c` at the pipes, not at the spaces around them

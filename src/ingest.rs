@@ -245,6 +245,7 @@ pub fn setup(
     // spaces that were asked for too, as `--no-tui` reads them
     (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &sp.delim);
     sp.aligned = aligned_columns(&sample, &sp.delim);
+    sp.measure(&sample);
     sp.bordered = crate::delimiter::bordered(&sample, &sp.delim);
     if let (true, Some(at), true) = (p.inferred, &sp.aligned, sp.column_positions.is_some()) {
         sp.delim = crate::delimiter::aligned_delimiter(&sample, at);
@@ -694,6 +695,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
                 let sample = sample_lines(&below, FIRST_BATCH_LINES);
                 (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &new);
                 sp.aligned = aligned_columns(&sample, &new);
+                sp.measure(&sample);
                 k += sp.header_index(&below);
             }
             p.preamble.extend_from_slice(&cands[..k]);
