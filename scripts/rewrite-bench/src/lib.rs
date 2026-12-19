@@ -62,6 +62,85 @@ pub fn ranges_par(text: &str, lines: &[&str]) -> Vec<Cell> {
     cells
 }
 
+/// The same with the commas found 32 bytes at a time (`count_blocks`
+/// below explains the three steps).  A block may run past the end of its
+/// line into the next: the commas found there are not counted.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+pub fn ranges_blocks(text: &str, lines: &[&str]) -> Vec<Cell> {
+    use std::arch::x86_64::*;
+    let all = text.as_bytes();
+    let want = _mm256_set1_epi8(b',' as i8);
+    let mut cells = Vec::with_capacity(lines.len() * 8);
+    for line in lines {
+        let base = line.as_ptr() as usize - all.as_ptr() as usize;
+        let end = base + line.len();
+        let (mut start, mut i) = (base, base);
+        while i < end && i + 32 <= all.len() {
+            // SAFETY: the 32 bytes from `i` are inside the text
+            let block = unsafe { _mm256_loadu_si256(all.as_ptr().add(i).cast()) };
+            let mut bits = _mm256_movemask_epi8(_mm256_cmpeq_epi8(block, want)) as u32;
+            if end - i < 32 {
+                bits &= (1 << (end - i)) - 1;
+            }
+            while bits != 0 {
+                let comma = i + bits.trailing_zeros() as usize;
+                cells.push(Cell { start: start as u32, len: (comma - start) as u32 });
+                start = comma + 1;
+                bits &= bits - 1;
+            }
+            i += 32;
+        }
+        // the last bytes of the text, where a block of 32 does not fit
+        for k in i.min(end)..end {
+            if all[k] == b',' {
+                cells.push(Cell { start: start as u32, len: (k - start) as u32 });
+                start = k + 1;
+            }
+        }
+        cells.push(Cell { start: start as u32, len: (end - start) as u32 });
+    }
+    cells
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+pub fn ranges_blocks_par(text: &str, lines: &[&str]) -> Vec<Cell> {
+    let chunks: Vec<Vec<Cell>> = lines.par_chunks(16_384).map(|chunk| ranges_blocks(text, chunk)).collect();
+    let mut cells = Vec::with_capacity(lines.len() * 8);
+    for mut c in chunks {
+        cells.append(&mut c);
+    }
+    cells
+}
+
+// ---- lines as objects, and as ranges of one text
+/// A `String` for each line: the list of lines every language starts with.
+pub fn lines_owned(bytes: &[u8]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for end in memchr::memchr_iter(b'\n', bytes) {
+        lines.push(std::str::from_utf8(&bytes[start..end]).unwrap().to_string());
+        start = end + 1;
+    }
+    lines
+}
+
+/// The lines end to end in one `String`, and where each starts.  The bytes
+/// are checked as UTF-8 once, not once a line.
+pub fn lines_block(bytes: &[u8]) -> (String, Vec<usize>) {
+    let text = std::str::from_utf8(bytes).unwrap();
+    let mut all = String::with_capacity(bytes.len());
+    let mut starts = Vec::new();
+    let mut start = 0;
+    for end in memchr::memchr_iter(b'\n', bytes) {
+        starts.push(all.len());
+        all.push_str(&text[start..end]);
+        start = end + 1;
+    }
+    (all, starts)
+}
+
 pub fn cell<'a>(text: &'a str, cells: &[Cell], row: usize, col: usize) -> &'a str {
     let c = cells[row * 8 + col];
     &text[c.start as usize..(c.start + c.len) as usize]
@@ -85,6 +164,31 @@ pub fn count_loop(hay: &[u8], needle: u8) -> usize {
 
 pub fn count_memchr(hay: &[u8], needle: u8) -> usize {
     memchr::memchr_iter(needle, hay).map(|i| std::hint::black_box(i)).count()
+}
+
+/// A block at a time: compare 32 bytes with the needle at once, take one
+/// bit from each byte of the answer, and read off the bits that are set.
+/// Where `memchr` stops and starts again at each hit, this pays for a
+/// block once, however many hits are in it.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+pub fn count_blocks(hay: &[u8], needle: u8) -> usize {
+    use std::arch::x86_64::*;
+    let want = _mm256_set1_epi8(needle as i8);
+    let mut n = 0;
+    let blocks = hay.chunks_exact(32);
+    let rest = blocks.remainder();
+    for (k, block) in blocks.enumerate() {
+        // SAFETY: the block is 32 bytes
+        let block = unsafe { _mm256_loadu_si256(block.as_ptr().cast()) };
+        let mut bits = _mm256_movemask_epi8(_mm256_cmpeq_epi8(block, want)) as u32;
+        while bits != 0 {
+            std::hint::black_box(k * 32 + bits.trailing_zeros() as usize);
+            n += 1;
+            bits &= bits - 1; // clear the lowest bit that is set
+        }
+    }
+    n + count_loop(rest, needle)
 }
 
 pub fn find_naive(hay: &[u8], needle: &[u8]) -> usize {
@@ -136,6 +240,31 @@ pub fn matching_rows(text: &str, cells: &[Cell], re: &regex::Regex, col: Option<
         None => (0..8).any(|c| re.is_match(cell(text, cells, *row as usize, c))),
     };
     if par { (0..n as u32).into_par_iter().filter(hit).collect() } else { (0..n as u32).filter(hit).collect() }
+}
+
+/// The same search with one pass over the whole text.  Only a row with a
+/// hit somewhere in it has its cells looked at, to see which cell has it.
+/// For a pattern that is plain text: a cell has it only if its line does.
+pub fn matching_rows_text(text: &str, cells: &[Cell], re: &regex::Regex) -> Vec<u32> {
+    let n = cells.len() / 8;
+    let first = |row: usize| cells[row * 8].start as usize;
+    let mut rows = vec![];
+    let (mut row, mut at) = (0, first(0));
+    while let Some(m) = re.find_at(text, at) {
+        // the row the hit is in
+        while row + 1 < n && first(row + 1) <= m.start() {
+            row += 1;
+        }
+        if (0..8).any(|c| re.is_match(cell(text, cells, row, c))) {
+            rows.push(row as u32);
+        }
+        row += 1;
+        if row == n {
+            break;
+        }
+        at = first(row);
+    }
+    rows
 }
 
 // ---- a pass over every cell
@@ -222,10 +351,32 @@ pub fn run(alloc: &str) {
         let t = Instant::now();
         drop(cells);
         println!("{:<44} {:>9.1} ms", "  freeing them", t.elapsed().as_secs_f64() * 1000.0);
-        best("cells as ranges, byte loop", 5, || ranges_loop(&text, &lines));
+        let by_loop = best("cells as ranges, byte loop", 5, || ranges_loop(&text, &lines));
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has AVX2
+            let by_blocks = best("cells as ranges, 32 bytes at a time", 5, || unsafe { ranges_blocks(&text, &lines) });
+            assert!(by_loop.iter().zip(&by_blocks).all(|(a, b)| (a.start, a.len) == (b.start, b.len)) && by_loop.len() == by_blocks.len());
+        }
     }
     if on("par") {
         best(&format!("cells as ranges, {threads} threads"), 9, || ranges_par(&text, &lines));
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has AVX2
+            best(&format!("  32 bytes at a time, {threads} threads"), 9, || unsafe { ranges_blocks_par(&text, &lines) });
+        }
+    }
+    if on("lines") {
+        let b = text.as_bytes();
+        let before = rss_mb();
+        let owned = best("lines as objects (Vec<String>)", 5, || lines_owned(b));
+        println!("{:<44} {:>9.0} MB", "  memory held", rss_mb() - before);
+        let before = rss_mb();
+        let (all, starts) = best("lines in one text, with their starts", 5, || lines_block(b));
+        println!("{:<44} {:>9.0} MB", "  memory held", rss_mb() - before);
+        assert_eq!(owned.len(), starts.len());
+        assert_eq!(owned.concat(), all);
     }
     if on("bytes") {
         let b = text.as_bytes();
@@ -235,6 +386,15 @@ pub fn run(alloc: &str) {
         let a = best("count commas, byte loop", 5, || count_loop(b, b','));
         let c = best("count commas, memchr", 5, || count_memchr(b, b','));
         assert_eq!(a, c);
+        // Written for x86-64 with AVX2.  nless has the same for SSE2 and
+        // for NEON (Apple silicon) in src/scan.rs.
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has AVX2
+            let n = best("count newlines, 32 bytes at a time", 5, || unsafe { count_blocks(b, b'\n') });
+            let c = best("count commas, 32 bytes at a time", 5, || unsafe { count_blocks(b, b',') });
+            assert_eq!((a, n), (c, count_memchr(b, b'\n')));
+        }
         let a = best("find name0012, window loop", 5, || find_naive(b, b"name0012"));
         let c = best("find name0012, memmem", 5, || find_memmem(b, b"name0012"));
         assert_eq!(a, c);
@@ -274,6 +434,8 @@ pub fn run(alloc: &str) {
             let m = best(&format!("search every cell for name0012, {t} threads"), 5, || matching_rows(&text, &cells, &re, None, par));
             std::hint::black_box(m.len());
         }
+        let by_text = best("  one pass over the text, 1 thread", 5, || matching_rows_text(&text, &cells, &re));
+        assert!(by_text == matching_rows(&text, &cells, &re, None, true));
         let re = regex::Regex::new("^err").unwrap();
         for par in [false, true] {
             let t = if par { threads } else { 1 };

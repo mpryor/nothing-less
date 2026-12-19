@@ -3,7 +3,8 @@ a few times and prints the best.
 
     python gen.py 1000000 > big.csv
     python snip.py big.csv            (or one part: objects, threads, bytes,
-                                       sort, merge, search, widths, group)
+                                       lines, sort, merge, search, widths,
+                                       group)
 """
 import bisect
 import gc
@@ -115,6 +116,13 @@ def main():
         best("commas one at a time, bytes.find", 3, lambda: loop(b","))
 
     rows = split_rows(lines)
+
+    if on("lines"):
+        data = open(path, "rb").read()
+        before = rss_mb()
+        made = best("lines as objects (decode, split)", 3, lambda: data.decode().split("\n"))
+        print(f"{'  memory held':<46} {rss_mb() - before:>9.0f} MB")
+        del made
 
     if on("sort"):
         keys = best("sort keys (float of amount)", 3, lambda: [float(r[4]) for r in rows])
