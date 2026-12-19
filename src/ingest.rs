@@ -64,6 +64,9 @@ pub struct Parse {
     pub preamble: Vec<u32>,
     /// The first stream line this tab reads.
     pub start: usize,
+    /// The tab is named by the title over its table (a table under another
+    /// one): the title is not a line left out to tell of.
+    pub titled: bool,
     /// Rows from here on in the stream are history being read, not new.
     pub initial_load_done: bool,
     /// For a merged stream: drop a later source's repeated header.
@@ -281,7 +284,10 @@ pub fn setup(
 ) -> Result<Buffer, String> {
     let lines = &data.lines;
     let batch: Vec<&str> = (p.start..lines.len()).map(|i| lines.get(i)).collect();
-    let mut sample = sample_lines(&batch, FIRST_BATCH_LINES);
+    // (another delimiter that was asked for is not told by a table's lines)
+    let spaces = forced.is_none_or(|f| parse_delimiter_input(f).is_ok_and(|d| d.is_space()));
+    let batch = if spaces { first_table(&batch) } else { &batch[..] };
+    let mut sample = sample_lines(batch, FIRST_BATCH_LINES);
     let mut title = 0;
     p.header_given = p.header_given.or(opts.and_then(|o| o.header));
 
@@ -294,7 +300,7 @@ pub fn setup(
         None => {
             p.inferred = true;
             let mut d = infer_delimiter(&sample);
-            if let Some((below, k)) = table_below_title(&d, &batch) {
+            if let Some((below, k)) = table_below_title(&d, batch) {
                 (d, title) = (below, k);
                 sample = sample_lines(&batch[k..], FIRST_BATCH_LINES);
             }
@@ -344,7 +350,7 @@ pub fn setup(
         first += n;
     }
 
-    if title > 0 && !p.preamble.is_empty() {
+    if title > 0 && !p.preamble.is_empty() && !(p.titled && p.preamble.len() == 1) {
         let n = p.preamble.len();
         let s = if n == 1 { "" } else { "s" };
         notes.info.push(format!("{n} line{s} above the table left out (press ~ to view)"));
@@ -359,6 +365,7 @@ pub fn setup(
     let data_from = if no_header(&sp) { first } else { first + 1 };
     let sp = data_splitter(sp, names.len());
     let mut table = Table::with_plan(sp.clone(), names.len(), vec![], data_from);
+    table.header = p.header.filter(|_| !p.merged);
     if p.merged && !sp.headless {
         table.repeat_header = Some(header_line);
     }
@@ -464,13 +471,237 @@ pub fn skipped<'a>(data: &'a Data, table: usize) -> (usize, Vec<&'a str>) {
     (n, sample)
 }
 
+// ── tables one under another ────────────────────────────────────────
+
+/// How lines read that start with a table naming its columns: the lines
+/// above its header, the delimiter, and where its columns start.  As
+/// [`setup`] reads them.
+pub fn headed_table(lines: &[&str]) -> Option<(usize, Delimiter, Vec<usize>)> {
+    let d = infer_delimiter(&sample_lines(lines, FIRST_BATCH_LINES));
+    let (d, title) = table_below_title(&d, lines).unwrap_or((d, 0));
+    let columns = aligned_columns(&sample_lines(&lines[title..], FIRST_BATCH_LINES), &d)?;
+    Some((title, d, columns))
+}
+
+/// What a line of a table that does not fit its columns says of the lines
+/// from it on.
+#[derive(Debug, PartialEq)]
+pub enum Under {
+    /// Not enough of them are in to tell.
+    Wait,
+    /// Rows of the table, however they are written.
+    No,
+    /// Another table, which starts at this line.
+    At(usize),
+}
+
+/// Lines of one table that are looked at closely for the start of another
+/// ([`table_under`]), at most: rows of words that are pushed out of their
+/// columns line after line each read as a header could.
+pub const TABLE_CHECKS: u32 = 1000;
+
+/// Whether another table starts where a line of an aligned table has a word
+/// across the start of one of its columns (`suspect`): a title that is no
+/// row of this table, and under it a header of other names with rows in
+/// columns of their own.  The line is the title, or the header (the title
+/// is above it), or the first row (the header fits these columns by chance).
+///
+/// The lines looked at are the [`FIRST_BATCH_LINES`] from there on, so that
+/// the answer is the same however the lines arrive; until they are in, or
+/// the input has ended (`done`), there is none.  `checks` is how many times
+/// the lines may still be read as a table: [`TABLE_CHECKS`] for a table.
+pub fn table_under<'a>(
+    line: impl Fn(usize) -> &'a str,
+    n: usize,
+    header: usize,
+    columns: &[usize],
+    suspect: usize,
+    done: bool,
+    checks: &mut u32,
+) -> Under {
+    use crate::delimiter::{fits, heading_line, pushed, space_cells};
+    if suspect + FIRST_BATCH_LINES > n && !done {
+        return Under::Wait;
+    }
+    let head = py_strip(line(header));
+    // (most lines that do not fit are rows with a long value: cheap to tell)
+    let names = |i: usize| {
+        let (l, d) = (py_strip(line(i)), Delimiter::Space);
+        l != head && space_cells(l, &d) >= 3 && heading_line(l, &d)
+    };
+    // a line that is no row of this table, nor one with a value too long
+    let title = |i: usize| {
+        let l = line(i);
+        i > header && !py_strip(l).is_empty() && !fits(columns, l) && !pushed(l, columns)
+    };
+    // where the title would be, and the header under it
+    for (t, h) in [(suspect, suspect + 1), (suspect.saturating_sub(1), suspect), (suspect.saturating_sub(2), suspect.saturating_sub(1))] {
+        // (a row with a number in it names no columns: most are told here)
+        if h >= n || !names(h) {
+            continue;
+        }
+        if *checks == 0 {
+            return Under::No;
+        }
+        *checks -= 1;
+        if !title(t) {
+            continue;
+        }
+        let window: Vec<&str> = (t..n.min(t + FIRST_BATCH_LINES)).map(&line).collect();
+        match headed_table(&window) {
+            Some((1, _, own)) if own != columns => return Under::At(t),
+            _ => {}
+        }
+    }
+    Under::No
+}
+
+/// Where a table read by its header (line `header`, columns starting at
+/// `columns`) ends, when it does before the last line: at a blank line with
+/// something under it that is not laid out as its rows are, or where another
+/// table starts ([`table_under`]).  No line from there on is a row.
+pub fn end_of_table(lines: &[&str], header: usize, columns: &[usize]) -> Option<usize> {
+    use crate::delimiter::{across, fits};
+    let (mut after_blank, mut checks) = (false, TABLE_CHECKS);
+    for (i, l) in lines.iter().enumerate().skip(header + 1) {
+        let blank = py_strip(l).is_empty();
+        if after_blank && !blank && !fits(columns, l) {
+            return Some(i);
+        }
+        if !blank && checks > 0 && across(l, columns) {
+            if let Under::At(s) = table_under(|k| lines.get(k).copied().unwrap_or(""), lines.len(), header, columns, i, true, &mut checks) {
+                return Some(s);
+            }
+        }
+        after_blank = blank;
+    }
+    None
+}
+
+/// The lines to tell the layout of a batch by: those of its first table,
+/// when it names its columns and ends above the last line.  What is under
+/// it would be read as rows of it, or make text of all of it.
+pub fn first_table<'s, 'a>(batch: &'s [&'a str]) -> &'s [&'a str] {
+    &batch[..first_table_end(batch).unwrap_or(batch.len())]
+}
+
+/// Where the table a batch starts with ends, when it names its columns and
+/// ends above the last line.
+///
+/// A short table with another close under it reads as lines above that one
+/// (`netstat -an` where little is connected): the lines above a table found
+/// further down are the first, when they read as a table alone.
+pub fn first_table_end(batch: &[&str]) -> Option<usize> {
+    let (title, _, columns) = headed_table(&batch[..batch.len().min(FIRST_BATCH_LINES)])?;
+    // (with the line over the header, when it is the title of the one below)
+    for cut in [title.saturating_sub(1), title] {
+        let upper = &batch[..cut];
+        if let Some((t, _, own)) = headed_table(upper).filter(|(t, ..)| title > 1 && *t <= 1 && t + 2 <= cut) {
+            return Some(end_of_table(upper, t, &own).unwrap_or(cut));
+        }
+    }
+    end_of_table(batch, title, &columns)
+}
+
+/// The lines from the `n`th table of an output on (counted from 1), and how
+/// many lines are above them; or how many tables there are, when fewer.
+pub fn nth_table<'s, 'a>(lines: &'s [&'a str], n: usize) -> Result<(&'s [&'a str], usize), usize> {
+    let mut at = 0;
+    for k in 1..n {
+        let rest = &lines[at..];
+        let end = first_table_end(rest).filter(|&e| matches!(below(|i| rest[i], rest.len(), e, true), Below::Table(_)));
+        at += end.ok_or(k)?;
+    }
+    Ok((&lines[at..], at))
+}
+
+/// What is under the end of a table.
+#[derive(Debug, PartialEq)]
+pub enum Below {
+    Wait,
+    /// Lines that are no table: a note, a total.
+    Text,
+    /// A table, and the first line of its title when it has one.
+    Table(Option<String>),
+}
+
+/// What the lines from `at` on are, where a table ended.
+pub fn below<'a>(line: impl Fn(usize) -> &'a str, n: usize, at: usize, done: bool) -> Below {
+    if at + FIRST_BATCH_LINES > n && !done {
+        return Below::Wait;
+    }
+    let window: Vec<&str> = (at..n.min(at + FIRST_BATCH_LINES)).map(&line).collect();
+    match headed_table(&window) {
+        Some((title, ..)) => Below::Table(window[..title].iter().map(|l| py_strip(l)).find(|l| !l.is_empty()).map(str::to_string)),
+        None => Below::Text,
+    }
+}
+
+/// The number of the last line of a table that ended at `end`, counted
+/// from 1: the blank lines above its end are not of it.
+pub fn last_line<'a>(line: impl Fn(usize) -> &'a str, end: usize) -> usize {
+    (0..end).rev().find(|&i| !py_strip(line(i)).is_empty()).map_or(end, |i| i + 1)
+}
+
+/// A title as the name of a tab: without what it says in brackets at its
+/// end, and no longer than a tab's name should be.
+pub fn short_title(title: &str) -> String {
+    const MOST: usize = 32;
+    let t = match title.rfind('(') {
+        Some(i) if i > 0 && title.ends_with(')') => py_strip(&title[..i]),
+        _ => title,
+    };
+    let t = py_strip(t.trim_end_matches(':'));
+    if t.chars().count() > MOST {
+        format!("{}…", t.chars().take(MOST - 1).collect::<String>().trim_end())
+    } else {
+        t.to_string()
+    }
+}
+
+/// Look at the lines of a table that did not fit its columns
+/// ([`Table::suspects`]) and end it where another table starts.  Returns
+/// whether it ended there.
+pub fn end_table(lines: &Lines, t: &mut Table, done: bool) -> bool {
+    if t.suspects.is_empty() {
+        return false;
+    }
+    let (Some(header), Some(columns)) = (t.header, t.splitter.aligned.as_ref()) else {
+        t.suspects.clear();
+        return false;
+    };
+    let mut looked = 0;
+    let mut end = None;
+    for &i in &t.suspects {
+        match table_under(|k| lines.get(k), lines.len(), header as usize, columns, i as usize, done, &mut t.checks) {
+            Under::Wait => break,
+            Under::No => looked += 1,
+            Under::At(s) => {
+                end = Some(s);
+                break;
+            }
+        }
+    }
+    match end {
+        Some(s) => t.end_at(s as u32),
+        None => drop(t.suspects.drain(..looked)),
+    }
+    end.is_some()
+}
+
 /// §12.7: after a batch, switch an inferred delimiter that most lines do
 /// not fit.  Returns the new buffer when it switched; else may warn once.
 pub fn try_auto_switch(data: &mut Data, p: &mut Parse, buf: &Buffer, notes: &mut Notes) -> Option<Buffer> {
-    let Data { lines, tables } = data;
+    let Data { lines, tables, .. } = data;
     tables[buf.table].follow_lines(lines);
     let t = &data.tables[buf.table];
-    let n_bad = t.rejected.len();
+    let n_bad = match (t.end, t.under_table) {
+        // what is under its end is not known yet
+        (Some(_), None) if p.inferred && !p.merged => return None,
+        // another table, which the tab has said: no rows that were left out
+        (Some(end), Some(true)) => t.rejected.iter().filter(|r| r.0 < end).count(),
+        _ => t.rejected.len(),
+    };
     if n_bad == 0 {
         return None;
     }
@@ -531,6 +762,7 @@ pub fn try_auto_switch(data: &mut Data, p: &mut Parse, buf: &Buffer, notes: &mut
     p.mismatch_warned = false;
     p.header = Some(new_header_ix);
     let mut table = Table::with_plan(sp.clone(), names.len(), plan, follow_from);
+    table.header = p.header.filter(|_| !p.merged);
     table.repeat_header = repeat;
     data.tables.push(table);
     let mut nb = Buffer::new(data.tables.len() - 1, make_columns(&names));
@@ -673,7 +905,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
         }
     };
     let old = p.splitter.clone()?;
-    let Data { lines, tables } = data;
+    let Data { lines, tables, .. } = data;
     tables[buf.table].follow_lines(lines);
     let t = &data.tables[buf.table];
     let mut plan = t.plan.clone();
@@ -750,7 +982,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
             if new.is_space() {
                 // spaces are read as they are when a file opens with them,
                 // or going to another delimiter and back would lose rows
-                let mut below = below;
+                let mut below = first_table(&below).to_vec();
                 if let Some((_, t)) = headed_below_title(&new, &below, Some(&new)) {
                     k += t;
                     below.drain(..t);
@@ -778,6 +1010,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
     p.header = Some(header);
     let headless = sp.headless;
     let mut table = Table::with_plan(sp, names.len(), plan, follow_from);
+    table.header = p.header.filter(|_| !p.merged);
     table.repeat_header = repeat.filter(|_| !headless);
     data.tables.push(table);
     let mut nb = Buffer::new(data.tables.len() - 1, make_columns(&names));
@@ -803,7 +1036,7 @@ mod tests {
     fn data_of(lines: &[&str]) -> Data {
         let mut l = Lines::default();
         l.extend(lines.iter().copied(), 1.0, 0);
-        Data { lines: l, tables: vec![] }
+        Data { lines: l, tables: vec![], ..Default::default() }
     }
 
     fn rows(d: &Data, b: &Buffer) -> Vec<Vec<String>> {
@@ -903,7 +1136,7 @@ mod tests {
     fn merged_header_repeats_are_dropped() {
         let mut l = Lines::default();
         l.extend(["h,v", "1,2"], 1.0, 0);
-        let mut d = Data { lines: l, tables: vec![] };
+        let mut d = Data { lines: l, tables: vec![], ..Default::default() };
         let mut p = Parse { merged: true, ..Default::default() };
         let mut n = Notes::default();
         let mut b = setup(&mut d, &mut p, None, None, None, &mut n).unwrap();

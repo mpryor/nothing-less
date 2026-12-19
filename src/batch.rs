@@ -132,7 +132,15 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
     };
     let lines: Vec<&str> = raw_lines.iter().map(|l| crate::pyfmt::py_rstrip_chars(l, &['\n', '\r'])).collect();
     let lines = &lines[..];
+    // --table: the lines from that table on, numbered as in the input
+    let nth = opts.args.table.map_or(1, |n| n as usize);
+    let (lines, above) = crate::ingest::nth_table(lines, nth).map_err(|has| {
+        Fatal(format!("nless: --table {nth}: the input has {has} table{}", if has == 1 { "" } else { "s" }))
+    })?;
     let read = first_read(lines);
+    // (the lines of the first table, as the TUI tells its layout)
+    let spaces = opts.delimiter.as_deref().is_none_or(|f| crate::ingest::parse_delimiter_input(f).is_ok_and(|d| d.is_space()));
+    let read = if spaces { crate::ingest::first_table(read) } else { read };
     let mut sample = first_lines(read);
     let mut title = 0;
     let delim = match &opts.delimiter {
@@ -251,17 +259,13 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 })
                 .collect();
             // a table read by its header ends at a blank line with something
-            // under it that is not laid out as its rows are
-            let mut ended = None;
-            let mut after_blank = false;
-            for (i, l) in lines.iter().enumerate().skip(start) {
-                let blank = py_strip(l).is_empty();
-                if after_blank && !blank && !sp.laid_out(l) {
-                    ended = Some(i + 1);
-                    break;
-                }
-                after_blank = blank;
-            }
+            // under it that is not laid out as its rows are, or where
+            // another table starts
+            let end = match (&sp.aligned, &header_idx) {
+                (Some(columns), Some((idx, _))) => crate::ingest::end_of_table(lines, *idx, columns),
+                _ => None,
+            };
+            let ended = end.map(|e| e + 1);
             let (mut rows, mut left_out, mut first) = (Vec::with_capacity(parsed.len()), 0usize, 0usize);
             for (i, p) in parsed.into_iter().enumerate() {
                 let p = match p {
@@ -279,12 +283,25 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                     }
                 }
             }
+            let under = end.filter(|&e| matches!(crate::ingest::below(|k| lines[k], lines.len(), e, true), crate::ingest::Below::Table(_)));
+            if let Some(e) = under {
+                let n = lines[e..].iter().filter(|l| !py_strip(l).is_empty()).count();
+                left_out -= n.min(left_out);
+                eprintln!(
+                    "nless: the table ends at line {}: the {n} line{} under it {} another table, left out (--table {} reads it)",
+                    above + crate::ingest::last_line(|k| lines[k], e),
+                    if n != 1 { "s" } else { "" },
+                    if n != 1 { "are" } else { "is" },
+                    nth + 1,
+                );
+            }
             if left_out > 0 {
                 eprintln!(
-                    "nless: {left_out} line{} left out: not {} column{} like the header (first: line {first})",
+                    "nless: {left_out} line{} left out: not {} column{} like the header (first: line {})",
                     if left_out != 1 { "s" } else { "" },
                     names.len(),
                     if names.len() != 1 { "s" } else { "" },
+                    first + above,
                 );
             }
             (names, rows)

@@ -11,6 +11,7 @@ sessions, views and recipes are the same as before.
 - load and update views much faster: a CSV file with a million rows opens in under a second, and sorting, filtering and grouping it each take well under a second on an 8-core laptop
 - search keybindings and ex-mode commands in the help screen, by their words in any order and form (`columns splitting` finds `Split column`) and by what other tools call them (`cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`)
 - edit settings from the help screen's Config tab
+- open each table of an output that holds several (`kubectl get all`, `netstat -an`) in a buffer of its own, named by the title above it or `table 2`, `table 3`; a notice says at which line the first ends. `--table N` shows the Nth first, and with `--no-tui` writes it instead of the first
 - choose any saved format, built-in format or delimiter from one list with `P`, sorted by confidence, with a live preview of the highlighted one
 - offer the prefixes of stern, kubectl, docker compose and CRI logs with `P`, alone and combined with each log format that matches the rest of the line
 - split a single column by a saved or built-in log format with `d`
@@ -34,6 +35,8 @@ sessions, views and recipes are the same as before.
 - keep the header of a table whose header names a column in two words over cells of several (`Date Modified` in `eza -lh`), instead of leaving it out as a line above the table
 - read an aligned table by its header: a column is what stands under a name, so a cell of several words (`Virtual Disk` in `lsblk`, a date in `lastlog`, `ps -eo lstart` and `systemctl list-timers`, a description in `systemctl list-units`), a cell left empty (`docker ps` without ports, `loginctl` without a seat, `ss` without a process) and a name of two words (`Peer Address:Port`, `CONTAINER ID`) stay in their column
 - end such a table at a blank line that is followed by lines not laid out like its rows (the legend and the count under `systemctl list-units`): they are counted as skipped instead of read as rows, or instead of the table being split on every space
+- end a table where the next one starts without a blank line between: at a title that is no row of it, over a header of other columns (`Active UNIX domain sockets` in `netstat -an`, whose rows were read as connections cut at the wrong places, or the whole output opened as `raw` where little was connected). `--no-tui` says on stderr where the table ends and which `--table` reads the next
+- read the first table of `kubectl get all` as it reads alone (`space+`), not by lines of the tables under it
 - keep a row whose last cells are one space apart in a `space+` table (`enabled-runtime disabled` in `systemctl list-unit-files`), instead of skipping it
 - read plain `ps` output with all its rows and columns, and other indented tables without skipping their rows
 - read a table under the summary a command prints first (`top`, `w`, `ss -s`, `vmstat`, the legend of `dpkg -l`): the lines above are left out and counted, in the TUI and with `--no-tui`, instead of being taken for the header or leaving the table `raw`

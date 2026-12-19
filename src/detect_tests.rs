@@ -443,6 +443,40 @@ fn commands() -> Vec<Case> {
             &["tcp", "0", "0", "127.0.0.1:40881", "0.0.0.0:*", "LISTEN", "27281/ttyd"],
         )
         .above(1),
+        // the sockets under the connections are another table: the first
+        // ends at its title.  (Its header fits the columns above by chance,
+        // and its rows would be rows cut at the wrong places.)
+        case(
+            "netstat -an, the sockets under the connections",
+            &netstat(),
+            "space",
+            &["Proto", "Recv-Q", "Send-Q", "Local Address", "Foreign Address", "State"],
+            20,
+            &["tcp", "0", "0", "0.0.0.0:8000", "0.0.0.0:*", "LISTEN"],
+        )
+        .above(1)
+        .skipped(8),
+        // little is connected: the second table starts within the first
+        // lines read, and is not all there is under lines "above the table"
+        case(
+            "netstat -an, a few connections",
+            "Active Internet connections (servers and established)\n\
+             Proto Recv-Q Send-Q Local Address           Foreign Address         State      \n\
+             tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN     \n\
+             tcp        0      0 127.0.0.1:8000          0.0.0.0:*               LISTEN     \n\
+             udp        0      0 0.0.0.0:111             0.0.0.0:*                          \n\
+             Active UNIX domain sockets (servers and established)\n\
+             Proto RefCnt Flags       Type       State         I-Node   Path\n\
+             unix  2      [ ACC ]     STREAM     LISTENING     22602    /run/app/interop\n\
+             unix  2      [ ACC ]     STREAM     LISTENING     1653     /run/dbus/system_bus_socket\n\
+             unix  3      [ ]         STREAM     CONNECTED     20561    /run/systemd/journal/stdout",
+            "space",
+            &["Proto", "Recv-Q", "Send-Q", "Local Address", "Foreign Address", "State"],
+            3,
+            &["tcp", "0", "0", "0.0.0.0:22", "0.0.0.0:*", "LISTEN"],
+        )
+        .above(1)
+        .skipped(5),
         // no header: the first entry is a row, where Python took it for the names
         case(
             "ls -la, the total and a file name with a space",
@@ -583,7 +617,8 @@ fn commands() -> Vec<Case> {
                 "deployment.apps/web   2/2     2            2           2d",
             ]
             .join("\n"),
-            "space",
+            // (as the first table reads alone: `kubectl get pods`)
+            "space+",
             &["NAME", "READY", "STATUS", "RESTARTS", "AGE"],
             3,
             &["pod/web-7d4b9c6f5-abcde", "1/1", "Running", "0", "2d"],
@@ -1136,6 +1171,24 @@ fn commands() -> Vec<Case> {
     ]
 }
 
+/// `netstat -an`: the connections, and the sockets under them with no blank
+/// line between.
+fn netstat() -> String {
+    let mut lines = vec![
+        "Active Internet connections (servers and established)".to_string(),
+        "Proto Recv-Q Send-Q Local Address           Foreign Address         State      ".to_string(),
+    ];
+    lines.extend((0..14).map(|i| format!("{:<5} {:>6} {:>6} {:<23} {:<23} {:<11}", "tcp", 0, 0, format!("0.0.0.0:{}", 8000 + i), "0.0.0.0:*", "LISTEN")));
+    lines.extend((0..6).map(|i| format!("{:<5} {:>6} {:>6} {:<23} {:<23} {:<11}", "udp6", 0, 0, format!(":::{}", 5350 + i), ":::*", "")));
+    lines.push("Active UNIX domain sockets (servers and established)".to_string());
+    lines.push("Proto RefCnt Flags       Type       State         I-Node   Path".to_string());
+    lines.extend((0..6).map(|i| {
+        let kind = if i == 2 { "SEQPACKET" } else { "STREAM" };
+        format!("unix  2      [ ACC ]     {kind:<10} LISTENING     {:<8} /run/user/1000/bus-{i}", 22600 + i)
+    }));
+    lines.join("\n")
+}
+
 const PODS: [&str; 4] = [
     "NAMESPACE     NAME                                      READY   STATUS    RESTARTS         AGE",
     "default       nginx-deployment-5d7f8c9b47-abc12         1/1     Running   0                10d",
@@ -1243,6 +1296,120 @@ fn tables_under_a_table_leave_its_header() {
         assert_eq!(s.rows[0], c.first, "cut at {cut}");
         assert!(!notices(&l).iter().any(|n| n.contains("Switched delimiter")), "cut at {cut}: {:?}", notices(&l));
     }
+}
+
+/// What each tab shows: its name, its columns and its rows.
+fn tabs(l: &Live) -> Vec<(String, Vec<String>, usize)> {
+    let g = &l.app.groups[l.app.cur_group];
+    assert_eq!(g.cur, 0, "the first table stays the one in view");
+    (0..g.tabs.len()).map(|i| (g.tabs[i].name.clone(), l.columns(i), l.rows(i).len())).collect()
+}
+
+/// Each table of an output is in a tab of its own, however the lines arrive:
+/// the first where it was, the others after it, named by their title.
+#[test]
+fn a_table_under_a_table_opens_in_a_tab() {
+    let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let all = cases();
+    let lines = |name: &str| all.iter().find(|c| c.name == name).unwrap().lines.clone();
+
+    let k = lines("kubectl get all, three tables");
+    let whole = tabs(&open(&[], &[&k]));
+    let shown: Vec<_> = whole.iter().skip(1).cloned().collect();
+    assert_eq!(
+        shown,
+        [
+            ("table 2".to_string(), strs(&["NAME", "TYPE", "CLUSTER-IP", "EXTERNAL-IP", "PORT(S)", "AGE"]), 2),
+            ("table 3".to_string(), strs(&["NAME", "READY", "UP-TO-DATE", "AVAILABLE", "AGE"]), 1),
+        ]
+    );
+    assert_eq!((&whole[0].1, whole[0].2), (&strs(&["NAME", "READY", "STATUS", "RESTARTS", "AGE"]), 3));
+
+    let n = lines("netstat -an, the sockets under the connections");
+    let l = open(&[], &[&n]);
+    let both = tabs(&l);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_eq!(both[1], ("Active UNIX domain sockets".to_string(), strs(&["Proto", "RefCnt", "Flags", "Type", "State", "I-Node", "Path"]), 6));
+    assert_eq!(l.rows(1)[2], strs(&["unix", "2", "[ ACC ]", "SEQPACKET", "LISTENING", "22602", "/run/user/1000/bus-2"]));
+    assert_eq!(
+        notices(&l),
+        ["1 line above the table left out (press ~ to view)", "Table ends at line 22: the table under it is in the buffer “Active UNIX domain sockets”"],
+    );
+
+    let few = lines("netstat -an, a few connections");
+    let short = tabs(&open(&[], &[&few]));
+    assert_eq!(short.len(), 2, "{short:?}");
+    assert_eq!((short[0].2, &short[1].0, short[1].2), (3, &"Active UNIX domain sockets".to_string(), 3));
+
+    for (lines, whole) in [(&k, &whole), (&n, &both), (&few, &short)] {
+        for cut in 1..lines.len() {
+            let (a, b) = lines.split_at(cut);
+            assert_eq!(&tabs(&open(&[], &[a, b])), whole, "cut at {cut}");
+        }
+        let pieces: Vec<_> = lines.chunks(1).collect();
+        assert_eq!(&tabs(&open(&[], &pieces)), whole, "line by line");
+    }
+}
+
+/// `--table N` shows the tab of the Nth table first, however the lines arrive.
+#[test]
+fn the_table_asked_for_is_shown_first() {
+    let all = cases();
+    let lines = |name: &str| all.iter().find(|c| c.name == name).unwrap().lines.clone();
+    let cur = |l: &Live| (l.app.groups[0].tabs.len(), l.app.groups[0].cur);
+    let (k, n) = (lines("kubectl get all, three tables"), lines("netstat -an, the sockets under the connections"));
+    assert_eq!(cur(&open(&["--table", "3"], &[&k])), (3, 2));
+    assert_eq!(cur(&open(&["--table", "2"], &[&n])), (2, 1));
+    assert_eq!(cur(&open(&["--table", "1"], &[&n])), (2, 0));
+    // (a table the input does not have: the first stays)
+    assert_eq!(cur(&open(&["--table", "5"], &[&n])), (2, 0));
+    let pieces: Vec<_> = n.chunks(1).collect();
+    let l = open(&["--table", "2"], &pieces);
+    assert_eq!(cur(&l), (2, 1));
+    assert_eq!(l.columns(1), ["Proto", "RefCnt", "Flags", "Type", "State", "I-Node", "Path"]);
+}
+
+/// Rows of words pushed out of their columns by a long value, one after
+/// another, each read as a header could, with the rows under it as its
+/// table: without a title over them they are rows.
+#[test]
+fn rows_pushed_out_of_their_columns_start_no_table() {
+    let words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
+    let mut lines = vec![format!("{:<12}{:<12}{:<12}{:<12}", "NAME", "OWNER", "STATE", "NOTE")];
+    for i in 0..400usize {
+        let w = |k: usize| words[(i * 7 + k * 3 + i / 5) % words.len()];
+        lines.push(match i < 40 {
+            true => format!("{:<12}{:<12}{:<12}{:<12}", w(0), w(1), w(2), w(3)),
+            false => format!("{}longername {:<12}{:<12}{:<12}", w(0), w(1), w(2), w(3)),
+        });
+    }
+    for pieces in [vec![&lines[..]], lines.chunks(7).collect()] {
+        let l = open(&[], &pieces);
+        assert_eq!((l.app.groups[0].tabs.len(), l.rows(0).len()), (1, 400));
+        assert_eq!(l.rows(0)[399].len(), 4);
+        assert!(notices(&l).is_empty(), "{:?}", notices(&l));
+    }
+    let mut out = Vec::new();
+    crate::batch::run_inner(&options(&["--no-tui", "-o", "csv"]), &lines, &mut out).ok().unwrap();
+    assert_eq!(String::from_utf8(out).unwrap().lines().count(), 401);
+}
+
+/// The lines of the next table are rows of the one above until enough of
+/// them are in to tell: then they are taken out, and nothing is said of rows
+/// that do not match.
+#[test]
+fn rows_of_the_next_table_are_taken_out() {
+    let c = cases().into_iter().find(|c| c.name == "netstat -an, the sockets under the connections").unwrap();
+    let mut l = live(&[]);
+    l.feed(&c.lines[..25]);
+    assert_eq!(l.app.groups[0].tabs.len(), 1);
+    assert_eq!(seen(&l).rows.len(), 23, "the lines of the next table are rows for now");
+    l.feed(&c.lines[25..]);
+    l.finish();
+    let s = seen(&l);
+    assert_eq!((s.rows.len(), s.skipped), (20, 8));
+    assert_eq!(l.app.groups[0].tabs.len(), 2);
+    assert!(!notices(&l).iter().any(|n| n.contains("not matching") || n.contains("Switched")), "{:?}", notices(&l));
 }
 
 /// A slow stream gives a line or two before the rest.  What they were taken

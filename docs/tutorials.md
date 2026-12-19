@@ -395,6 +395,28 @@ nless auto-detects the double-space-aligned format. If it doesn't, press `D` and
 - Press `c` and select `RESTARTS`, then press `s` to find pods with the most restarts
 - Press `c` and select `STATUS`, then press `e` and type `Running` to see non-running pods
 
+### Several tables in one output
+
+Some commands print one table under another: `kubectl get all` prints the pods, then the services, then the deployments, each with its own header; `netstat -an` prints the connections and then the UNIX sockets, each under a title.
+
+```bash
+kubectl get all | nless
+```
+
+nless opens each table in a buffer of its own. The first stays in view, and a notice says where it ends:
+
+```
+Table ends at line 4: the table under it is in the buffer “table 2”
+```
+
+A buffer is named by the title above its table (`Active UNIX domain sockets`) or, without one, `table 2`, `table 3`. Press `L` and `H` to move between them, or a buffer's number. To start on another table, name it:
+
+```bash
+kubectl get all | nless --table 2
+```
+
+Each buffer has its own columns, filters and sort. The lines of the other tables are in the first buffer's `~` view, and `D` → `raw` shows the whole output as it was printed. A table ends at a blank line followed by lines that are not laid out like its rows, or at a title over a header of other columns. Up to ten tables of an input are opened.
+
 ---
 
 ## 8. Raw Pager Mode
@@ -1014,6 +1036,18 @@ nless: detected log format: Apache/nginx Combined
 ```
 
 Give `-d` (`-d raw` for the lines as they are, `-d ' '` to split at spaces) to read it another way.
+
+Of an output that holds several tables, batch mode writes the first and says where it ends. `--table` picks another:
+
+```bash
+kubectl get all | nless --no-tui --table 2 -o json
+```
+
+```
+nless: the table ends at line 4: the 4 lines under it are another table, left out (--table 2 reads it)
+```
+
+A number past the last table is an error (`nless: --table 4: the input has 3 tables`) and nothing is written.
 
 ### Interactive pipe mode
 

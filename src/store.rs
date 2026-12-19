@@ -110,6 +110,20 @@ pub struct Table {
     /// it that is not laid out as its rows are (`7 timers listed.`): no line
     /// from there on is a row.
     pub ended: bool,
+    /// The line that names its columns, when another table may start
+    /// under it (not in files read as one).
+    pub header: Option<u32>,
+    /// The line it ended at.
+    pub end: Option<u32>,
+    /// Whether the lines from there on are another table, once that is
+    /// known: they are then no rows of this one that were left out.
+    pub under_table: Option<bool>,
+    /// Lines with a word across the start of a column, in a table read by
+    /// its header: rows with a long value, or where another table starts.
+    /// Looked at once the lines under them are in (`ingest::end_table`).
+    pub suspects: Vec<u32>,
+    /// How many of them may still be read as the start of a table.
+    pub checks: u32,
     after_blank: bool,
 }
 
@@ -142,6 +156,11 @@ impl Table {
             repeat_header: None,
             parsed_to: 0,
             ended: false,
+            header: None,
+            end: None,
+            under_table: None,
+            suspects: Vec::new(),
+            checks: crate::ingest::TABLE_CHECKS,
             after_blank: false,
         }
     }
@@ -201,13 +220,16 @@ impl Table {
         let mut rows_to = to;
         if self.ended {
             rows_to = from;
-        } else if splitter.aligned.is_some() {
+        } else if let Some(columns) = &splitter.aligned {
             for (k, &i) in self.plan[from..to].iter().enumerate() {
                 let line = lines.get(i as usize);
                 let blank = crate::pyfmt::py_strip(line).is_empty();
                 if self.after_blank && !blank && !splitter.laid_out(line) {
-                    (self.ended, rows_to) = (true, from + k);
+                    (self.ended, self.end, rows_to) = (true, Some(i), from + k);
                     break;
+                }
+                if !blank && self.checks > 0 && crate::delimiter::across(line, columns) {
+                    self.suspects.push(i);
                 }
                 self.after_blank = blank;
             }
@@ -242,6 +264,22 @@ impl Table {
         self.rejected.clear();
         self.parsed_to = 0;
         (self.ended, self.after_blank) = (false, false);
+        (self.end, self.under_table) = (None, None);
+        self.suspects.clear();
+        self.checks = crate::ingest::TABLE_CHECKS;
+    }
+
+    /// End the table at `line`: the rows from it on are taken out, and no
+    /// line after it is a row.
+    pub fn end_at(&mut self, line: u32) {
+        let rows = self.row_line.partition_point(|&l| l < line);
+        self.row_line.truncate(rows);
+        self.cells.truncate(rows * self.width);
+        self.rejected.retain(|&(l, _)| l < line);
+        let from = self.plan[..self.parsed_to].partition_point(|&l| l < line);
+        self.rejected.extend(self.plan[from..self.parsed_to].iter().map(|&l| (l, None)));
+        (self.ended, self.end, self.under_table) = (true, Some(line), None);
+        self.suspects.clear();
     }
 
     /// Lines in the plan, parsed or not.

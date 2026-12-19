@@ -44,6 +44,12 @@ fn sample(s: Source<'_>) -> Vec<&str> {
     let (lead, n) = line_ids(s);
     let (d, _, table) = s;
     let plan = &d.tables[table].plan;
+    // (a table that ended is rated by its own lines, as it was read: what
+    // is under it is another table, or a note)
+    let n = match d.tables[table].end {
+        Some(end) => lead.len() + plan.partition_point(|&l| l < end),
+        None => n,
+    };
     let at = |i: usize| d.lines.get(*lead.get(i).unwrap_or_else(|| &plan[i - lead.len()]) as usize);
     if n <= SAMPLE {
         return (0..n).map(at).collect();
@@ -519,7 +525,7 @@ fn first_lines(src: Source) -> (Data, ingest::Parse) {
     p.preamble = map(&p.preamble);
     p.header = p.header.map(|h| at[&h]);
     let old = Table::with_plan(table.splitter.clone(), table.width, map(plan), lines.len());
-    (Data { lines, tables: vec![old] }, p)
+    (Data { lines, tables: vec![old], ..Default::default() }, p)
 }
 
 /// Draw with the preview standing in for the current tab.

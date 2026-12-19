@@ -44,13 +44,24 @@ use crate::types::{
 pub struct Data {
     pub lines: Lines,
     pub tables: Vec<Table>,
+    /// The input has ended: no more lines come.
+    pub done: bool,
+    /// Tables that rows were taken out of, where another table starts
+    /// under them: their views are to be made again.
+    pub cut: Vec<usize>,
 }
 
 impl Data {
     pub fn catch_up(&mut self) {
-        let Data { lines, tables } = self;
-        for t in tables.iter_mut() {
+        let Data { lines, tables, done, cut } = self;
+        for (i, t) in tables.iter_mut().enumerate() {
+            let rows = t.rows();
             t.catch_up(lines);
+            // (rows that were there are gone only if fewer are left: an
+            // end takes them from the last one up)
+            if crate::ingest::end_table(lines, t, *done) && t.rows() < rows {
+                cut.push(i);
+            }
         }
     }
 }
@@ -1494,7 +1505,7 @@ impl Buffer {
         }
         let n = to - from;
         let plan = (0..n as u32).collect();
-        let mut copy = Data { tables: vec![Table::with_plan(t.splitter.clone(), t.width, plan, n)], lines };
+        let mut copy = Data { tables: vec![Table::with_plan(t.splitter.clone(), t.width, plan, n)], lines, ..Default::default() };
         copy.catch_up();
         if copy.tables[0].rows() != n {
             return None;

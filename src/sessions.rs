@@ -850,18 +850,25 @@ fn capture_session(app: &App, name: &str) -> Session {
     let groups = (0..app.groups.len())
         .map(|gi| {
             let g = &app.groups[gi];
+            // the tabs of the tables under the first are not saved, nor
+            // those made from them: a tab is made again as a view of the
+            // first table.  They open by themselves when the input is read
+            let start = g.tabs.first().map(|t| t.parse.start);
+            let kept = |t: &&Tab| Some(t.parse.start) == start;
+            let cur = g.tabs.get(g.cur).filter(kept).map_or(0, |_| g.tabs[..g.cur].iter().filter(kept).count());
             SessionGroup {
                 name: g.name.clone(),
                 data_source: data_source(app, gi),
                 buffers: g
                     .tabs
                     .iter()
+                    .filter(kept)
                     .map(|t| {
                         let st = &app.streams[t.stream];
                         capture_tab(t, &st.data, st.merged)
                     })
                     .collect(),
-                active_buffer_idx: g.cur as i64,
+                active_buffer_idx: cur as i64,
             }
         })
         .collect();

@@ -22,6 +22,8 @@ A tab holds no copy of the rows. It is a query over a table, so opening a filter
 
 `ingest.rs` decides which lines are data: it finds the delimiter (`delimiter.rs`, `logformats.rs`), the header and any lines before it, counts the lines that don't fit, and changes the delimiter when a better one turns out to fit.
 
+An input can hold several tables, one under another. A table read by its header ends at a blank line followed by lines that do not fit its columns, or at a title over a header of other columns (`table_under`); `Data::catch_up` applies the end as lines arrive, and `App::end_tables` opens a tab (a buffer, in the app's words) that starts there. On a stream the lines of the next table are rows of the one above until fifteen of them are in, then they are taken out: rows are never held back. Only the first lines that could start a table are looked at closely (`TABLE_CHECKS`), so a table of rows that do not fit their columns costs no more than one that does.
+
 ## A tab's rows
 
 The rows a tab shows are always the result of these steps, in this order:

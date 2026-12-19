@@ -53,6 +53,10 @@ pub struct Args {
     /// Skip the TUI — apply transforms and write to stdout
     #[arg(long = "no-tui")]
     pub no_tui: bool,
+    /// Of an output that holds several tables (kubectl get all), read the
+    /// Nth: with --no-tui the one written, in the TUI the buffer shown first
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub table: Option<u32>,
     /// Force TUI mode even when stdout is piped with transforms
     #[arg(long)]
     pub tui: bool,

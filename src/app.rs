@@ -56,7 +56,14 @@ pub struct Stream {
     pub joined: Option<crate::joined::Feed>,
     /// The stream those lines are in.
     pub input: Option<usize>,
+    /// Lines a table of the stream ended at with another table under it,
+    /// which was opened in a tab or left out ([`App::end_tables`]).
+    pub tables_at: Vec<usize>,
 }
+
+/// The tables one input is opened as, at most: what prints one after
+/// another without end (`top -b`) does not fill the tab bar.
+pub const MAX_TABLES: usize = 10;
 
 #[derive(Clone, Debug)]
 pub struct Search {
@@ -621,6 +628,7 @@ impl App {
             started: Instant::now(),
             joined: None,
             input: None,
+            tables_at: vec![],
         });
         self.streams.len() - 1
     }
@@ -851,7 +859,9 @@ impl App {
             if arrived == 0 && !any {
                 continue;
             }
+            st.data.done = st.done;
             st.data.catch_up();
+            self.end_tables(si);
             self.feed_unparsed(si);
             let st = &mut self.streams[si];
             let quiet = arrived < 4096 || st.done;
@@ -945,6 +955,101 @@ impl App {
         true
     }
 
+    /// End each table of the stream where another one starts under it, and
+    /// open that one in a tab of its own (`kubectl get all`, `netstat -an`).
+    ///
+    /// A line that does not fit the columns is shown as a row when it
+    /// arrives, as a long value makes one; it is taken out again when the
+    /// lines under it show that a table started there.
+    fn end_tables(&mut self, si: usize) {
+        let now = input::now();
+        for table in std::mem::take(&mut self.streams[si].data.cut) {
+            self.rebuild_views(si, table);
+        }
+        let mut seen: Vec<usize> = vec![];
+        for gi in 0..self.groups.len() {
+            // (a tab opened here is looked at in turn: a third table under the second)
+            let mut ti = 0;
+            while ti < self.groups[gi].tabs.len() {
+                let t = &self.groups[gi].tabs[ti];
+                ti += 1;
+                let Some(b) = t.buf.as_ref() else { continue };
+                let table = b.table;
+                if t.stream != si || seen.contains(&table) {
+                    continue;
+                }
+                seen.push(table);
+                let (tailing, merged) = (t.tailing, t.parse.merged);
+                let st = &mut self.streams[si];
+                let done = st.done;
+                let tb = &st.data.tables[table];
+                let Some(end) = tb.end.map(|e| e as usize) else { continue };
+                if tb.under_table.is_some() || !tb.suspects.is_empty() {
+                    continue;
+                }
+                let lines = &st.data.lines;
+                let title = match ingest::below(|k| lines.get(k), lines.len(), end, done || merged) {
+                    ingest::Below::Wait => continue,
+                    ingest::Below::Table(title) if !merged => title,
+                    _ => {
+                        st.data.tables[table].under_table = Some(false);
+                        continue;
+                    }
+                };
+                st.data.tables[table].under_table = Some(true);
+                // (once: a tab that was closed stays closed)
+                if st.tables_at.contains(&end) {
+                    continue;
+                }
+                st.tables_at.push(end);
+                let nth = st.tables_at.len() + 1;
+                let last = ingest::last_line(|k| lines.get(k), end);
+                if nth > MAX_TABLES {
+                    if nth == MAX_TABLES + 1 {
+                        self.notify(
+                            format!("Table ends at line {last}: the tables under it are left out ({MAX_TABLES} are open). D → raw shows every line."),
+                            Severity::Info,
+                        );
+                    }
+                    continue;
+                }
+                let titled = title.is_some();
+                let name = title.map_or_else(|| format!("table {nth}"), |t| ingest::short_title(&t));
+                self.notify(
+                    format!("Table ends at line {last}: the table under it is in the buffer “{name}”"),
+                    Severity::Info,
+                );
+                let pane = self.alloc_pane();
+                let mut t = Tab::new_pub(pane, name, si, end, false);
+                (t.tailing, t.parse.titled) = (tailing, titled);
+                self.groups[gi].tabs.push(t);
+                let at = self.groups[gi].tabs.len() - 1;
+                self.setup_tab(gi, at, now);
+                // --table: the one to show first
+                if self.opts.args.table == Some(nth as u32) {
+                    self.groups[gi].cur = at;
+                }
+            }
+        }
+    }
+
+    /// Make every view of a table again: rows were taken out of it.
+    fn rebuild_views(&mut self, si: usize, table: usize) {
+        let data = &self.streams[si].data;
+        let rows = data.tables[table].rows() as u32;
+        for t in self.groups.iter_mut().flat_map(|g| &mut g.tabs) {
+            let Some(b) = t.buf.as_mut().filter(|b| b.table == table) else { continue };
+            if t.stream != si {
+                continue;
+            }
+            b.rebuild(data);
+            t.widths_valid = false;
+            t.fresh_since = t.fresh_since.map(|f| f.min(rows));
+            let last = t.rows().saturating_sub(1);
+            t.row = if t.tailing { last } else { t.row.min(last) };
+        }
+    }
+
     /// Take in the lines that have arrived and bring every view up to
     /// date, without reading the channel.
     pub fn settle(&mut self) {
@@ -960,7 +1065,9 @@ impl App {
                 continue;
             }
             self.streams[si].arrived = 0;
+            self.streams[si].data.done = self.streams[si].done;
             self.streams[si].data.catch_up();
+            self.end_tables(si);
             self.feed_unparsed(si);
             for gi in 0..self.groups.len() {
                 for ti in 0..self.groups[gi].tabs.len() {
