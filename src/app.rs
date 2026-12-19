@@ -1944,6 +1944,11 @@ impl App {
                     self.dirty = true;
                 }
             }
+            // widths that the twice-a-second limit left unmeasured are measured
+            // once it has passed, also when nothing else asks for a frame
+            if !self.dirty && self.cur_tab().is_some_and(|t| !t.widths_valid && t.buf.is_some() && t.widths_at.elapsed() >= Duration::from_millis(500)) {
+                self.dirty = true;
+            }
             if self.dirty && last_draw.elapsed() >= Duration::from_millis(16) {
                 self.ensure_widths();
                 let (gi, ti) = (self.cur_group, self.groups[self.cur_group].cur);
