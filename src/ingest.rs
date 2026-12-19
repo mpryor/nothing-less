@@ -482,6 +482,18 @@ fn warn_mismatch_once(p: &mut Parse, count: usize, notes: &mut Notes) {
     ));
 }
 
+/// How many lines stand above a table: those `d` does not split, when it
+/// splits most of the lines below them alike.
+fn title_lines(ids: &[u32], lines: &crate::store::Lines, d: &Delimiter) -> usize {
+    let sp = Splitter::new(d.clone());
+    let width = |i: &u32| sp.split(lines.get(*i as usize)).map_or(0, |c| c.len());
+    let Some(k) = ids.iter().take(200).position(|i| width(i) > 1) else { return 0 };
+    let below = &ids[k..ids.len().min(k + 15)];
+    let widths: Vec<usize> = below.iter().map(width).collect();
+    let alike = widths.iter().filter(|&&n| n == widths[0]).count();
+    if alike > 1 && alike * 2 > below.len() { k } else { 0 }
+}
+
 /// `switch_delimiter` (§12.8): a new table and buffer for `value`.
 /// The caller replaces the tab's buffer; the query is cleared.
 pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &str, notes: &mut Notes) -> Option<Buffer> {
@@ -560,15 +572,17 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
             plan = cands[k..].to_vec();
         }
         _ => {
-            if prev_headerless {
-                // the first data line becomes the header
-                if plan.is_empty() {
-                    return None;
-                }
-                header = plan.remove(0);
+            let mut cands = plan;
+            if !(prev_headerless && cands.contains(&header)) {
+                cands.retain(|&x| x != header);
+                cands.insert(0, header);
             }
+            // the first line is the header, below any title lines
+            let k = title_lines(&cands, lines, &new);
+            p.preamble.extend_from_slice(&cands[..k]);
+            header = cands[k];
             names = first_line_columns(&sp, lines.get(header as usize));
-            plan.retain(|&x| x != header);
+            plan = cands.split_off(k + 1);
         }
     }
     sp = data_splitter(sp, names.len());

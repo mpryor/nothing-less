@@ -25,6 +25,7 @@ sessions, views and recipes are the same as before.
 ### Fix
 
 - detect columns separated by two or more spaces as such (`space+`) also when a single space would split the first lines alike, so a value with a space further down stays in one cell
+- take the first line of the table, not a title above it, as the header when switching the delimiter with `D` or `P`
 - read pretty-printed JSON when switching a raw view to `json` with `D` or `P`
 - keep a delimiter chosen with `D` or `P` while the first lines are still coming in
 - show the columns that `d` splits raw lines into

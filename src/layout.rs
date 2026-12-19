@@ -100,7 +100,8 @@ fn delimiter_confidence(d: &Delimiter, lines: &[&str], inferred: &Delimiter) -> 
 /// Every plain delimiter as (typed, delimiter, confidence).
 fn rated_delimiters(src: Source, lines: &[&str], inferred: &Delimiter) -> Vec<(&'static str, Delimiter, f64)> {
     let spread_json = crate::joined::preview(src.1, &src.0.tables[src.2], &src.0.lines).is_some();
-    [",", "\\t", "space", "space+", "|", ";", ":", "json", "raw"]
+    // space+ first: of two that split alike it says more
+    [",", "\\t", "space+", "space", "|", ";", ":", "json", "raw"]
         .into_iter()
         .filter_map(|v| Some((v, ingest::parse_delimiter_input(v).ok()?)))
         .map(|(v, d)| {

@@ -838,6 +838,26 @@ mod streaming {
         assert!(p.input.description(0).unwrap().contains('%'));
     }
 
+    /// Title lines do not name the columns when a raw tab is split, and none
+    /// of the lines is lost on the way back.
+    #[test]
+    fn lines_above_a_table_are_not_its_header() {
+        let mut l = live(&["--raw"]);
+        l.feed(&["Title", "Title", "a  b  c", "1  2  3", "4  5  6"]);
+        for d in ["space+", "space", "raw", "space+"] {
+            crate::actions::switch_delimiter(&mut l.app, d);
+            let t = l.app.cur_tab().unwrap();
+            let b = t.buf.as_ref().unwrap();
+            let want = if d == "raw" { (1, 5, 0) } else { (3, 2, 2) };
+            assert_eq!((b.visible().len(), b.len(), t.parse.preamble.len()), want, "{d}");
+        }
+        // prose that splits by accident keeps its first line
+        let mut l = live(&["--raw"]);
+        l.feed(&["Title", "a, b", "c", "d", "e"]);
+        crate::actions::switch_delimiter(&mut l.app, ",");
+        assert!(l.app.cur_tab().unwrap().parse.preamble.is_empty());
+    }
+
     /// `D` json on a raw tab reads a document spread over many lines, keeps
     /// up with more of it, and `raw` gives the lines back.
     #[test]
