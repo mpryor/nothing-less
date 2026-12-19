@@ -1198,6 +1198,445 @@ mod tests {
         assert!(f.is_match(s[1]));
     }
 
+    /// What a built-in format reads from a line of its kind.
+    #[test]
+    fn each_builtin_reads_its_own_lines() {
+        let cases: &[(&str, &str, &[(&str, &str)])] = &[
+            (
+                "Apache/nginx Common",
+                r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326"#,
+                &[("ip", "127.0.0.1"), ("user", "frank"), ("method", "GET"), ("status", "200"), ("size", "2326")],
+            ),
+            (
+                "Syslog (RFC 5424)",
+                "<165>1 2023-08-24T05:14:15.000003-07:00 myhost myapp 1234 ID47 - This is a message",
+                &[("priority", "165"), ("version", "1"), ("host", "myhost"), ("app", "myapp"), ("message", "This is a message")],
+            ),
+            (
+                "NGINX Error",
+                "2024/01/15 14:23:01 [error] 12345#0: *67890 upstream timed out",
+                &[("level", "error"), ("pid", "12345"), ("tid", "0")],
+            ),
+            (
+                "AWS CloudWatch/Lambda",
+                "2024-01-15T14:23:01.123Z\td4c3b2a1-e5f6-7890-abcd-ef1234567890\tINFO\tProcessing request",
+                &[("level", "INFO"), ("request_id", "d4c3b2a1-e5f6-7890-abcd-ef1234567890"), ("message", "Processing request")],
+            ),
+            (
+                "Syslog (RFC 3164)",
+                "Jan  5 14:23:01 myhost sshd[12345]: Accepted publickey for user",
+                &[("host", "myhost"), ("process", "sshd"), ("pid", "12345"), ("message", "Accepted publickey for user")],
+            ),
+            (
+                "Syslog (RFC 3164)",
+                "Jan  5 14:23:01 myhost kernel: some kernel message",
+                &[("process", "kernel"), ("pid", ""), ("message", "some kernel message")],
+            ),
+            (
+                "ISO 8601 + Level + Logger",
+                "2024-01-15 14:23:01,123 INFO com.example.Main Starting application",
+                &[("level", "INFO"), ("logger", "com.example.Main"), ("message", "Starting application")],
+            ),
+            (
+                "ISO 8601 + Level",
+                "2024-01-15T14:23:01 INFO Server started on port 8080",
+                &[("level", "INFO"), ("message", "Server started on port 8080")],
+            ),
+            (
+                "Bracket Timestamp + Level",
+                "[2024-01-15 14:23:01] [INFO] Application started",
+                &[("level", "INFO"), ("message", "Application started")],
+            ),
+            (
+                "Spring Boot / Logback",
+                "2024-01-15T14:23:01.123+00:00  INFO 12345 --- [main] c.e.demo.MyApp                : Starting MyApp",
+                &[("level", "INFO"), ("pid", "12345"), ("thread", "main"), ("logger", "c.e.demo.MyApp"), ("message", "Starting MyApp")],
+            ),
+            (
+                "Spring Boot / Logback",
+                "2024-01-15T14:23:01.123+00:00  INFO 12345 --- [           main] c.e.demo.MyApp : Starting MyApp",
+                &[("thread", "main"), ("message", "Starting MyApp")],
+            ),
+            (
+                "Go Log",
+                "2024/01/15 14:23:01 Starting server on :8080",
+                &[("timestamp", "2024/01/15 14:23:01"), ("message", "Starting server on :8080")],
+            ),
+            (
+                "Logrus / slog Text",
+                r#"time="2024-01-15T14:23:01Z" level=info msg="Server started" port=8080"#,
+                &[("level", "info"), ("message", "Server started")],
+            ),
+            ("Elixir Logger", "14:23:01.123 [info] Running MyApp.Endpoint", &[("level", "info"), ("message", "Running MyApp.Endpoint")]),
+            ("Elixir Logger", "2024-01-15 14:23:01.123 [warning] Something happened", &[("level", "warning"), ("message", "Something happened")]),
+            (
+                "Ruby/Rails Logger",
+                "I, [2024-01-15T14:23:01.123456 #12345]  INFO -- app: Started GET /users",
+                &[("severity_char", "I"), ("pid", "12345"), ("level", "INFO"), ("progname", "app"), ("message", "Started GET /users")],
+            ),
+            (
+                "Laravel / Monolog",
+                r#"[2024-01-15 14:23:01] production.ERROR: Something failed {"exception":"RuntimeException"} []"#,
+                &[("channel", "production"), ("level", "ERROR")],
+            ),
+            (
+                "Rust env_logger",
+                "[2024-01-15T14:23:01Z INFO  myapp::server] Listening on 0.0.0.0:8080",
+                &[("level", "INFO"), ("target", "myapp::server"), ("message", "Listening on 0.0.0.0:8080")],
+            ),
+            (
+                ".NET Core Logger",
+                "info: Microsoft.Hosting.Lifetime[14] Now listening on: https://localhost:5001",
+                &[("level", "info"), ("category", "Microsoft.Hosting.Lifetime"), ("event_id", "14")],
+            ),
+            (
+                "Python Logging Default",
+                "WARNING:root:some warning message",
+                &[("level", "WARNING"), ("logger", "root"), ("message", "some warning message")],
+            ),
+            (
+                "Python Logging Dash",
+                "2024-01-15 14:23:01,123 - myapp.module - INFO - Processing request",
+                &[("level", "INFO"), ("logger", "myapp.module"), ("message", "Processing request")],
+            ),
+        ];
+        for (name, line, want) in cases {
+            let f = LOG_FORMATS.iter().find(|f| f.name == *name).unwrap_or_else(|| panic!("no format {name}"));
+            let caps = f.anchored.captures(line).unwrap().unwrap_or_else(|| panic!("{name} does not match {line}"));
+            for (group, value) in *want {
+                let got = caps.name(group).map_or("", |m| m.as_str().trim());
+                assert_eq!(got, *value, "{name}: {group} of {line}");
+            }
+        }
+        // every format has a line here, but the ones of the tests above
+        let covered: std::collections::HashSet<&str> = cases.iter().map(|c| c.0).collect();
+        let left: Vec<&str> =
+            LOG_FORMATS.iter().map(|f| f.name.as_str()).filter(|n| !covered.contains(n) && !n.starts_with("HAProxy")).collect();
+        assert_eq!(left, ["Apache/nginx Combined"]);
+    }
+
+    /// Which format a few lines of each kind are taken for.
+    #[test]
+    fn a_sample_is_taken_for_its_format() {
+        let top = |lines: &[&str]| detect_log_formats_with(&[], lines, 0.6).first().map(|(f, _)| f.name.clone()).unwrap_or_default();
+        let samples: &[(&str, &[&str])] = &[
+            (
+                "Syslog (RFC 3164)",
+                &[
+                    "Jan  5 14:23:01 myhost sshd[12345]: Accepted publickey",
+                    "Jan  5 14:23:02 myhost sshd[12345]: pam_unix session opened",
+                    "Jan  5 14:23:03 myhost cron[999]: (root) CMD (/usr/bin/foo)",
+                    "Jan  5 14:24:00 myhost kernel: some kernel message",
+                ],
+            ),
+            (
+                "Syslog (RFC 5424)",
+                &[
+                    "<165>1 2023-08-24T05:14:15.000003-07:00 myhost myapp 1234 ID47 - one",
+                    "<165>1 2023-08-24T05:14:16.000003-07:00 myhost myapp 1234 ID48 - two",
+                    "<34>1 2023-08-24T05:14:17.000003-07:00 myhost su - ID49 - three",
+                ],
+            ),
+            (
+                "Apache/nginx Combined",
+                &[
+                    r#"93.180.71.3 - - [17/May/2015:08:05:32 +0000] "GET /downloads/product_1 HTTP/1.1" 304 0 "-" "Debian APT-HTTP/1.3""#,
+                    r#"93.180.71.3 - - [17/May/2015:08:05:23 +0000] "GET /downloads/product_2 HTTP/1.1" 200 490 "-" "Debian APT-HTTP/1.3""#,
+                    r#"80.91.33.133 - - [17/May/2015:08:05:24 +0000] "GET /downloads/product_1 HTTP/1.1" 304 0 "-" "Debian APT-HTTP/1.3""#,
+                ],
+            ),
+            (
+                "Apache/nginx Common",
+                &[
+                    r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" 200 2326"#,
+                    r#"127.0.0.1 - - [10/Oct/2000:13:55:37 -0700] "GET /b.gif HTTP/1.0" 404 0"#,
+                    r#"127.0.0.2 - - [10/Oct/2000:13:55:38 -0700] "POST /c HTTP/1.0" 500 12"#,
+                ],
+            ),
+            (
+                "NGINX Error",
+                &[
+                    "2024/01/15 14:23:01 [error] 12345#0: *67890 upstream timed out",
+                    "2024/01/15 14:23:02 [warn] 12345#0: *67891 buffered to a temporary file",
+                    "2024/01/15 14:23:03 [error] 12346#1: *67892 connect() failed",
+                ],
+            ),
+            (
+                "AWS CloudWatch/Lambda",
+                &[
+                    "2024-01-15T14:23:01.123Z\td4c3b2a1-e5f6-7890-abcd-ef1234567890\tINFO\tProcessing request",
+                    "2024-01-15T14:23:02.456Z\ta1b2c3d4-e5f6-7890-abcd-ef1234567890\tDEBUG\tLoading config",
+                    "2024-01-15T14:23:03.789Z\tb2c3d4e5-f6a7-8901-bcde-f12345678901\tWARN\tSlow query detected",
+                ],
+            ),
+            (
+                "ISO 8601 + Level",
+                &["2024-01-15T14:23:01 INFO Server started", "2024-01-15T14:23:02 DEBUG Loading config", "2024-01-15T14:23:03 WARN Low memory"],
+            ),
+            (
+                "ISO 8601 + Level + Logger",
+                &[
+                    "2024-01-15 14:23:01,123 INFO com.example.Main Starting application",
+                    "2024-01-15 14:23:02,456 DEBUG com.example.DB Loading config",
+                    "2024-01-15 14:23:03,789 WARN com.example.Cache Memory low",
+                ],
+            ),
+            (
+                "Bracket Timestamp + Level",
+                &[
+                    "[2024-01-15 14:23:01] [INFO] Application started",
+                    "[2024-01-15 14:23:02] [DEBUG] Loading modules",
+                    "[2024-01-15 14:23:03] [ERROR] Worker died",
+                ],
+            ),
+            (
+                "Go Log",
+                &["2024/01/15 14:23:01 Starting server on :8080", "2024/01/15 14:23:02 Listening", "2024/01/15 14:23:03 Shutting down"],
+            ),
+            (
+                "Logrus / slog Text",
+                &[
+                    r#"time="2024-01-15T14:23:01Z" level=info msg="Server started" port=8080"#,
+                    r#"time="2024-01-15T14:23:02Z" level=warning msg="Slow request" ms=900"#,
+                    r#"time="2024-01-15T14:23:03Z" level=error msg="Request failed""#,
+                ],
+            ),
+            (
+                "Elixir Logger",
+                &["14:23:01.123 [info] Running MyApp.Endpoint", "14:23:01.456 [debug] Processing with PageController", "14:23:02.001 [error] Timed out"],
+            ),
+            (
+                "Ruby/Rails Logger",
+                &[
+                    "I, [2024-01-15T14:23:01.123456 #12345]  INFO -- app: Started GET /users",
+                    "I, [2024-01-15T14:23:01.234567 #12345]  INFO -- app: Processing by UsersController#index",
+                    "I, [2024-01-15T14:23:01.345678 #12345]  INFO -- app: Completed 200 OK in 15ms",
+                ],
+            ),
+            (
+                "Laravel / Monolog",
+                &[
+                    "[2024-01-15 14:23:01] production.ERROR: Something failed {} []",
+                    "[2024-01-15 14:23:02] production.INFO: Request processed {} []",
+                    "[2024-01-15 14:23:03] production.WARNING: Slow query {} []",
+                ],
+            ),
+            (
+                "Rust env_logger",
+                &[
+                    "[2024-01-15T14:23:01Z INFO  myapp::server] Listening on 0.0.0.0:8080",
+                    "[2024-01-15T14:23:01Z DEBUG myapp::db] Connected to database",
+                    "[2024-01-15T14:23:02Z WARN  myapp::cache] Cache miss for key=abc",
+                ],
+            ),
+            (
+                ".NET Core Logger",
+                &[
+                    "info: Microsoft.Hosting.Lifetime[14] Now listening on: https://localhost:5001",
+                    "info: Microsoft.Hosting.Lifetime[0] Application started",
+                    "warn: Microsoft.EntityFrameworkCore[20503] Query took too long",
+                ],
+            ),
+            (
+                "Spring Boot / Logback",
+                &[
+                    "2024-01-15T14:23:01.123+00:00  INFO 12345 --- [main] c.e.demo.MyApp                : Starting",
+                    "2024-01-15T14:23:01.456+00:00  INFO 12345 --- [main] c.e.demo.MyApp                : Started",
+                    "2024-01-15T14:23:02.789+00:00 DEBUG 12345 --- [http-nio-8080-exec-1] c.e.demo.Controller : Request received",
+                ],
+            ),
+            ("Python Logging Default", &["WARNING:root:something happened", "INFO:myapp:started", "ERROR:myapp.db:connection failed"]),
+            (
+                "Python Logging Dash",
+                &[
+                    "2024-01-15 14:23:01,123 - myapp.module - INFO - Processing request",
+                    "2024-01-15 14:23:02,456 - myapp.module - DEBUG - Cache hit",
+                    "2024-01-15 14:23:03,789 - myapp.db - ERROR - Connection failed",
+                ],
+            ),
+            // no logs
+            ("", &["name,age,city", "Alice,30,NYC", "Bob,25,LA"]),
+            ("", &[]),
+            ("", &["", "  ", ""]),
+        ];
+        for (want, lines) in samples {
+            assert_eq!(top(lines), *want, "{lines:?}");
+        }
+    }
+
+    /// Lines that are no logs may stand among the logs: up to four in ten.
+    #[test]
+    fn some_noise_is_allowed() {
+        let sample = |logs: usize, noise: usize| -> Vec<String> {
+            let logs = (0..logs).map(|i| format!("2024-01-15T14:23:0{i} INFO msg{i}"));
+            logs.chain((0..noise).map(|i| format!("random noise {i}"))).collect()
+        };
+        let top = |s: &[String]| detect_log_formats_with(&[], s, 0.6).first().map(|(f, r)| (f.name.clone(), *r));
+        let clean = top(&sample(7, 0)).unwrap();
+        let noisy = top(&sample(7, 3)).unwrap();
+        assert_eq!(noisy.0, "ISO 8601 + Level");
+        // 7 of 10 lines: 30 less than all of them
+        assert!((clean.1 - noisy.1 - 30.0).abs() < 1e-9, "{clean:?} {noisy:?}");
+        assert_eq!(top(&sample(6, 4)).unwrap().0, "ISO 8601 + Level");
+        assert_eq!(top(&sample(5, 4)), None);
+        assert_eq!(top(&sample(2, 5)), None);
+        // blank lines are not counted
+        let mut blanks = sample(2, 0);
+        blanks.extend(["".to_string(), "   ".to_string(), "".to_string()]);
+        assert_eq!(top(&blanks).unwrap(), top(&sample(2, 0)).unwrap());
+    }
+
+    #[test]
+    fn candidates_are_listed_best_first() {
+        let lines = [
+            "2024-01-15 14:23:01,123 INFO com.example.Main Starting application",
+            "2024-01-15 14:23:02,456 DEBUG com.example.DB Loading config",
+            "2024-01-15 14:23:03,789 WARN com.example.Cache Memory low",
+        ];
+        let c = detect_log_formats_with(&[], &lines, 0.6);
+        assert_eq!(names(&c), ["ISO 8601 + Level + Logger", "ISO 8601 + Level"]);
+        assert!(c.is_sorted_by(|a, b| a.1 >= b.1));
+    }
+
+    /// The group `name` of `line` under the pattern inferred from `lines`.
+    fn inferred(lines: &[&str], line: &str, name: &str) -> String {
+        let f = infer_log_pattern(lines).unwrap_or_else(|| panic!("nothing inferred from {lines:?}"));
+        let caps = f.anchored.captures(line).unwrap().unwrap_or_else(|| panic!("{} does not match {line}", f.pattern));
+        caps.name(name).unwrap_or_else(|| panic!("no group {name} in {}", f.pattern)).as_str().to_string()
+    }
+
+    #[test]
+    fn infer_tab_separated() {
+        let s = [
+            "2024-01-15T14:23:01.123Z\td4c3b2a1-e5f6-7890-abcd-ef1234567890\tINFO\tProcessing request",
+            "2024-01-15T14:23:02.456Z\ta1b2c3d4-e5f6-7890-abcd-ef1234567890\tDEBUG\tLoading config",
+            "2024-01-15T14:23:03.789Z\tb2c3d4e5-f6a7-8901-bcde-f12345678901\tWARN\tSlow query detected",
+        ];
+        assert_eq!(detect_separator(&s), "\t");
+        assert_eq!(infer_log_pattern(&s).unwrap().column_names(), ["timestamp", "request_id", "level", "message"]);
+        assert_eq!(inferred(&s, s[0], "timestamp"), "2024-01-15T14:23:01.123Z");
+        assert_eq!(inferred(&s, s[0], "request_id"), "d4c3b2a1-e5f6-7890-abcd-ef1234567890");
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        assert_eq!(inferred(&s, s[2], "message"), "Slow query detected");
+    }
+
+    /// A message before the fields: the fields are read from the right.
+    #[test]
+    fn infer_pipes_with_the_message_first() {
+        let s = [
+            "Processing request | INFO | com.app.Server | 2026-03-15 18:14:00,950 | 10.0.0.5",
+            "User logged in | DEBUG | com.app.Auth | 2026-03-15 18:14:01,123 | 10.0.0.6",
+            "Database query slow | WARN | com.app.DB | 2026-03-15 18:14:02,456 | 10.0.0.7",
+            "Connection refused | ERROR | com.app.Net | 2026-03-15 18:14:03,789 | 10.0.0.8",
+            "Cache miss detected | INFO | com.app.Cache | 2026-03-15 18:14:04,012 | 10.0.0.9",
+        ];
+        assert_eq!(detect_separator(&s[..3]), " | ");
+        assert_eq!(infer_log_pattern(&s).unwrap().column_names(), ["message", "level", "logger", "timestamp", "ip"]);
+        assert_eq!(inferred(&s, s[0], "message"), "Processing request");
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        assert_eq!(inferred(&s, s[0], "logger"), "com.app.Server");
+        assert_eq!(inferred(&s, s[0], "timestamp"), "2026-03-15 18:14:00,950");
+        assert_eq!(inferred(&s, s[4], "ip"), "10.0.0.9");
+    }
+
+    /// The usual order is read from the left, with the message last.
+    #[test]
+    fn infer_keeps_the_message_last() {
+        let s = [
+            "2024-01-15 14:23:01 INFO Starting server on port 8080",
+            "2024-01-15 14:23:02 DEBUG Loading configuration from /etc/app.conf",
+            "2024-01-15 14:23:03 WARN Memory usage above threshold",
+            "2024-01-15 14:23:04 ERROR Connection refused to database",
+        ];
+        assert_eq!(detect_separator(&s), " ");
+        assert_eq!(inferred(&s, s[0], "message"), "Starting server on port 8080");
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        assert_eq!(inferred(&s, s[0], "timestamp"), "2024-01-15 14:23:01");
+    }
+
+    #[test]
+    fn infer_names_brackets_by_what_is_in_them() {
+        let s = [
+            "[2024-01-15 14:23:01] INFO Application started successfully",
+            "[2024-01-15 14:23:02] DEBUG Loading module configuration",
+            "[2024-01-15 14:23:03] WARN Deprecated API call detected",
+            "[2024-01-15 14:23:04] ERROR Unhandled exception in worker",
+        ];
+        assert_eq!(inferred(&s, s[0], "timestamp"), "2024-01-15 14:23:01");
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        let s = [
+            "2024-01-15 14:23:01 INFO [main-thread-1] Starting application",
+            "2024-01-15 14:23:02 DEBUG [pool-worker-3] Processing task",
+            "2024-01-15 14:23:03 WARN [main-thread-1] High memory usage",
+            "2024-01-15 14:23:04 ERROR [pool-worker-5] Task failed",
+        ];
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        assert_eq!(inferred(&s, s[1], "thread"), "pool-worker-3");
+        assert_eq!(inferred(&s, s[1], "message"), "Processing task");
+    }
+
+    #[test]
+    fn infer_names_addresses_and_requests() {
+        let s = [
+            "2024-01-15 14:23:01 192.168.1.1 INFO GET /api/users 200",
+            "2024-01-15 14:23:02 10.0.0.5 DEBUG GET /api/health 200",
+            "2024-01-15 14:23:03 172.16.0.1 WARN POST /api/data 429",
+            "2024-01-15 14:23:04 192.168.1.1 ERROR DELETE /api/old 500",
+        ];
+        assert_eq!(inferred(&s, s[0], "ip"), "192.168.1.1");
+        assert_eq!(inferred(&s, s[2], "level"), "WARN");
+        let s = [
+            r#"2024-01-15 14:23:01 INFO "GET /api/users HTTP/1.1" 200"#,
+            r#"2024-01-15 14:23:02 DEBUG "POST /api/data HTTP/1.1" 201"#,
+            r#"2024-01-15 14:23:03 WARN "GET /api/health HTTP/1.1" 429"#,
+            r#"2024-01-15 14:23:04 ERROR "DELETE /api/old HTTP/1.1" 500"#,
+        ];
+        assert_eq!(inferred(&s, s[0], "request"), "GET /api/users HTTP/1.1");
+    }
+
+    /// One line that is no log does not stand in the way, most of them do.
+    #[test]
+    fn infer_needs_most_lines_to_fit() {
+        let mut s = vec!["--- Application starting ---"];
+        s.extend([
+            "2024-01-15 14:23:01 INFO Server started on port 8080",
+            "2024-01-15 14:23:02 DEBUG Loading configuration",
+            "2024-01-15 14:23:03 WARN Memory above threshold",
+            "2024-01-15 14:23:04 ERROR Connection refused",
+            "2024-01-15 14:23:05 INFO Request handled OK",
+            "2024-01-15 14:23:06 DEBUG Processing complete",
+            "2024-01-15 14:23:07 INFO Shutdown initiated",
+        ]);
+        assert_eq!(infer_log_pattern(&s).unwrap().column_names(), ["timestamp", "level", "message"]);
+        assert_eq!(inferred(&s, s[1], "message"), "Server started on port 8080");
+        let noise = ["2024-01-15 14:23:01 INFO msg1", "random noise alpha", "random noise beta", "random noise gamma", "random noise delta"];
+        assert!(infer_log_pattern(&noise).is_none());
+    }
+
+    /// What `infer_log_pattern` calls each kind of token.
+    #[test]
+    fn infer_names_each_kind_of_token() {
+        let names = |lines: &[&str]| infer_log_pattern(lines).map(|f| f.column_names()).unwrap_or_default();
+        let a = [
+            "<34> 2024-01-15 #101 GET /api/users 12ms user=bob 200 done here",
+            "<35> 2024-01-16 #102 POST /api/data 7ms user=amy 201 made it",
+            "<36> 2024-01-17 #103 GET /api/x 150ms user=cy 404 not there",
+        ];
+        assert_eq!(names(&a), ["priority", "date", "pid", "method", "path", "duration", "user", "status", "message"]);
+        assert_eq!(inferred(&a, a[2], "duration"), "150ms");
+        assert_eq!(inferred(&a, a[2], "user"), "cy");
+        let b = [
+            "14:23:01 [web] [INFO] [worker-1] com.app.Main started up fine",
+            "14:23:02 [db] [WARN] [worker-2] com.app.Db slow query seen",
+            "14:23:03 [web] [ERROR] [worker-1] com.app.Net gave up now",
+        ];
+        assert_eq!(names(&b), ["time", "tag", "level", "thread", "logger", "message"]);
+        assert_eq!(inferred(&b, b[1], "tag"), "db");
+        let c = ["I 12345 7 started the job", "W 12346 12 job is slow", "E 12347 3 job failed"];
+        assert_eq!(names(&c), ["severity", "number1", "number2", "message"]);
+        assert_eq!(inferred(&c, c[1], "number2"), "12");
+    }
+
     #[test]
     fn infer_needs_three_lines() {
         assert!(infer_log_pattern(&["a b", "c d"]).is_none());

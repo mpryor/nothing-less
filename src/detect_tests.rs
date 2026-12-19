@@ -61,9 +61,6 @@ impl Case {
         matches!(self.delim, "raw" | "json")
     }
 
-    fn blank(&self) -> usize {
-        if self.delim == "raw" { 0 } else { self.lines.iter().skip(self.above).filter(|l| l.trim().is_empty()).count() }
-    }
 }
 
 const ABC: &[&str] = &["a", "b", "c"];
@@ -168,8 +165,235 @@ fn cases() -> Vec<Case> {
         raw("title, two rows", "Report\na,b,c\n1,2,3"),
         raw("title, two columns", "Report\na,b\n1,2\n3,4"),
         raw("title, uneven rows", "Report\na,b,c\n1,2\n3,4,5,6\n7"),
+        // ── a title of several words: its words are no columns
+        case("title of five words, two spaces", &titled("Active Internet connections (only servers)", 3), "space+", PROTO, 3, &["tcp", "0", "a:0"])
+            .above(1),
+        case("title of five words, many rows", &titled("Active Internet connections (only servers)", 12), "space+", PROTO, 12, &["tcp", "0", "a:0"])
+            .above(1),
+        case("title of two words, two spaces", &titled("Monthly report", 3), "space+", PROTO, 3, &["tcp", "0", "a:0"]).above(1),
+        case(
+            "titles, a rule and a blank line",
+            &titled("Some tool v1.2 output\n=====================\n", 3),
+            "space+",
+            PROTO,
+            3,
+            &["tcp", "0", "a:0"],
+        )
+        .above(3),
+        case(
+            "title of six words, aligned columns",
+            "Monthly sales report for the north\nname   qty  city\napple  3    Oslo\npear   4    Rome\nfig    5    Bern",
+            "space+",
+            &["name", "qty", "city"],
+            3,
+            &["apple", "3", "Oslo"],
+        )
+        .above(1),
+        // a header is no title: its names stand over the columns
+        case(
+            "header one space apart, rows aligned",
+            "Proto Recv-Q Local\ntcp   0      a:1\nudp   0      b:2\nudp   0      c:3",
+            "space",
+            PROTO,
+            3,
+            &["tcp", "0", "a:1"],
+        ),
+        case(
+            "header one space apart, rows two",
+            "name qty city\napple  3  Oslo\npear  4  Rome\nfig  5  Bern",
+            "space",
+            &["name", "qty", "city"],
+            3,
+            &["apple", "3", "Oslo"],
+        ),
+        case(
+            "header with a name of two words",
+            "Filesystem Size Mounted on\nsda        10G  root\nsdb        20G  home\nsdc        5G   var",
+            "space",
+            &["Filesystem", "Size", "Mounted on"],
+            3,
+            &["sda", "10G", "root"],
+        ),
+        // ── JSON among other things
+        case(
+            "json, blank lines between",
+            "{\"a\": 1, \"b\": \"x\"}\n\n{\"a\": 2, \"b\": \"y\"}\n\n{\"a\": 3, \"b\": \"z\"}",
+            "json",
+            &["a", "b"],
+            3,
+            &["1", "x"],
+        )
+        .skipped(2),
+        // a blank line is no row: it is counted with the lines left out
+        case("csv, a blank line between rows", "a,b,c\n1,2,3\n\n4,5,6\n7,8,9", "csv", ABC, 3, ONE).skipped(1),
+        case(
+            "csv, a cell starting with a brace",
+            "name,age,city\n{invalid json,30,NYC\nBob,25,LA",
+            "csv",
+            &["name", "age", "city"],
+            2,
+            &["{invalid json", "30", "NYC"],
+        ),
+        // a brace at the start of every line is not yet JSON
+        case("csv, every cell in braces", "{a},{b},{c}\n{1},{2},{3}\n{4},{5},{6}", "csv", &["{a}", "{b}", "{c}"], 2, &["{1}", "{2}", "{3}"]),
+    ]
+    .into_iter()
+    .chain(commands())
+    .collect()
+}
+
+const PROTO: &[&str] = &["Proto", "Recv-Q", "Local"];
+
+/// `title` over three columns two spaces apart.
+fn titled(title: &str, rows: usize) -> String {
+    let rows: Vec<String> = (0..rows).map(|i| format!("tcp  0  a:{i}")).collect();
+    format!("{title}\nProto  Recv-Q  Local\n{}", rows.join("\n"))
+}
+
+/// What commands print.
+fn commands() -> Vec<Case> {
+    vec![
+        case(
+            "lsof, cells left empty",
+            "COMMAND     PID   TID TASKCMD   USER   FD      TYPE             DEVICE  SIZE/OFF             NODE NAME\n\
+             init(Ubun     1                 root  cwd   unknown                                               /proc/1/cwd (readlink: Permission denied)\n\
+             init(Ubun     1     8 Interop   root  cwd   unknown                                               /proc/1/task/8/cwd (readlink: Permission denied)\n\
+             init          6                 root  cwd   unknown                                               /proc/6/cwd (readlink: Permission denied)\n\
+             init          6     7 init      root  cwd   unknown                                               /proc/6/task/7/cwd (readlink: Permission denied)",
+            "space",
+            &["COMMAND", "PID", "TID", "TASKCMD", "USER", "FD", "TYPE", "DEVICE", "SIZE/OFF", "NODE", "NAME"],
+            4,
+            &["init(Ubun", "1", "", "", "root", "cwd", "unknown", "", "", "", "/proc/1/cwd (readlink: Permission denied)"],
+        ),
+        case(
+            "lsof -ni tcp, a last column with spaces",
+            "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n\
+             zellij    856 matt   24u  IPv4 428952      0t0  TCP 127.0.0.1:46029->127.0.0.1:8082 (SYN_SENT)\n\
+             zellij    856 matt   38u  IPv4 426939      0t0  TCP 127.0.0.1:46039->127.0.0.1:8082 (SYN_SENT)\n\
+             zellij    856 matt   39u  IPv4 430344      0t0  TCP 127.0.0.1:47729->127.0.0.1:8082 (SYN_SENT)\n\
+             node     1234 matt   12u  IPv6 531000      0t0  TCP *:3000 (LISTEN)",
+            "space",
+            &["COMMAND", "PID", "USER", "FD", "TYPE", "DEVICE", "SIZE/OFF", "NODE", "NAME"],
+            4,
+            &["zellij", "856", "matt", "24u", "IPv4", "428952", "0t0", "TCP", "127.0.0.1:46029->127.0.0.1:8082 (SYN_SENT)"],
+        ),
+        case(
+            "netstat, a title and names of two words",
+            "Active Internet connections (only servers)\n\
+             Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name\n\
+             tcp        0      0 127.0.0.1:40881         0.0.0.0:*               LISTEN      27281/ttyd\n\
+             tcp        0      0 127.0.0.1:40675         0.0.0.0:*               LISTEN      28459/ttyd\n\
+             tcp        0      0 10.255.255.254:53       0.0.0.0:*               LISTEN      -",
+            "space",
+            &["Proto", "Recv-Q", "Send-Q", "Local Address", "Foreign Address", "State", "PID/Program name"],
+            3,
+            &["tcp", "0", "0", "127.0.0.1:40881", "0.0.0.0:*", "LISTEN", "27281/ttyd"],
+        )
+        .above(1),
+        // no header: the first entry gives the names, as in Python
+        case(
+            "ls -la, the total and a file name with a space",
+            "total 312\n\
+             drwxr-xr-x  16 matt matt   4096 Mar 18 18:58 .\n\
+             drwxrwxr-x  15 matt matt   4096 Mar 17 08:33 ..\n\
+             -rw-r--r--   1 matt matt    125 Mar 18 18:57 .gitignore\n\
+             -rw-r--r--   1 matt matt      0 Mar 18 19:43 file name.txt",
+            "space",
+            &["drwxr-xr-x", "16", "matt", "matt_2", "4096", "Mar", "18", "18:58", "."],
+            3,
+            &["drwxrwxr-x", "15", "matt", "matt", "4096", "Mar", "17", "08:33", ".."],
+        )
+        .above(1),
+        case(
+            "ss -tlnp",
+            "State    Recv-Q   Send-Q     Local Address:Port     Peer Address:Port  Process\n\
+             LISTEN   0        128              0.0.0.0:22            0.0.0.0:*      users:((\"sshd\",pid=1234,fd=3))\n\
+             LISTEN   0        511              0.0.0.0:80            0.0.0.0:*      users:((\"nginx\",pid=5678,fd=6))\n\
+             LISTEN   0        128                 [::]:22               [::]:*      users:((\"sshd\",pid=1234,fd=4))\n\
+             LISTEN   0        4096           127.0.0.1:5432          0.0.0.0:*      users:((\"postgres\",pid=9012,fd=5))",
+            "space+",
+            &["State", "Recv-Q", "Send-Q", "Local Address:Port", "Peer Address:Port", "Process"],
+            4,
+            &["LISTEN", "0", "128", "0.0.0.0:22", "0.0.0.0:*", "users:((\"sshd\",pid=1234,fd=3))"],
+        ),
+        case(
+            "mount, no header",
+            "sysfs on /sys type sysfs (rw,nosuid,nodev,noexec,relatime)\n\
+             proc on /proc type proc (rw,nosuid,nodev,noexec,relatime)\n\
+             /dev/sda1 on / type ext4 (rw,relatime,discard)\n\
+             tmpfs on /run type tmpfs (rw,nosuid,nodev,noexec,relatime,size=1632852k,mode=755)\n\
+             tmpfs on /dev/shm type tmpfs (rw,nosuid,nodev)",
+            "space",
+            &["sysfs", "on", "/sys", "type", "sysfs_2", "(rw,nosuid,nodev,noexec,relatime)"],
+            4,
+            &["proc", "on", "/proc", "type", "proc", "(rw,nosuid,nodev,noexec,relatime)"],
+        ),
+        raw(
+            "ip addr",
+            "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default qlen 1000\n\
+             \x20   link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n\
+             \x20   inet 127.0.0.1/8 scope host lo\n\
+             \x20      valid_lft forever preferred_lft forever\n\
+             2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 1000\n\
+             \x20   link/ether 00:15:5d:e8:12:34 brd ff:ff:ff:ff:ff:ff\n\
+             \x20   inet 172.28.0.2/20 brd 172.28.15.255 scope global eth0",
+        ),
+        case("kubectl get pods, a restart with its age", &PODS.join("\n"), "space+", PODS_COLUMNS, 3, &["default", "nginx-deployment-5d7f8c9b47-abc12", "1/1", "Running", "0", "10d"]),
+        case(
+            "ps aux, a command with arguments",
+            "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\n\
+             root           1  0.0  0.0 169128 13120 ?        Ss   Mar14   0:02 /sbin/init\n\
+             matt        1234  1.2  0.5 123456 56789 pts/0    Sl+  10:30   0:45 python /home/matt/app.py arg1 arg2\n\
+             www-data    5678  0.3  0.2  98765 23456 ?        S    09:00   1:23 /usr/sbin/apache2 -k start",
+            "space",
+            &["USER", "PID", "%CPU", "%MEM", "VSZ", "RSS", "TTY", "STAT", "START", "TIME", "COMMAND"],
+            3,
+            &["root", "1", "0.0", "0.0", "169128", "13120", "?", "Ss", "Mar14", "0:02", "/sbin/init"],
+        ),
+        case(
+            "df -h, Mounted on",
+            "Filesystem      Size  Used Avail Use% Mounted on\n\
+             /dev/sda1        50G   20G   28G  42% /\n\
+             tmpfs           3.9G     0  3.9G   0% /dev/shm\n\
+             /dev/sdb1       100G   60G   35G  64% /home",
+            "space",
+            &["Filesystem", "Size", "Used", "Avail", "Use%", "Mounted on"],
+            3,
+            &["/dev/sda1", "50G", "20G", "28G", "42%", "/"],
+        ),
+        case(
+            "docker ps, cells of several words",
+            "CONTAINER ID   IMAGE                    COMMAND                  CREATED         STATUS         PORTS                    NAMES\n\
+             a1b2c3d4e5f6   nginx:latest             \"/docker-entrypoint.…\"   2 hours ago     Up 2 hours     0.0.0.0:80->80/tcp       web-server\n\
+             f6e5d4c3b2a1   postgres:16              \"docker-entrypoint.s…\"   3 hours ago     Up 3 hours     0.0.0.0:5432->5432/tcp   db\n\
+             1234abcd5678   redis:7-alpine           \"docker-entrypoint.s…\"   5 hours ago     Up 5 hours     0.0.0.0:6379->6379/tcp   cache",
+            "space+",
+            &["CONTAINER ID", "IMAGE", "COMMAND", "CREATED", "STATUS", "PORTS", "NAMES"],
+            3,
+            &["a1b2c3d4e5f6", "nginx:latest", "\"/docker-entrypoint.…\"", "2 hours ago", "Up 2 hours", "0.0.0.0:80->80/tcp", "web-server"],
+        ),
+        case(
+            "a report title over ps",
+            "System Report\n\
+             USER   PID  %CPU  %MEM    VSZ   RSS  TTY   STAT  START  TIME  COMMAND\n\
+             root     1   0.0   0.0   2616  1752  ?     Sl    07:17  0:00  /init\n\
+             matt   100   0.0   0.0  15240  9080  pts/0 Ss    07:17  0:00  -zsh",
+            "space",
+            &["USER", "PID", "%CPU", "%MEM", "VSZ", "RSS", "TTY", "STAT", "START", "TIME", "COMMAND"],
+            2,
+            &["root", "1", "0.0", "0.0", "2616", "1752", "?", "Sl", "07:17", "0:00", "/init"],
+        )
+        .above(1),
     ]
 }
+
+const PODS: [&str; 4] = [
+    "NAMESPACE     NAME                                      READY   STATUS    RESTARTS         AGE",
+    "default       nginx-deployment-5d7f8c9b47-abc12         1/1     Running   0                10d",
+    "kube-system   coredns-5d78c9869d-xyz34                  1/1     Running   4584 (3m4s ago)   10d",
+    "kube-system   etcd-control-plane                        1/1     Running   0                10d",
+];
+const PODS_COLUMNS: &[&str] = &["NAMESPACE", "NAME", "READY", "STATUS", "RESTARTS", "AGE"];
 
 /// Run `test` on every case, and say which ones fail.
 fn each(test: impl Fn(&Case)) {
@@ -222,7 +446,7 @@ fn check(c: &Case, s: &Seen, how: &str) {
     assert_eq!(s.rows[0], c.first, "{name}: first row");
     assert_eq!((s.above, s.skipped), (c.above, c.skipped), "{name}: lines above and left out");
     let header = if c.headerless() { 0 } else { 1 };
-    let accounted = s.above + header + s.rows.len() + s.skipped + c.blank();
+    let accounted = s.above + header + s.rows.len() + s.skipped;
     assert_eq!(accounted, c.lines.len(), "{name}: every line is somewhere");
 }
 
@@ -379,4 +603,226 @@ fn nothing_to_infer_from_is_raw() {
     for lines in [&[][..], &[""], &["", "  ", "\t"]] {
         assert!(matches!(infer_delimiter(lines), Delimiter::Raw), "{lines:?}");
     }
+}
+
+fn lines(text: &str) -> Vec<String> {
+    text.lines().map(str::to_string).collect()
+}
+
+/// Keys as the golden cases name them, with a space between.
+fn keys(l: &mut Live, keys: &str) {
+    for k in keys.split(' ') {
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+    }
+    l.turn();
+}
+
+fn notices(l: &Live) -> Vec<String> {
+    l.app.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+/// `d` on the column called `column`, keeping the names it gives.
+fn split(l: &mut Live, column: &str, by: &str) {
+    let at = seen(l).columns.iter().position(|c| c == column).expect("the column");
+    l.app.cur_tab_mut().unwrap().col = at;
+    crate::actions::apply_column_delimiter(&mut l.app, by);
+    if l.app.prompt.is_some() {
+        keys(l, "escape");
+    }
+    l.turn();
+}
+
+fn table(l: &Live) -> (Vec<String>, Vec<Vec<String>>) {
+    let s = seen(l);
+    (s.columns, s.rows)
+}
+
+fn row(cells: &[&str]) -> Vec<String> {
+    cells.iter().map(|c| c.to_string()).collect()
+}
+
+/// What was asked of the old columns means nothing for the new ones.
+#[test]
+fn a_switch_clears_the_sort_the_search_and_the_filters() {
+    let mut l = open(&[], &[&lines("name,age,city\nAlice,30,NYC\nBob,25,LA\nCy,41,NYC\nDee,19,NYC")]);
+    keys(&mut l, "| N Y C enter");
+    keys(&mut l, "s");
+    keys(&mut l, "/ C y enter");
+    {
+        let t = l.app.cur_tab().unwrap();
+        let b = t.buf.as_ref().unwrap();
+        assert_eq!(b.filters.len(), 1);
+        assert_eq!(b.sort, Some(("name".to_string(), false)));
+        assert!(t.search.is_some());
+        assert_eq!(t.row, 1, "on the row found");
+        assert_eq!(seen(&l).rows.len(), 3);
+    }
+    crate::actions::switch_delimiter(&mut l.app, "raw");
+    l.turn();
+    let t = l.app.cur_tab().unwrap();
+    let b = t.buf.as_ref().unwrap();
+    assert!(b.filters.is_empty());
+    assert_eq!(b.sort, None);
+    assert!(t.search.is_none());
+    assert_eq!((t.row, t.col), (0, 0));
+    assert_eq!(t.flash_text().as_deref(), Some("Filters cleared — delimiter changed"));
+    assert_eq!(seen(&l).rows.len(), 5, "every line, the header too");
+}
+
+/// The lines above the first object are kept out of the way, and come back.
+#[test]
+fn json_starts_at_the_first_object() {
+    let text = "starting up\nversion 1.2\n{\"a\": 1, \"b\": \"x\"}\n{\"a\": 2, \"b\": \"y\"}\n{\"a\": 3, \"b\": \"z\"}";
+    let mut l = open(&["-d", "raw"], &[&lines(text)]);
+    crate::actions::switch_delimiter(&mut l.app, "json");
+    l.turn();
+    let s = seen(&l);
+    assert_eq!((s.delim.as_str(), s.above, s.skipped), ("json", 2, 0));
+    assert_eq!(table(&l), (row(&["a", "b"]), vec![row(&["1", "x"]), row(&["2", "y"]), row(&["3", "z"])]));
+    assert_eq!(notices(&l), ["2 lines not matching delimiter, skipped (press ~ to view)"]);
+    crate::actions::switch_delimiter(&mut l.app, "raw");
+    l.turn();
+    let s = seen(&l);
+    assert_eq!((s.above, s.skipped), (0, 0));
+    assert_eq!(s.rows.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(), text.lines().collect::<Vec<_>>());
+}
+
+/// A delimiter that cannot be used leaves the table as it is, and says why.
+#[test]
+fn a_delimiter_that_cannot_be_used_changes_nothing() {
+    let mut l = open(&[], &[&lines("a,b,c\n1,2,3\n4,5,6")]);
+    let before = seen(&l);
+    for (d, says) in [
+        ("[invalid", "Invalid regex: "),
+        ("(?P<a>x", "Invalid regex: "),
+        ("(a", "Invalid regex: "),
+        ("json", "Failed to parse JSON logs: no valid JSON found"),
+    ] {
+        crate::actions::switch_delimiter(&mut l.app, d);
+        l.turn();
+        assert_eq!(seen(&l), before, "{d}");
+        assert!(notices(&l).last().unwrap().starts_with(says), "{d}: {:?}", notices(&l));
+        assert!(l.app.prompt.is_none(), "{d}");
+    }
+    assert_eq!(notices(&l).len(), 4, "one each");
+}
+
+/// A regex with groups is one; without groups the text itself is looked for.
+#[test]
+fn a_regex_without_groups_is_taken_as_text() {
+    let mut l = open(&[], &[&lines("a\\s+b\\s+c\n1\\s+2\\s+3\n4\\s+5\\s+6")]);
+    assert_eq!(seen(&l).delim, "raw");
+    crate::actions::switch_delimiter(&mut l.app, r"\s+");
+    l.turn();
+    assert_eq!(seen(&l).delim, r"\s+");
+    assert_eq!(table(&l), (row(&["a", "b", "c"]), vec![row(&["1", "2", "3"]), row(&["4", "5", "6"])]));
+    assert!(notices(&l).is_empty());
+
+    let mut l = open(&[], &[&lines("a b c\n1 2 3\n4 5 6")]);
+    crate::actions::switch_delimiter(&mut l.app, r"\s+");
+    l.turn();
+    assert_eq!(table(&l), (row(&["a b c"]), vec![row(&["1 2 3"]), row(&["4 5 6"])]), "no whitespace is split on");
+
+    crate::actions::switch_delimiter(&mut l.app, r"(?P<x>\d) (?P<y>.*)");
+    l.turn();
+    let s = seen(&l);
+    assert_eq!(s.delim, r"regex((?P<x>\d) (?P<y>.*))");
+    assert_eq!((s.columns, s.rows, s.skipped), (row(&["x", "y"]), vec![row(&["1", "2 3"]), row(&["4", "5 6"])], 1));
+}
+
+/// `d` on a column: a cell with fewer parts than the others leaves the last
+/// ones empty, and a part can be split again.
+#[test]
+fn a_column_is_split_into_as_many_as_its_longest_cell() {
+    let mut l = open(&[], &[&lines("id,path,msg\n1,a/b/c,k:v x:y\n2,d/e,p:q r:s\n3,f,one")]);
+    split(&mut l, "path", "/");
+    assert_eq!(
+        table(&l),
+        (
+            row(&["id", "path", "msg", "path-1", "path-2", "path-3"]),
+            vec![
+                row(&["1", "a/b/c", "k:v x:y", "a", "b", "c"]),
+                row(&["2", "d/e", "p:q r:s", "d", "e", ""]),
+                row(&["3", "f", "one", "f", "", ""]),
+            ]
+        )
+    );
+    split(&mut l, "msg", "space");
+    split(&mut l, "msg-2", ":");
+    let (columns, rows) = table(&l);
+    assert_eq!(columns[6..], ["msg-1", "msg-2", "msg-2-1", "msg-2-2"]);
+    assert_eq!(rows[0][6..], ["k:v", "x:y", "x", "y"]);
+    assert_eq!(rows[1][6..], ["p:q", "r:s", "r", "s"]);
+    assert_eq!(rows[2][6..], ["one", "", "", ""]);
+    assert_eq!(
+        notices(&l),
+        [
+            "Split \"path\" on \"/\" → path-1, path-2, path-3",
+            "Split \"msg\" on ' ' → msg-1, msg-2",
+            "Split \"msg-2\" on \":\" → msg-2-1, msg-2-2",
+        ]
+    );
+    let s = seen(&l);
+    assert_eq!((s.delim.as_str(), s.skipped), ("csv", 0), "the lines are read as before");
+}
+
+#[test]
+fn a_column_is_split_by_the_groups_of_a_regex() {
+    let mut l = open(&[], &[&lines("id,req\n1,GET /a HTTP/1.1\n2,POST /b HTTP/2\n3,nothing")]);
+    split(&mut l, "req", r"(?P<method>\S+) (?P<path>\S+) (?P<proto>\S+)");
+    assert_eq!(
+        table(&l),
+        (
+            row(&["id", "req", "method", "path", "proto"]),
+            vec![
+                row(&["1", "GET /a HTTP/1.1", "GET", "/a", "HTTP/1.1"]),
+                row(&["2", "POST /b HTTP/2", "POST", "/b", "HTTP/2"]),
+                // no match: the row stays, with nothing in the new columns
+                row(&["3", "nothing", "", "", ""]),
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_column_of_json_is_split_by_its_keys() {
+    let text = "id\tdata\n1\t{\"key1\": \"a\", \"key2\": 1}\n2\t{\"key1\": \"b\"}\n3\tnot json";
+    let mut l = open(&[], &[&lines(text)]);
+    assert_eq!(seen(&l).delim, "tab");
+    split(&mut l, "data", "json");
+    let (columns, rows) = table(&l);
+    assert_eq!(columns, ["id", "data", "data.key1", "data.key2"]);
+    assert_eq!(rows[0][2..], ["a", "1"]);
+    assert_eq!(rows[1][2..], ["b", ""], "a key the object does not have");
+    assert_eq!(rows[2][2..], ["", ""], "no object");
+}
+
+#[test]
+fn raw_lines_are_split_as_a_column() {
+    let mut l = open(&["-d", "raw"], &[&lines("a b c\nd e f\ng h")]);
+    split(&mut l, "log", "space");
+    assert_eq!(
+        table(&l),
+        (
+            row(&["log", "log-1", "log-2", "log-3"]),
+            vec![row(&["a b c", "a", "b", "c"]), row(&["d e f", "d", "e", "f"]), row(&["g h", "g", "h", ""])]
+        )
+    );
+    assert_eq!(seen(&l).delim, "raw");
+}
+
+/// `kubectl get pods -w`: a restart with its age (`4584 (3m4s ago)`) comes
+/// when the columns are already known, and is one cell of them.
+#[test]
+fn a_cell_of_several_words_arriving_later_is_one_cell() {
+    let mut l = live(&[]);
+    l.feed(&[PODS[0], PODS[1], PODS[3]]);
+    let s = seen(&l);
+    assert_eq!((s.delim.as_str(), s.rows.len()), ("space+", 2));
+    assert_eq!(s.columns, PODS_COLUMNS);
+    l.feed(&[PODS[2]]);
+    l.finish();
+    let s = seen(&l);
+    assert_eq!(s.rows[2], ["kube-system", "coredns-5d78c9869d-xyz34", "1/1", "Running", "4584 (3m4s ago)", "10d"]);
+    assert_eq!((s.rows.len(), s.skipped), (3, 0));
 }
