@@ -163,7 +163,11 @@ pub fn split_aligned_row(line: &str, max_fields: usize) -> Vec<&str> {
 
 /// `split_aligned_row_preserve_single_spaces`: `re.split(" {2,}")`, with
 /// the empty fields dropped after the split cap applies.
+///
+/// An indent is no split (Python counts it as one, and then finds a column
+/// too few).
 pub fn split_double_space(line: &str, max_fields: usize) -> Vec<&str> {
+    let line = if line.starts_with("  ") { line.trim_start_matches(' ') } else { line };
     let mut parts = Vec::new();
     let b = line.as_bytes();
     let mut start = 0;
@@ -556,6 +560,13 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
         }
     }
 
+    // `ps`: one space between some columns, so "  " finds too few, and a last
+    // column of many words, so " " finds too many
+    if scores[5] > 0.0 && aligned_words(sample) > consensus(&field_counts[5]) {
+        scores[4] = scores[4].max(scores[5]);
+        scores[5] = 0.0;
+    }
+
     // Fixed-width positions as a last resort for " "
     if scores[4] == 0.0 && dbl_raw_agreement < 0.8 && first_splits[4] && non_empty_lines >= 2 {
         let positions = detect_column_positions(sample);
@@ -578,6 +589,12 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
         }
     }
 
+    // `a | b | c`: the spaces only stand around the pipes
+    if scores[2] > 0.0 && sample.iter().filter(|l| !py_strip(l).is_empty()).all(|l| l.contains(" | ")) {
+        scores[4] = 0.0;
+        scores[5] = 0.0;
+    }
+
     // A CSV whose cells hold many words can split into more pieces on spaces
     // than on commas; a header row settles it.
     if scores[0] > 0.0
@@ -598,6 +615,27 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
         "  " => Delimiter::DoubleSpace,
         s => Delimiter::Str(s.into()),
     }
+}
+
+/// How many words the first line has, when each stands right above a word of
+/// every other line, starting or ending where that does; else 0.
+fn aligned_words(sample: &[&str]) -> usize {
+    let words = |l: &str, n: usize| -> Vec<(usize, usize)> {
+        let at = |b: usize| l[..b].chars().count();
+        let base = l.as_ptr() as usize;
+        split_aligned_row(l, 0)
+            .into_iter()
+            .take(n)
+            .map(|w| { let b = w.as_ptr() as usize - base; (at(b), at(b + w.len())) })
+            .collect()
+    };
+    let mut lines = sample.iter().filter(|l| !py_strip(l).is_empty());
+    let Some(head) = lines.next().map(|l| words(l, usize::MAX)) else { return 0 };
+    let rows: Vec<_> = lines.map(|l| words(l, head.len())).collect();
+    let aligned = |(i, h): (usize, &(usize, usize))| {
+        rows.iter().all(|r| r.get(i).is_some_and(|w| w.0 == h.0)) || rows.iter().all(|r| r.get(i).is_some_and(|w| w.1 == h.1))
+    };
+    if rows.len() >= 2 && head.iter().enumerate().all(aligned) { head.len() } else { 0 }
 }
 
 /// Whether the lines, with no single space in them, are meant to be split at
@@ -784,5 +822,90 @@ mod tests {
         let j = Splitter::new(Delimiter::Json);
         let cells = j.split(r#"{"x": 1.50, "y": {"z": [1]}, "n": null}"#).unwrap();
         assert_eq!(cells, ["1.5", r#"{"z": [1]}"#, "None"]);
+    }
+
+    /// Every way to split a line, with the lines that are easy to get wrong.
+    #[test]
+    fn each_delimiter_splits() {
+        let named = r"(?P<a>\w+)=(?P<b>\w*)(?:;(.*))?";
+        for (d, line, want) in [
+            (",", "a,b,c", &["a", "b", "c"][..]),
+            (",", "a,,", &["a", "", ""]),
+            (",", "", &[""]),
+            (",", r#"1,"x, y","say ""hi""""#, &["1", "x, y", r#"say "hi""#]),
+            (",", r#"1,"",3"#, &["1", "", "3"]),
+            ("comma", "a,b", &["a", "b"]),
+            ("\t", "a b\t\tc", &["a b", "", "c"]),
+            ("tab", "a\tb", &["a", "b"]),
+            ("|", "a | b |", &["a", "b", ""]),
+            ("|", r#""a|b""#, &["\"a", "b\""]),
+            ("pipe", "a|b", &["a", "b"]),
+            (";", "1,5;2,5", &["1,5", "2,5"]),
+            ("::", "a::b:c", &["a", "b:c"]),
+            (" ", "  a   b c  ", &["a", "b", "c"]),
+            (" ", "a\tb", &["a", "b"]),
+            (" ", "", &[]),
+            ("  ", "a b   c  d e", &["a b", "c", "d e"]),
+            ("  ", "   a  b  ", &["a", "b"]),
+            ("  ", "é ü  日本  x", &["é ü", "日本", "x"]),
+            ("raw", "  a,b  c ", &["  a,b  c "]),
+            ("raw", "ab\tc", &["ab      c"]),
+            ("raw", "", &[""]),
+            ("json", r#"{"a": "x, y", "b": true, "c": 2}"#, &["x, y", "True", "2"]),
+            ("json", "{}", &[]),
+            (named, "k=v;rest of it", &["k", "v", "rest of it"]),
+            // a group that took no part is an empty cell
+            (named, "k=", &["k", "", ""]),
+        ] {
+            let s = Splitter::new(Delimiter::from_name(d).unwrap());
+            assert_eq!(s.split(line).unwrap(), want, "{d:?} on {line:?}");
+        }
+        for (d, line) in [("json", "[1, 2]"), ("json", "3"), ("json", r#"{"a": "#), ("json", ""), (named, "nothing"), (named, " k=v")] {
+            let s = Splitter::new(Delimiter::from_name(d).unwrap());
+            assert!(s.split(line).is_none(), "{d:?} does not read {line:?}");
+        }
+        assert_eq!(Delimiter::from_name(named).unwrap().regex_names().unwrap(), ["a", "b", "3"]);
+        assert!(Delimiter::from_name("(?P<a>").is_err());
+    }
+
+    /// The last column keeps its spaces, and columns found by where they
+    /// start may be empty.
+    #[test]
+    fn space_layouts_split() {
+        let mut s = Splitter::new(Delimiter::Space);
+        s.max_fields = 3;
+        assert_eq!(s.split("1 zsh  -l  x y").unwrap(), ["1", "zsh", "-l  x y"]);
+        assert_eq!(s.split("1 zsh").unwrap(), ["1", "zsh"]);
+        let mut s = Splitter::new(Delimiter::DoubleSpace);
+        s.max_fields = 2;
+        assert_eq!(s.split("a b  c d  e").unwrap(), ["a b", "c d  e"]);
+        s.column_positions = Some(vec![0, 5, 9]);
+        assert_eq!(s.split("ab   cd  ef gh").unwrap(), ["ab", "cd", "ef gh"]);
+        assert_eq!(s.split("ab       ef").unwrap(), ["ab", "", "ef"]);
+        assert_eq!(s.split("ab").unwrap(), ["ab", "", ""]);
+        assert_eq!(s.split("日本   cd  é").unwrap(), ["日本", "cd", "é"]);
+    }
+
+    #[test]
+    fn columns_are_found_by_where_they_start() {
+        assert_eq!(detect_column_positions(&["ab  cd  e", "a   c   ef"]), [0, 4, 8]);
+        // an empty cell does not hide its column
+        assert_eq!(detect_column_positions(&["ab  cd  e", "a       e", "a   c   e"]), [0, 4, 8]);
+        assert!(detect_column_positions(&["", "  "]).is_empty());
+        assert!(detect_column_positions(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_header_is_the_first_line_like_the_others() {
+        let comma = Delimiter::Str(",".into());
+        assert_eq!(find_header_index(&["a,b,c", "1,2,3"], &comma, 0), 0);
+        assert_eq!(find_header_index(&["title", "", "x,y", "a,b,c", "1,2,3", "4,5,6"], &comma, 0), 3);
+        assert_eq!(find_header_index(&["no", "table"], &comma, 0), 0);
+        // a name with a space in it, or one missing, is still the header
+        assert_eq!(find_header_index(&["a b", "1 2 3", "4 5 6"], &Delimiter::Space, 0), 0);
+        assert_eq!(find_header_index(&[], &comma, 0), 0);
+        // of two counts as common the smaller is the usual one
+        assert_eq!(consensus(&[3, 2, 2, 3]), 2);
+        assert_eq!(consensus(&[]), 0);
     }
 }

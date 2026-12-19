@@ -25,6 +25,10 @@ sessions, views and recipes are the same as before.
 ### Fix
 
 - detect columns separated by two or more spaces as such (`space+`) also when a single space would split the first lines alike, so a value with a space further down stays in one cell
+- detect a table under title lines that do not split, instead of opening it as `raw`
+- read plain `ps` output with all its rows and columns, and other indented tables without skipping their rows
+- split `a | b | c` at the pipes, not at the spaces around them
+- keep the title lines above a table when switching to `json` finds no JSON
 - take the first line of the table, not a title above it, as the header when switching the delimiter with `D` or `P`
 - read pretty-printed JSON when switching a raw view to `json` with `D` or `P`
 - keep a delimiter chosen with `D` or `P` while the first lines are still coming in

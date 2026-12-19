@@ -37,3 +37,9 @@ preview_csv: the highlighted delimiter in the P list is shown on the data; Pytho
 load_apache: access logs with the same number of words in every line are now detected, not split on spaces
 load_nginx: access logs with the same number of words in every line are now detected, not split on spaces
 help: lists the left and right arrow keys, which Python does not bind
+load_preamble: a table under title lines is detected; Python showed the file raw
+preamble: a table under title lines is detected; Python printed the file as it was
+load_ps: Python reads plain ps output as two columns and skips most rows, as it counts an indent as a split
+delim_space: as load_ps: Python starts with two rows skipped
+ps_cols: as load_ps
+ps_sort_cpu: as load_ps: the columns in the message
