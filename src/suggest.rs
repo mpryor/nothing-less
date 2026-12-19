@@ -1068,10 +1068,11 @@ impl Provider for FilePathProvider {
 // ---------------------------------------------------------------------------
 
 /// Ex-mode command names, in dropdown order.
-pub const EX_COMMANDS: [&str; 29] = [
+pub const EX_COMMANDS: [&str; 35] = [
     "sort", "filter", "f", "exclude", "e", "where", "let", "agg", "bucket", "s/", "type", "clear",
-    "cols", "w", "write", "recipe", "o", "open", "q", "q!", "delim", "delimiter", "set theme",
-    "set keymap", "mark", "marks", "delmark", "delmarks!", "help",
+    "cols", "w", "write", "recipe", "o", "open", "q", "q!", "limit", "drop", "pause", "resume", "memory",
+    "delim", "delimiter", "set theme", "set keymap", "set max-lines", "mark", "marks", "delmark",
+    "delmarks!", "help",
 ];
 
 /// Dropdown description for an ex-mode command.
@@ -1098,6 +1099,12 @@ pub fn ex_description(item: &str) -> Option<&'static str> {
         "delim" | "delimiter" => "change delimiter",
         "set theme" => "switch theme",
         "set keymap" => "switch keymap",
+        "set max-lines" => "keep only the newest N lines of each input, in every run (off: keep all)",
+        "limit" => "keep only the newest N lines of each input (e.g. :limit 100k, :limit off)",
+        "drop" => "drop the rows read so far; the stream goes on",
+        "pause" => "stop reading the inputs (nothing is lost)",
+        "resume" => "read the inputs again",
+        "memory" => "what nless holds in memory, and what is left",
         "mark" => "set mark at current row (e.g. :mark a)",
         "marks" => "list all marks in current buffer",
         "delmark" => "delete mark(s) (e.g. :delmark a or :delmark abc)",
@@ -1392,7 +1399,7 @@ impl Provider for ExModeProvider {
                 let subcmd = sp.first().map(|s| py_lower(s)).unwrap_or_default();
                 let subarg = sp.get(1).copied().unwrap_or("");
                 if subcmd.is_empty() || (sp.len() == 1 && !args.ends_with(' ')) {
-                    return ["theme", "keymap"]
+                    return ["theme", "keymap", "max-lines"]
                         .iter()
                         .filter(|o| o.starts_with(&subcmd))
                         .map(|o| format!("set {o}"))
@@ -1401,6 +1408,7 @@ impl Provider for ExModeProvider {
                 let mut names = match subcmd.as_str() {
                     "theme" => self.source.theme_names(),
                     "keymap" => self.source.keymap_names(),
+                    "max-lines" => vec!["100000".into(), "1000000".into(), "off".into()],
                     _ => return vec![],
                 };
                 names.sort();

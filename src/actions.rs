@@ -1562,6 +1562,7 @@ pub fn select_chosen(app: &mut App, s: Select, v: String) {
         }
         "theme_select" => apply_theme(app, &v),
         "keymap_select" => apply_keymap(app, &v),
+        "memory_select" => app.memory_chosen(&v),
         "highlight_clear_confirm" => {
             if v == "yes" {
                 with_tab(app, |t| t.highlights.clear());

@@ -415,7 +415,18 @@ pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
         &[
             ("set theme <name>", "", "Switch theme", "color colour dark light"),
             ("set keymap <name>", "", "Switch keymap", "keys bindings shortcuts"),
+            ("set max-lines <N|off>", "", "Keep only the newest N lines of each input, in every run", "memory cap limit rows buffer endless stream tail"),
             ("delim <d>", "delimiter", "Change delimiter", "separator csv tsv parse"),
+        ],
+    ),
+    (
+        "Memory",
+        &[
+            ("limit <N|off>", "", "Keep only the newest N lines of each input (this run)", "memory cap max rows buffer endless stream tail ring"),
+            ("drop", "", "Drop the rows read so far; the stream goes on", "clear empty flush buffer memory free"),
+            ("pause", "", "Stop reading the inputs; nothing is lost", "freeze hold stream memory"),
+            ("resume", "", "Read the inputs again", "continue unpause stream"),
+            ("memory", "mem", "What nless holds in memory, and what is left", "ram usage size free performance"),
         ],
     ),
     ("Column Types", &[("type <col> <type>", "", "Set column type (numeric/date/string/auto)", "cast number int float convert parse")]),

@@ -101,7 +101,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - **Delimiter inference & swapping** — auto-detects CSV, TSV, space-aligned, JSON, and more. Swap with `D`, or use regex with named capture groups.
 - **Filtering & searching** — filter by column, cell value, or search match. Exclude rows. Full-text search with match navigation.
 - **Sorting & pivoting** — one-key sort on any column. Group by composite key with summary view and drill-in.
-- **Streaming & tail mode** — live-updating as new data arrives, with arrival timestamps and time window filtering.
+- **Streaming & tail mode** — live-updating as new data arrives, with arrival timestamps and time window filtering. An endless stream can be held to its newest N lines (`--max-lines`), with the dropped lines counted, and nless warns before its memory runs out.
 - **JSON & log parsing** — extract nested JSON fields into columns. Parse unstructured logs with regex.
 - **Pipe mode** — use nless as a pipeline stage with `Q` to pipe and exit, or `--no-tui` for batch mode.
 

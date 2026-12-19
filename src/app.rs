@@ -567,6 +567,16 @@ pub struct App {
     pub control_client_seen: bool,
     /// The `V` recipe panel.
     pub recipe_panel: Option<crate::recipe::PanelState>,
+    /// The newest lines of each stream that are kept (`--max-lines`,
+    /// `:set max-lines`, `:limit`).
+    pub limit: Option<crate::limit::Limit>,
+    /// What nless holds against what the machine has left.
+    pub memory: crate::memory::Monitor,
+    /// The user is to be asked what to do about the memory, once nothing
+    /// else is open.
+    pub memory_ask: bool,
+    /// The readers wait while this is set (`:pause`).
+    pub paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl App {
@@ -576,7 +586,12 @@ impl App {
         let config = Config::load();
         let theme = config::resolve_theme(opts.args.theme.as_deref(), &config.theme);
         let km = config::resolve_keymap(opts.args.keymap.as_deref(), &config.keymap);
+        let limit = crate::limit::at_start(opts.args.max_lines, config.max_lines);
         App {
+            limit,
+            memory: Default::default(),
+            memory_ask: false,
+            paused: Default::default(),
             groups: vec![],
             cur_group: 0,
             streams: vec![],
@@ -651,7 +666,7 @@ impl App {
         });
         self.streams[stream].open += 1;
         let json = self.opts.delimiter.as_deref().map(|d| d == "json");
-        if let Some(c) = input::spawn(src, id, json, self.tx.clone()) {
+        if let Some(c) = input::spawn(src, id, json, self.tx.clone(), self.paused.clone()) {
             self.streams[stream].child = Some(c);
         }
     }
@@ -892,6 +907,7 @@ impl App {
                     }
                 }
             }
+            self.apply_limit(si);
             self.dirty = true;
         }
     }
@@ -1087,6 +1103,7 @@ impl App {
                     }
                 }
             }
+            self.apply_limit(si);
         }
     }
 
@@ -1912,6 +1929,7 @@ impl App {
         let mut search_wait = false;
         let mut last_spin = Instant::now();
         let mut last_roll = Instant::now();
+        let mut last_memory = Instant::now();
         while !self.quit {
             let wait = Duration::from_millis(30);
             if event::poll(wait)? {
@@ -1932,6 +1950,10 @@ impl App {
             if last_roll.elapsed() >= Duration::from_secs(1) {
                 last_roll = Instant::now();
                 self.roll_windows();
+            }
+            if last_memory.elapsed() >= Duration::from_secs(1) {
+                last_memory = Instant::now();
+                self.check_memory();
             }
             if last_spin.elapsed() >= Duration::from_millis(100) {
                 last_spin = Instant::now();
@@ -1986,7 +2008,7 @@ impl App {
 }
 
 /// Rows a streamed view widens its columns for (`COLUMN_WIDTH_SAMPLE_SIZE`).
-const COLUMN_WIDTH_SAMPLE_SIZE: usize = 10_000;
+pub(crate) const COLUMN_WIDTH_SAMPLE_SIZE: usize = 10_000;
 
 /// Display width of every column over the shown rows, header included.
 pub fn column_widths(b: &Buffer, d: &Data) -> Vec<usize> {

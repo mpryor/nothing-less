@@ -44,6 +44,10 @@ pub struct Args {
     /// Start in raw pager mode (no delimiter parsing)
     #[arg(long)]
     pub raw: bool,
+    /// Keep only the newest N lines of each input, for streams that do not
+    /// end (0: no limit in this run, whatever is saved)
+    #[arg(long = "max-lines", value_name = "N")]
+    pub max_lines: Option<usize>,
     /// The first line names the columns, whatever it looks like
     #[arg(long, conflicts_with = "no_header")]
     pub header: bool,

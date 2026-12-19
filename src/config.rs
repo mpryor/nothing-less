@@ -59,6 +59,14 @@ pub struct Config {
     pub latest_pypi_version: String,
     pub last_update_check: f64,
     pub status_format: String,
+    /// The newest lines of each input that the TUI keeps; 0 keeps them all
+    /// (and is not written: a config that never set it stays as it was).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub max_lines: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Default for Config {
@@ -71,6 +79,7 @@ impl Default for Config {
             latest_pypi_version: String::new(),
             last_update_check: 0.0,
             status_format: DEFAULT_STATUS_FORMAT.into(),
+            max_lines: 0,
         }
     }
 }
@@ -177,6 +186,9 @@ impl Config {
         }
         if let Some(v) = s("status_format") {
             c.status_format = v;
+        }
+        if let Some(v) = o.get("max_lines").and_then(Value::as_u64) {
+            c.max_lines = v as usize;
         }
         c
     }

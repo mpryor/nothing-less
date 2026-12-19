@@ -88,6 +88,31 @@ impl Parse {
         self.splitter.is_some()
     }
 
+    /// The first line of the stream that may be taken out of it
+    /// ([`Data::drop_lines`]): the lines before it are what the tab was read
+    /// from, its header and what was left out above it.  Where the first
+    /// line is a row like the others (JSON, a table with no header) it may
+    /// go too: the next one is as good to read the tab from again.
+    pub fn head(&self) -> usize {
+        let header = match (self.header, self.splitter.as_ref()) {
+            (Some(h), Some(sp)) if no_header(sp) => h as usize,
+            (Some(h), _) => h as usize + 1,
+            (None, _) => 0,
+        };
+        let above = self.preamble.iter().map(|&i| i as usize + 1).max().unwrap_or(0);
+        self.start.max(header).max(above)
+    }
+
+    /// Lines `lo..hi` were taken out of the stream, and the ones after
+    /// them moved down.
+    pub fn lines_dropped(&mut self, lo: usize, hi: usize) {
+        let (l, h) = (lo as u32, hi as u32);
+        // (a first row that went: the row now in its place)
+        self.header = self.header.map(|x| crate::store::moved(x, l, h).unwrap_or(l));
+        self.preamble = self.preamble.iter().filter_map(|&i| crate::store::moved(i, l, h)).collect();
+        self.start = crate::store::moved_to(self.start, lo, hi);
+    }
+
     pub fn delimiter(&self) -> Option<&Delimiter> {
         self.splitter.as_ref().map(|s| &s.delim)
     }

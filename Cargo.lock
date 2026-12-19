@@ -1002,6 +1002,7 @@ dependencies = [
  "crossterm",
  "fancy-regex 0.21.0",
  "indexmap",
+ "libc",
  "memchr",
  "mimalloc",
  "num-bigint",

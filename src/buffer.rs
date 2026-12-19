@@ -64,6 +64,29 @@ impl Data {
             }
         }
     }
+
+    /// Take lines `lo..hi` out to make room, and their rows out of every
+    /// table: from here on it is as if they had never been read, but for
+    /// the count of them (`Lines::gone`).  The lines after them move down,
+    /// and so do the rows: what holds a number of either is to be told.
+    /// Returns for each table the rows that went, and how many of its
+    /// lines that did not parse.
+    pub fn drop_lines(&mut self, lo: usize, hi: usize) -> Vec<(std::ops::Range<usize>, usize)> {
+        let hi = hi.min(self.lines.len());
+        if lo >= hi {
+            return self.tables.iter().map(|_| (0..0, 0)).collect();
+        }
+        self.catch_up();
+        self.lines.drop_range(lo, hi);
+        self.tables.iter_mut().map(|t| t.drop_lines(lo as u32, hi as u32)).collect()
+    }
+
+    /// The memory held: (the text of the lines, what is kept of each
+    /// line, the tables).
+    pub fn held(&self) -> (usize, usize, usize) {
+        let (text, each) = self.lines.held();
+        (text, each, self.tables.iter().map(|t| t.held()).sum())
+    }
 }
 
 pub const COUNT: &str = "count";
@@ -418,6 +441,18 @@ impl Buffer {
         self.view.order.is_empty()
     }
 
+    /// Whether the shown rows are table rows in the order they came:
+    /// not grouped, not sorted.
+    pub fn in_table_order(&self) -> bool {
+        self.view.groups.is_none() && self.sort.is_none()
+    }
+
+    /// Where a table row is shown, or the first row shown after it, in a
+    /// view in table order.
+    pub fn shown_at(&self, row: u32) -> usize {
+        self.view.order.partition_point(|&r| r < row)
+    }
+
     /// The table row behind a shown row.
     pub fn row_of(&self, i: usize) -> u32 {
         let o = self.view.order[i];
@@ -485,6 +520,35 @@ impl Buffer {
     }
 
     // ------------------------------------------------------ derived cells
+
+    /// Table rows `rows` are gone and the rows after them have moved down
+    /// (`Data::drop_lines`): the cells worked out for them go too.  The
+    /// view is to be made again.
+    pub fn rows_dropped(&mut self, rows: std::ops::Range<usize>) {
+        for c in self.columns.iter_mut() {
+            for cells in [&mut c.derived, &mut c.post].into_iter().flatten() {
+                let v = Arc::make_mut(cells);
+                v.drain(rows.start.min(v.len())..rows.end.min(v.len()));
+                if v.capacity() > 2 * v.len() {
+                    v.shrink_to_fit();
+                }
+            }
+        }
+    }
+
+    /// The memory the view and its worked-out cells take, roughly.
+    pub fn held(&self) -> usize {
+        let cells = |c: &Option<Cells>| c.as_ref().map_or(0, |v| v.capacity() * 16 + v.iter().map(|s| s.len()).sum::<usize>());
+        self.view.order.capacity() * 4 + self.columns.iter().map(|c| cells(&c.derived) + cells(&c.post)).sum::<usize>()
+    }
+
+    /// Forget the cells worked out for the rows: they are worked out again
+    /// when the columns are used.
+    pub fn forget_cells(columns: &mut [Column]) {
+        for c in columns {
+            (c.derived, c.post) = (None, None);
+        }
+    }
 
     /// Work out derived and post-processed cells for rows parsed since the
     /// last call.

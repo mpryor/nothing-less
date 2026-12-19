@@ -25,11 +25,79 @@ pub struct Lines {
     /// Index into `sources` for each line (merged and multi-file buffers).
     pub source: Vec<u16>,
     pub sources: Vec<String>,
+    /// Lines taken out to make room (`drop_range`): they were read, and
+    /// are in no count but this one.
+    pub gone: usize,
+}
+
+/// Where a line is once lines `lo..hi` are taken out and the later ones
+/// have moved down; None for one of those taken out.
+pub fn moved(line: u32, lo: u32, hi: u32) -> Option<u32> {
+    if line < lo {
+        Some(line)
+    } else if line < hi {
+        None
+    } else {
+        Some(line - (hi - lo))
+    }
+}
+
+/// The same for a place between lines (a count of lines read up to):
+/// one among the lines taken out is where they were.
+pub fn moved_to(at: usize, lo: usize, hi: usize) -> usize {
+    if at <= lo {
+        at
+    } else if at < hi {
+        lo
+    } else {
+        at - (hi - lo)
+    }
+}
+
+/// Give back the room of a list that is less than half in use.  A
+/// quarter is left to grow into: under a row limit the list grows by an
+/// eighth and is cut back again, and that is to fit without the list
+/// being moved each time.
+fn slim<T>(v: &mut Vec<T>) {
+    if v.capacity() > 4096 && v.capacity() > 2 * v.len() {
+        v.shrink_to(v.len() + v.len() / 4);
+    }
 }
 
 impl Lines {
     pub fn len(&self) -> usize {
         self.starts.len()
+    }
+
+    /// Take lines `lo..hi` out.  The lines after them move down: line
+    /// `hi` is line `lo` from here on, and whatever holds the number of a
+    /// line is to be told ([`moved`]).
+    pub fn drop_range(&mut self, lo: usize, hi: usize) {
+        let hi = hi.min(self.len());
+        if lo >= hi {
+            return;
+        }
+        let (a, b) = (self.starts[lo], self.starts.get(hi).copied().unwrap_or(self.text.len()));
+        self.text.drain(a..b);
+        self.starts.drain(lo..hi);
+        for s in &mut self.starts[lo..] {
+            *s -= b - a;
+        }
+        self.arrival.drain(lo..hi);
+        self.source.drain(lo..hi);
+        self.gone += hi - lo;
+        if self.text.capacity() > 1 << 20 && self.text.capacity() > 2 * self.text.len() {
+            self.text.shrink_to(self.text.len() + self.text.len() / 4);
+        }
+        slim(&mut self.starts);
+        slim(&mut self.arrival);
+        slim(&mut self.source);
+    }
+
+    /// The memory the lines take: (their text, what is kept of each).
+    pub fn held(&self) -> (usize, usize) {
+        let each = self.starts.capacity() * 8 + self.arrival.capacity() * 8 + self.source.capacity() * 2;
+        (self.text.capacity(), each)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -354,6 +422,68 @@ impl Table {
     /// Lines in the plan, parsed or not.
     pub fn planned(&self) -> usize {
         self.plan.len()
+    }
+
+    /// Lines `lo..hi` were taken out of the stream and the later ones
+    /// moved down ([`Lines::drop_range`]): take their rows out, and number
+    /// the lines as they are now.  Everything in the plan is to be parsed
+    /// first.  Returns the rows that went (the rows after them move down
+    /// as the lines did) and how many lines that did not parse.
+    pub fn drop_lines(&mut self, lo: u32, hi: u32) -> (std::ops::Range<usize>, usize) {
+        let shift = hi - lo;
+        // (rows follow the plan, which is in line order)
+        let r0 = self.row_line.partition_point(|&l| l < lo);
+        let r1 = self.row_line.partition_point(|&l| l < hi);
+        let w = self.width;
+        if r1 > r0 && !self.pool.is_empty() {
+            // the cells kept apart from their lines go with their rows: a
+            // row's are after those of the rows before it, but for a word
+            // that the rows parsed together with it share
+            let index = |r: &CellRef| (r.start & POOL != 0).then_some((r.start & !POOL) as usize);
+            let a = self.cells[..r0 * w].iter().filter_map(index).max().map_or(0, |i| i + 1);
+            let b = self.cells[r1 * w..].iter().filter_map(index).min().unwrap_or(self.pool.len());
+            if a < b {
+                self.pool.drain(a..b);
+                for r in self.cells[r1 * w..].iter_mut().filter(|r| r.start & POOL != 0) {
+                    r.start -= (b - a) as u32;
+                }
+                slim(&mut self.pool);
+            }
+        }
+        self.cells.drain(r0 * w..r1 * w);
+        self.row_line.drain(r0..r1);
+        for l in &mut self.row_line[r0..] {
+            *l -= shift;
+        }
+        let p0 = self.plan.partition_point(|&l| l < lo);
+        let p1 = self.plan.partition_point(|&l| l < hi);
+        self.plan.drain(p0..p1);
+        for l in &mut self.plan[p0..] {
+            *l -= shift;
+        }
+        self.parsed_to -= self.parsed_to.min(p1) - self.parsed_to.min(p0);
+        let before = self.rejected.len();
+        self.rejected.retain_mut(|(l, _)| moved(*l, lo, hi).map(|m| *l = m).is_some());
+        self.suspects.retain_mut(|l| moved(*l, lo, hi).map(|m| *l = m).is_some());
+        // (a table that follows nothing has no such place)
+        if self.follow_from != usize::MAX {
+            self.follow_from = moved_to(self.follow_from, lo as usize, hi as usize);
+        }
+        self.header = self.header.and_then(|h| moved(h, lo, hi));
+        self.end = self.end.map(|e| moved_to(e as usize, lo as usize, hi as usize) as u32);
+        slim(&mut self.cells);
+        slim(&mut self.row_line);
+        slim(&mut self.plan);
+        (r0..r1, before - self.rejected.len())
+    }
+
+    /// The memory the table takes, the lines apart.
+    pub fn held(&self) -> usize {
+        self.cells.capacity() * 8
+            + (self.row_line.capacity() + self.plan.capacity()) * 4
+            + self.rejected.capacity() * 24
+            + self.pool.capacity() * 24
+            + self.pool.iter().map(|s| s.capacity()).sum::<usize>()
     }
 }
 
@@ -947,5 +1077,87 @@ mod tests {
         lines.push("5,6", 0.0, 0);
         t.catch_up(&lines);
         assert_eq!(t.row(&lines, 2).collect::<Vec<_>>(), ["5", "6"]);
+    }
+
+    /// Everything a table of `texts` shows: its rows, and the lines it left out.
+    fn all_of(t: &Table, lines: &Lines) -> (Vec<Vec<String>>, Vec<(u32, Option<usize>)>, Vec<u32>) {
+        let rows = (0..t.rows()).map(|r| t.row(lines, r).map(|s| s.to_string()).collect()).collect();
+        (rows, t.rejected.clone(), t.row_line.clone())
+    }
+
+    /// Take ranges of lines out of a table that is being added to: after
+    /// each, the table is the one that the lines left would have made, and
+    /// goes on with the lines that arrive.
+    fn as_if_never_read(sp: &Splitter, width: usize, texts: &[String]) -> usize {
+        let mut dice = Dice(texts.len() as u64);
+        let (first, mut rest) = texts.split_at(texts.len() / 2);
+        let mut left: Vec<String> = first.to_vec();
+        let mut lines = Lines::default();
+        lines.extend(first.iter().map(|s| s.as_str()), 0.0, 0);
+        let mut t = Table::new(sp.clone(), width, 0);
+        t.catch_up(&lines);
+        let (mut gone, mut pooled) = (0, 0);
+        for round in 0..40 {
+            let n = lines.len();
+            // from the start mostly, as a limit does; from the middle too, and all of it
+            let lo = if round % 3 == 2 { dice.roll(n + 1) } else { 0 };
+            let hi = if round == 20 { n } else { (lo + dice.roll(n / 6 + 2)).min(n) };
+            let (rows, rejected) = (t.rows(), t.rejected.len());
+            pooled += t.pool.len();
+            lines.drop_range(lo, hi);
+            let (went, unparsed) = t.drop_lines(lo as u32, hi as u32);
+            left.drain(lo..hi);
+            gone += hi - lo;
+            assert_eq!((t.rows(), t.rejected.len()), (rows - went.len(), rejected - unparsed));
+            // some more arrive
+            let more = dice.roll(rest.len().min(60) + 1);
+            lines.extend(rest[..more].iter().map(|s| s.as_str()), 0.0, 0);
+            left.extend_from_slice(&rest[..more]);
+            rest = &rest[more..];
+            t.catch_up(&lines);
+            let mut fresh = Lines::default();
+            fresh.extend(left.iter().map(|s| s.as_str()), 0.0, 0);
+            let mut want = Table::new(sp.clone(), width, 0);
+            want.catch_up(&fresh);
+            assert_eq!((0..lines.len()).map(|i| lines.get(i)).collect::<Vec<_>>(), left, "round {round}: lines");
+            assert_eq!(all_of(&t, &lines), all_of(&want, &fresh), "round {round}: lines {lo}..{hi} of {n}");
+            assert_eq!((t.planned(), t.parsed_to, t.follow_from), (left.len(), left.len(), left.len()));
+        }
+        assert_eq!(lines.gone, gone);
+        pooled
+    }
+
+    #[test]
+    fn a_table_without_some_lines_is_as_if_they_were_never_read() {
+        // cells in quotes are kept apart from their lines
+        let mut dice = Dice(5);
+        let mut texts: Vec<String> = (0..1500)
+            .map(|n| match dice.roll(5) {
+                0 => format!("\"{n}, x\",{},\"say \"\"{n}\"\"\"", n % 7),
+                1 => format!("{n},only two"),
+                2 => "not a row".to_string(),
+                _ => format!("{n},{},plain {n}", n % 7),
+            })
+            .collect();
+        assert!(as_if_never_read(&Splitter::new(Delimiter::Str(",".into())), 3, &texts) > 100);
+        // and so are the words of JSON, which rows read together share
+        texts = (0..1500)
+            .map(|n| match dice.roll(6) {
+                0 => format!("{{\"id\": {n}, \"ok\": true, \"at\": \"a\\nb {n}\"}}"),
+                1 => format!("{{\"id\": {n}, \"ok\": null, \"at\": 1.50}}"),
+                2 => "{\"id\": 1}".to_string(),
+                3 => "no json".to_string(),
+                _ => format!("{{\"id\": {n}, \"ok\": false, \"at\": \"plain\"}}"),
+            })
+            .collect();
+        assert!(as_if_never_read(&Splitter::new(Delimiter::Json), 3, &texts) > 100);
+        let texts: Vec<String> = (0..600).map(|n| format!("line {n}")).collect();
+        as_if_never_read(&Splitter::new(Delimiter::Raw), 1, &texts);
+    }
+
+    #[test]
+    fn a_place_moves_with_the_lines() {
+        assert_eq!([3, 4, 6, 7, 9].map(|l| moved(l, 4, 7)), [Some(3), None, None, Some(4), Some(6)]);
+        assert_eq!([3, 4, 6, 7, 9].map(|at| moved_to(at, 4, 7)), [3, 4, 4, 4, 6]);
     }
 }

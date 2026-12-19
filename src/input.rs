@@ -9,6 +9,8 @@
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -454,13 +456,24 @@ impl Batcher<'_> {
 
 /// Read `reader` to the end, sending batches.  `json` is the -d json flag
 /// (Some(true)), another delimiter (Some(false)) or inference (None).
+#[cfg(test)]
 pub fn pump(reader: impl Read, source: usize, json: Option<bool>, tx: &Sender<Event>) -> Option<String> {
-    pump_inner(reader, source, json, tx, false)
+    pump_inner(reader, source, json, tx, false, &AtomicBool::new(false))
 }
 
 /// `pump`, but a file is followed like `tail -f`: at the end it sends
 /// Done once (everything there has been read) and keeps polling.
-fn pump_inner(mut reader: impl Read, source: usize, json: Option<bool>, tx: &Sender<Event>, follow: bool) -> Option<String> {
+///
+/// While `paused` is set nothing is read (`:pause`).  Nothing is lost by
+/// it: a pipe fills and its writer waits, and a file is still there.
+fn pump_inner(
+    mut reader: impl Read,
+    source: usize,
+    json: Option<bool>,
+    tx: &Sender<Event>,
+    follow: bool,
+    paused: &AtomicBool,
+) -> Option<String> {
     let mut caught_up = false;
     let mut split = LineSplitter::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -470,6 +483,17 @@ fn pump_inner(mut reader: impl Read, source: usize, json: Option<bool>, tx: &Sen
     let mut out = Batcher { source, json, json_like: None, held: Vec::new(), tx };
     let mut pace = Pace::new();
     loop {
+        if paused.load(Ordering::Relaxed) {
+            // what was read is shown: only the reading stops
+            if out.send(&mut batch, false) {
+                (first, held_since) = (false, None);
+            }
+            while paused.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(50));
+            }
+            // (the wait was ours, not the source's)
+            pace = Pace::new();
+        }
         let asked = Instant::now();
         let read = reader.read(&mut buf);
         // a file is all there when it is opened: a slow disk is not a pause
@@ -523,11 +547,11 @@ pub enum Source {
     Command(String),
 }
 
-pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>) -> Option<Child> {
+pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>, paused: Arc<AtomicBool>) -> Option<Child> {
     match src {
         Source::Stdin => {
             thread::spawn(move || {
-                let err = pump(std::io::stdin().lock(), source, json, &tx);
+                let err = pump_inner(std::io::stdin().lock(), source, json, &tx, false, &paused);
                 let _ = tx.send(Event::Done { source, error: err });
             });
             None
@@ -536,8 +560,8 @@ pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>) 
             thread::spawn(move || {
                 let err = match std::fs::File::open(&path) {
                     // a regular file is followed for appended lines
-                    Ok(f) if f.metadata().is_ok_and(|m| m.is_file()) => pump_inner(f, source, json, &tx, true),
-                    Ok(f) => pump(f, source, json, &tx),
+                    Ok(f) if f.metadata().is_ok_and(|m| m.is_file()) => pump_inner(f, source, json, &tx, true, &paused),
+                    Ok(f) => pump_inner(f, source, json, &tx, false, &paused),
                     Err(e) => Some(format!("{path}: {e}")),
                 };
                 let _ = tx.send(Event::Done { source, error: err });
@@ -556,7 +580,7 @@ pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>) 
                 Ok(mut child) => {
                     let out = child.stdout.take().unwrap();
                     thread::spawn(move || {
-                        let err = pump(out, source, json, &tx);
+                        let err = pump_inner(out, source, json, &tx, false, &paused);
                         let _ = tx.send(Event::Done { source, error: err });
                     });
                     Some(child)
@@ -676,6 +700,20 @@ mod tests {
         assert_eq!(lines, [r#"{"a": 1}"#, r#"{"a": 2}"#]);
         let lines = all_lines(&["{\n\"a\": 1\n}\n{\n", "\"a\": 2\n", "}\n"], Some(true));
         assert_eq!(lines, [r#"{"a": 1}"#, r#"{"a": 2}"#]);
+    }
+
+    #[test]
+    fn a_paused_reader_reads_nothing_until_it_is_let_go() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let paused = Arc::new(AtomicBool::new(true));
+        let flag = paused.clone();
+        let reader = thread::spawn(move || pump_inner(&b"a\nb\n"[..], 0, None, &tx, false, &flag));
+        thread::sleep(Duration::from_millis(150));
+        assert!(rx.try_recv().is_err());
+        paused.store(false, Ordering::Relaxed);
+        assert_eq!(reader.join().unwrap(), None);
+        let Event::Lines { lines, .. } = rx.recv().unwrap() else { panic!() };
+        assert_eq!(lines.to_vec(), ["a", "b"]);
     }
 
     #[test]
@@ -805,7 +843,7 @@ mod tests {
     #[test]
     fn a_command_is_read_to_its_end() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let child = spawn(Source::Command("echo hello; echo world".into()), 0, None, tx);
+        let child = spawn(Source::Command("echo hello; echo world".into()), 0, None, tx, Arc::new(AtomicBool::new(false)));
         let mut lines = vec![];
         for e in rx.iter() {
             match e {

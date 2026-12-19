@@ -29,6 +29,7 @@ All files are created automatically on first use. If a file is missing or contai
 | `theme` | `string` | `"default"` | Color theme name (built-in or custom) |
 | `keymap` | `string` | `"vim"` | Keymap preset name (built-in or custom) |
 | `status_format` | `string` | `"{sort} \| {filter} \| {search} \| {position} \| {unique}{time_window}{skipped}{pipe}{tailing}{loading}{behind}"` | Status bar format string |
+| `max_lines` | `number` | none | Keep only the newest N lines of each input (`:set max-lines`); see [Memory](keybindings.md#memory) |
 
 Example:
 
@@ -279,11 +280,16 @@ The status bar format can be customized using a format string with named variabl
 | `{session}` | `Session: my-session` or empty |
 | `{pipe}` | `⇥ Pipe (150 rows) · Q to send` or empty |
 | `{behind}` | `⚠` when input is arriving faster than processing, or empty |
+| `{dropped}` | `Dropped: 12,400 oldest lines (limit 100,000)`, `Limit: newest 100,000 lines` before any line has gone, or empty |
+| `{memory}` | `Memory: 6.1 GB held, 1.9 GB left` when memory is short, or empty |
+| `{paused}` | `Paused (:resume)` while reading is paused, or empty |
 | `{tailing}` | `\| Tailing` (themed) or empty |
 | `{loading}` | `\| ⠋ Filtering 1,000 rows` or `\| ✔ Filtered 1,000 → 500 rows` (themed) or empty |
 | `{keymap}` | `vim` |
 | `{theme}` | `dracula` |
 | `{<color_slot>}` | Any theme color slot (e.g. `{accent}`, `{muted}`, `{cursor_bg}`, `{header_fg}`, etc.) |
+
+`{dropped}`, `{memory}` and `{paused}` are added to the end of a format that does not name them, whenever they have something to say: lines that were dropped are never out of sight.
 
 Inactive sections (`{sort}`, `{filter}`, `{search}`) produce empty strings, and any resulting consecutive `|` separators (including Rich-markup-wrapped ones) are automatically cleaned up.
 

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::actions::{self, set_sort, toggle_unique};
-use crate::app::{App, Ask, Severity};
+use crate::app::{App, Ask, Severity, commas};
 use crate::buffer::{self, Derive, Filter};
 use crate::suggest::{ColumnInfo, ExContext, ExModeProvider};
 use crate::types::ColumnType;
@@ -42,6 +42,12 @@ const ALIASES: &[(&str, &str)] = &[
     ("header", "header"),
     ("noheader", "noheader"),
     ("set", "set"),
+    ("limit", "limit"),
+    ("drop", "drop"),
+    ("pause", "pause"),
+    ("resume", "resume"),
+    ("memory", "memory"),
+    ("mem", "memory"),
     ("help", "help"),
     ("clear", "clear"),
     ("reset", "clear"),
@@ -97,6 +103,62 @@ pub fn submit(app: &mut App, value: &str) {
     }
     if !dispatch(app, text) {
         open_with(app, text);
+    }
+}
+
+/// `:limit <N|off>`: keep only the newest N lines of each input, in this run.
+fn cmd_limit(app: &mut App, args: &str) -> bool {
+    use crate::limit::{Limit, LimitFrom, limit_source, parse_lines};
+    if args.trim().is_empty() {
+        let msg = match app.limit {
+            Some(l) => format!("Row limit: the newest {} lines{} (:limit off takes it off)", commas(l.lines), limit_source(l.from)),
+            None => "No row limit. :limit N keeps only the newest N rows".to_string(),
+        };
+        app.notify(msg, Severity::Info);
+        return true;
+    }
+    match parse_lines(args) {
+        Err(e) => {
+            app.notify(e, Severity::Error);
+            false
+        }
+        Ok(None) => {
+            app.set_limit(None);
+            app.notify("Row limit off: every line is kept from now on", Severity::Info);
+            true
+        }
+        Ok(Some(n)) => {
+            let before = app.lines_gone();
+            app.set_limit(Some(Limit { lines: n, from: LimitFrom::Command }));
+            let gone = app.lines_gone() - before;
+            let now = if gone > 0 { format!("; dropped {} older lines", commas(gone)) } else { String::new() };
+            app.notify(format!("Keeping the newest {} lines of each input{now}", commas(n)), Severity::Info);
+            true
+        }
+    }
+}
+
+/// `:set max-lines <N|off>`: the same, saved for the runs to come.
+fn save_max_lines(app: &mut App, value: &str) -> bool {
+    use crate::limit::{Limit, LimitFrom, parse_lines};
+    match parse_lines(value) {
+        Err(e) => {
+            app.notify(e, Severity::Error);
+            false
+        }
+        Ok(n) => {
+            app.config.max_lines = n.unwrap_or(0);
+            let _ = app.config.save();
+            app.set_limit(n.map(|lines| Limit { lines, from: LimitFrom::Setting }));
+            app.notify(
+                match n {
+                    Some(n) => format!("Saved max_lines: the newest {} lines of each input are kept", commas(n)),
+                    None => "Saved max_lines: off".to_string(),
+                },
+                Severity::Info,
+            );
+            true
+        }
     }
 }
 
@@ -226,15 +288,44 @@ fn dispatch(app: &mut App, text: &str) -> bool {
         "set" => {
             let parts: Vec<&str> = args.splitn(2, char::is_whitespace).filter(|s| !s.is_empty()).collect();
             if parts.len() < 2 {
-                app.notify("Usage: set theme <name> | set keymap <name>", Severity::Error);
+                app.notify("Usage: set theme <name> | set keymap <name> | set max-lines <N|off>", Severity::Error);
                 return true;
             }
             let val = parts[1].trim();
             match parts[0].to_lowercase().as_str() {
                 "theme" => actions::apply_theme(app, val),
                 "keymap" => actions::apply_keymap(app, val),
+                "max-lines" | "max_lines" => return save_max_lines(app, val),
                 s => app.notify(format!("Unknown setting: {s}"), Severity::Error),
             }
+            true
+        }
+        "limit" => cmd_limit(app, args),
+        "drop" => {
+            let n = app.clear_rows();
+            if n > 0 {
+                app.notify(format!("Dropped {} lines; what arrives from now on is shown", commas(n)), Severity::Info);
+            } else {
+                app.notify("No rows to drop", Severity::Info);
+            }
+            true
+        }
+        "pause" | "resume" => {
+            let pause = canon == "pause";
+            if pause == app.is_paused() {
+                app.notify(if pause { "Reading is already paused (:resume reads on)" } else { "Reading is not paused" }, Severity::Info);
+            } else if pause && !app.reading() {
+                app.notify("Nothing is being read: every input has ended", Severity::Info);
+            } else {
+                app.set_paused(pause);
+                app.notify(if pause { "Reading is paused; the input waits (:resume reads on)" } else { "Reading again" }, Severity::Info);
+            }
+            true
+        }
+        "memory" => {
+            app.check_memory();
+            let report = app.memory_report();
+            app.notify_titled("Memory", report, Severity::Info, 20.0);
             true
         }
         "help" => {

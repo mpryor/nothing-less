@@ -38,6 +38,30 @@ struct Joiner {
     held: Vec<String>,
 }
 
+impl Feed {
+    /// The stream it reads, and the lines of it that it has read.
+    pub fn reads(&self) -> (usize, usize) {
+        (self.parent, self.read_to)
+    }
+
+    /// Lines `lo..hi` were taken out of the stream it reads.
+    pub fn lines_dropped(&mut self, lo: usize, hi: usize) {
+        self.read_to = crate::store::moved_to(self.read_to, lo, hi);
+    }
+}
+
+impl Origin {
+    /// The first line of its stream that may be taken out ([`Parse::head`]).
+    pub fn head(&self) -> usize {
+        self.parse.head()
+    }
+
+    /// Lines `lo..hi` were taken out of its stream.
+    pub fn lines_dropped(&mut self, lo: usize, hi: usize) {
+        self.parse.lines_dropped(lo, hi);
+    }
+}
+
 impl Joiner {
     fn add(&mut self, line: &str, source: u16) {
         let k = source as usize;

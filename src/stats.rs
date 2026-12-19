@@ -743,8 +743,14 @@ pub fn account(b: &Buffer, d: &Data, p: &Parse, streaming: bool) -> J {
         unverified = vec![format!("input was still arriving while counting ({})", problems.join("; "))];
         problems.clear();
     }
+    if d.lines.gone > 0 {
+        notes.push(format!(
+            "{} older lines were dropped (row limit or :drop) and are in no count here",
+            commas(d.lines.gone)
+        ));
+    }
     let mut r = json!({
-        "source": {"kind": kind, "lines": source_lines},
+        "source": {"kind": kind, "lines": source_lines, "dropped_lines": d.lines.gone},
         "steps": steps,
         "expected": {"rows": expected_rows},
         "shown": {"rows": shown_rows},
