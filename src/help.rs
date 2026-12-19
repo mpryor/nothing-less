@@ -251,172 +251,175 @@ fn release_notes() -> Option<&'static str> {
     NOTES.as_deref()
 }
 
-type Entry = (Option<&'static str>, &'static str, &'static str);
+/// (action id, key, description, words): the words are what the action is
+/// called elsewhere (`cut`, `grep -v`, `order by`), found by a search of the
+/// help and never shown; none where the description is the only name.
+type Entry = (Option<&'static str>, &'static str, &'static str, &'static str);
 
-/// KEYBINDING_CATEGORIES (keybindings.md §10.1), verbatim.
+/// KEYBINDING_CATEGORIES (keybindings.md §10.1), verbatim, with their words.
 pub const CATEGORIES: &[(&str, &[Entry])] = &[
     (
         "Buffers",
         &[
-            (None, "1-9", "Switch to buffer"),
-            (Some("app.show_tab_next"), "L", "Next buffer"),
-            (Some("app.show_tab_previous"), "H", "Previous buffer"),
-            (Some("app.close_active_buffer"), "q", "Close buffer or quit"),
-            (Some("app.pipe_and_exit"), "Q", "Quit (pipe output if piped)"),
-            (Some("app.add_buffer"), "N", "New buffer"),
-            (Some("app.rename_buffer"), "r", "Rename buffer"),
-            (Some("app.merge_buffers"), "M", "Merge with another buffer"),
+            (None, "1-9", "Switch to buffer", "tab go"),
+            (Some("app.show_tab_next"), "L", "Next buffer", "tab"),
+            (Some("app.show_tab_previous"), "H", "Previous buffer", "tab"),
+            (Some("app.close_active_buffer"), "q", "Close buffer or quit", "exit tab"),
+            (Some("app.pipe_and_exit"), "Q", "Quit (pipe output if piped)", "exit stdout print"),
+            (Some("app.add_buffer"), "N", "New buffer", "tab create"),
+            (Some("app.rename_buffer"), "r", "Rename buffer", "tab name title"),
+            (Some("app.merge_buffers"), "M", "Merge with another buffer", "join concat union combine append tab"),
         ],
     ),
     (
         "Groups",
         &[
-            (Some("app.show_group_next"), "}", "Next group"),
-            (Some("app.show_group_previous"), "{", "Previous group"),
-            (Some("app.rename_group"), "R", "Rename group"),
-            (Some("app.open_file"), "O", "Open file"),
+            (Some("app.show_group_next"), "}", "Next group", ""),
+            (Some("app.show_group_previous"), "{", "Previous group", ""),
+            (Some("app.rename_group"), "R", "Rename group", "name title"),
+            (Some("app.open_file"), "O", "Open file", "load add read"),
         ],
     ),
     (
         "Navigation",
         &[
-            (Some("table.cursor_left"), "h / b / B", "Left"),
-            (Some("table.cursor_right"), "l / w", "Right"),
-            (None, "left / right", "Scroll left / right"),
-            (Some("table.cursor_down"), "j", "Down"),
-            (Some("table.cursor_up"), "k", "Up"),
-            (Some("table.scroll_to_beginning"), "0", "First column"),
-            (Some("table.scroll_to_end"), "$", "Last column"),
-            (Some("table.scroll_top"), "g", "First row"),
-            (Some("table.scroll_bottom"), "G", "Last row"),
-            (Some("table.page_up"), "ctrl+u", "Page up"),
-            (Some("table.page_down"), "ctrl+d", "Page down"),
-            (Some("buffer.jump_columns"), "c", "Jump to column"),
+            (Some("table.cursor_left"), "h / b / B", "Left", "column back"),
+            (Some("table.cursor_right"), "l / w", "Right", "column forward"),
+            (None, "left / right", "Scroll left / right", "sideways horizontal pan"),
+            (Some("table.cursor_down"), "j", "Down", "row next"),
+            (Some("table.cursor_up"), "k", "Up", "row"),
+            (Some("table.scroll_to_beginning"), "0", "First column", "start beginning home"),
+            (Some("table.scroll_to_end"), "$", "Last column", "end"),
+            (Some("table.scroll_top"), "g", "First row", "top start beginning head home"),
+            (Some("table.scroll_bottom"), "G", "Last row", "bottom end tail"),
+            (Some("table.page_up"), "ctrl+u", "Page up", "scroll back"),
+            (Some("table.page_down"), "ctrl+d", "Page down", "scroll forward"),
+            (Some("buffer.jump_columns"), "c", "Jump to column", "goto go find"),
         ],
     ),
     (
         "Marks",
         &[
-            (None, ":mark a-z", "Set mark at current row"),
-            (None, "' + a-z", "Jump to mark"),
-            (None, "''", "Jump to previous position"),
+            (None, ":mark a-z", "Set mark at current row", "bookmark remember"),
+            (None, "' + a-z", "Jump to mark", "bookmark goto go return"),
+            (None, "''", "Jump to previous position", "back return goto"),
         ],
     ),
     (
         "Column Visibility",
         &[
-            (Some("app.filter_columns"), "C", "Show/hide columns"),
-            (Some("app.toggle_arrival"), "A", "Toggle arrival timestamps"),
-            (Some("buffer.pin_column"), "m", "Pin/unpin column"),
-            (Some("buffer.hide_column"), "X", "Hide column"),
-            (Some("buffer.move_column_right"), ">", "Move column right"),
-            (Some("buffer.move_column_left"), "<", "Move column left"),
+            (Some("app.filter_columns"), "C", "Show/hide columns", "select choose pick cut visible"),
+            (Some("app.toggle_arrival"), "A", "Toggle arrival timestamps", "time received when clock"),
+            (Some("buffer.pin_column"), "m", "Pin/unpin column", "freeze lock sticky fix"),
+            (Some("buffer.hide_column"), "X", "Hide column", "remove delete drop cut"),
+            (Some("buffer.move_column_right"), ">", "Move column right", "reorder rearrange swap order"),
+            (Some("buffer.move_column_left"), "<", "Move column left", "reorder rearrange swap order"),
         ],
     ),
-    ("Pivoting", &[(Some("app.mark_unique"), "U", "Mark column as key"), (None, "enter", "Drill into pivot")]),
+    ("Pivoting", &[(Some("app.mark_unique"), "U", "Mark column as key", "group pivot uniq unique distinct count composite aggregate dedupe"), (None, "enter", "Drill into pivot", "open expand detail rows group")]),
     (
         "Filtering",
         &[
-            (Some("app.filter"), "f", "Filter column"),
-            (Some("app.filter_cursor_word"), "F", "Filter by cursor word"),
-            (Some("app.exclude_filter"), "e", "Exclude from column"),
-            (Some("app.exclude_filter_cursor_word"), "E", "Exclude by cursor word"),
-            (Some("app.filter_any"), "|", "Filter all columns"),
-            (Some("app.search_to_filter"), "&", "Search to filter"),
-            (Some("app.time_window"), "@", "Time window / timestamp conversion"),
+            (Some("app.filter"), "f", "Filter column", "grep where keep match only include"),
+            (Some("app.filter_cursor_word"), "F", "Filter by cursor word", "grep where keep cell value"),
+            (Some("app.exclude_filter"), "e", "Exclude from column", "grep -v remove drop reject not without"),
+            (Some("app.exclude_filter_cursor_word"), "E", "Exclude by cursor word", "grep -v remove drop reject not cell value"),
+            (Some("app.filter_any"), "|", "Filter all columns", "grep where keep any anywhere"),
+            (Some("app.search_to_filter"), "&", "Search to filter", "grep keep matches convert"),
+            (Some("app.time_window"), "@", "Time window / timestamp conversion", "since last recent range between date timezone tz utc epoch"),
         ],
     ),
     (
         "Searching & Highlighting",
         &[
-            (Some("app.search"), "/", "Search"),
-            (Some("buffer.search_cursor_word"), "*", "Search cursor word"),
-            (Some("buffer.next_search"), "n", "Next match"),
-            (Some("buffer.previous_search"), "p", "Previous match"),
-            (Some("app.add_highlight"), "+", "Pin search as highlight (clears all if no search)"),
-            (Some("app.navigate_highlight"), "-", "Navigate, recolor, or remove pinned highlights"),
+            (Some("app.search"), "/", "Search", "find grep regex look"),
+            (Some("buffer.search_cursor_word"), "*", "Search cursor word", "find cell value"),
+            (Some("buffer.next_search"), "n", "Next match", "find result forward"),
+            (Some("buffer.previous_search"), "p", "Previous match", "find result back"),
+            (Some("app.add_highlight"), "+", "Pin search as highlight (clears all if no search)", "color colour mark keep"),
+            (Some("app.navigate_highlight"), "-", "Navigate, recolor, or remove pinned highlights", "color colour delete jump"),
         ],
     ),
     (
         "Sorting & Analysis",
         &[
-            (Some("buffer.sort"), "s", "Sort column"),
-            (Some("buffer.aggregations"), "a", "Column aggregations (count, sum, avg, min, max)"),
-            (Some("buffer.row_accounting"), "=", "Row accounting (recount the view from its source)"),
-            (Some("buffer.view_recipe"), "V", "Recipe (how this view was built, step by step)"),
-            (Some("app.exmode"), ":", "Ex mode (s/, sort, filter, w, q, ...)"),
+            (Some("buffer.sort"), "s", "Sort column", "order ascending descending asc desc rank"),
+            (Some("buffer.aggregations"), "a", "Column aggregations (count, sum, avg, min, max)", "total average mean stats statistics summary summarize"),
+            (Some("buffer.row_accounting"), "=", "Row accounting (recount the view from its source)", "verify check audit reconcile total dropped"),
+            (Some("buffer.view_recipe"), "V", "Recipe (how this view was built, step by step)", "history audit explain provenance query"),
+            (Some("app.exmode"), ":", "Ex mode (s/, sort, filter, w, q, ...)", "command prompt colon vim"),
         ],
     ),
-    ("Output", &[(Some("app.write_to_file"), "W", "Write to file"), (Some("buffer.copy"), "y", "Copy cell")]),
-    ("Shell Commands", &[(Some("app.run_command"), "!", "Run shell command")]),
+    ("Output", &[(Some("app.write_to_file"), "W", "Write to file", "save export tee output dump csv"), (Some("buffer.copy"), "y", "Copy cell", "yank clipboard")]),
+    ("Shell Commands", &[(Some("app.run_command"), "!", "Run shell command", "exec execute pipe bash sh process")]),
     (
         "Delimiter / File Parsing",
         &[
-            (Some("app.delimiter"), "D", "Change delimiter"),
-            (Some("app.column_delimiter"), "d", "Split column"),
-            (Some("app.detect_log_format"), "P", "Choose format or delimiter"),
-            (Some("app.toggle_header"), "^", "First line: header or row (columns numbered)"),
+            (Some("app.delimiter"), "D", "Change delimiter", "separator csv tsv tab comma parse regex raw json split"),
+            (Some("app.column_delimiter"), "d", "Split column", "cut awk separate divide parse extract delimiter regex"),
+            (Some("app.detect_log_format"), "P", "Choose format or delimiter", "log parse detect pattern regex layout saved"),
+            (Some("app.toggle_header"), "^", "First line: header or row (columns numbered)", "headerless names titles heading"),
         ],
     ),
-    ("JSON", &[(Some("app.json_header"), "J", "Extract JSON key")]),
-    ("Tail Mode", &[(Some("buffer.toggle_tail"), "t", "Toggle tail mode"), (Some("buffer.reset_highlights"), "x", "Reset highlights")]),
-    ("Excluded Lines", &[(Some("buffer.view_unparsed_logs"), "~", "View excluded lines")]),
-    ("Appearance", &[(Some("app.select_theme"), "T", "Select theme"), (Some("app.select_keymap"), "K", "Select keymap")]),
+    ("JSON", &[(Some("app.json_header"), "J", "Extract JSON key", "jq field parse flatten nested path")]),
+    ("Tail Mode", &[(Some("buffer.toggle_tail"), "t", "Toggle tail mode", "follow -f live stream bottom autoscroll"), (Some("buffer.reset_highlights"), "x", "Reset highlights", "clear new green")]),
+    ("Excluded Lines", &[(Some("buffer.view_unparsed_logs"), "~", "View excluded lines", "skipped unparsed rejected dropped errors bad malformed")]),
+    ("Appearance", &[(Some("app.select_theme"), "T", "Select theme", "color colour dark light scheme"), (Some("app.select_keymap"), "K", "Select keymap", "keys bindings shortcuts vim emacs")]),
     (
         "Sessions & Views",
-        &[(Some("app.session_menu"), "S", "Save, load, or delete sessions"), (Some("app.view_menu"), "v", "Save, load, or delete views")],
+        &[(Some("app.session_menu"), "S", "Save, load, or delete sessions", "restore resume state workspace"), (Some("app.view_menu"), "v", "Save, load, or delete views", "layout restore preset filters")],
     ),
-    ("Help", &[(Some("app.help"), "?", "Show help"), (Some("app.caption"), "#", "Show caption overlay")]),
+    ("Help", &[(Some("app.help"), "?", "Show help", "keys bindings shortcuts docs manual"), (Some("app.caption"), "#", "Show caption overlay", "demo keystrokes screencast")]),
 ];
 
 
-/// EXMODE_CATEGORIES (§10.2): (command, alias, description).
-pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str)])] = &[
+/// EXMODE_CATEGORIES (§10.2): (command, alias, description, words).
+pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
     (
         "Substitution",
         &[
-            ("s/pat/rep/", "", "Substitute in current column"),
-            ("s/pat/rep/g", "", "Substitute in all columns"),
-            ("s/pat/rep/i", "", "Case-insensitive substitute"),
-            ("s/pat/rep/gi", "", "All columns, case-insensitive"),
+            ("s/pat/rep/", "", "Substitute in current column", "replace sed regex change rewrite"),
+            ("s/pat/rep/g", "", "Substitute in all columns", "replace sed global everywhere"),
+            ("s/pat/rep/i", "", "Case-insensitive substitute", "replace sed ignore"),
+            ("s/pat/rep/gi", "", "All columns, case-insensitive", "replace sed"),
         ],
     ),
     (
         "Filtering & Sorting",
         &[
-            ("sort <col> [asc|desc]", "", "Sort by column name"),
-            ("filter <col> <pat>", "f", "Filter column by pattern"),
-            ("exclude <col> <pat>", "e", "Exclude matches from column"),
-            ("where <condition>", "", "Filter by expression: latency > 500 && code != 200"),
-            ("let <name> = <expr>", "add-column", "Add a computed column: secs = ms / 1000"),
-            ("agg <fn>(<col>), ...", "aggregate", "Per-group sum, avg, min, max, distinct"),
-            ("bucket <col> <size>", "", "Group into time buckets: bucket time 5m"),
-            ("bucket _arrival <size>", "", "The same, by when each row was read"),
-            ("clear", "reset", "Reset sort, search, and columns"),
+            ("sort <col> [asc|desc]", "", "Sort by column name", "order ascending descending"),
+            ("filter <col> <pat>", "f", "Filter column by pattern", "grep keep only"),
+            ("exclude <col> <pat>", "e", "Exclude matches from column", "grep -v remove drop reject not"),
+            ("where <condition>", "", "Filter by expression: latency > 500 && code != 200", "sql query grep awk compare greater less equals"),
+            ("let <name> = <expr>", "add-column", "Add a computed column: secs = ms / 1000", "formula calculate derive awk math expression new"),
+            ("agg <fn>(<col>), ...", "aggregate", "Per-group sum, avg, min, max, distinct", "count total mean average statistics summarize"),
+            ("bucket <col> <size>", "", "Group into time buckets: bucket time 5m", "histogram bin interval window minute hour rate"),
+            ("bucket _arrival <size>", "", "The same, by when each row was read", "histogram bin interval rate received"),
+            ("clear", "reset", "Reset sort, search, and columns", "undo remove all"),
         ],
     ),
-    ("Columns", &[("cols <c1|c2|...>", "columns", "Show only named columns"), ("cols all", "", "Show all columns")]),
-    ("Navigation", &[(":<number>", "", "Jump to line number"), (":<number>%", "", "Jump to percentage of file")]),
+    ("Columns", &[("cols <c1|c2|...>", "columns", "Show only named columns", "select cut choose keep hide"), ("cols all", "", "Show all columns", "unhide restore visible")]),
+    ("Navigation", &[(":<number>", "", "Jump to line number", "goto go row"), (":<number>%", "", "Jump to percentage of file", "goto go percent")]),
     (
         "Files & Buffers",
         &[
-            ("w [path]", "write", "Write buffer to file (prompts if no path)"),
-            ("recipe [path]", "", "Export this view for nless --replay"),
-            ("o <path>", "open", "Open file in new group"),
-            ("q", "quit", "Close buffer or quit"),
-            ("q!", "quit!", "Pipe to stdout and exit"),
+            ("w [path]", "write", "Write buffer to file (prompts if no path)", "save export tee output csv"),
+            ("recipe [path]", "", "Export this view for nless --replay", "save script reproduce steps"),
+            ("o <path>", "open", "Open file in new group", "load add read"),
+            ("q", "quit", "Close buffer or quit", "exit"),
+            ("q!", "quit!", "Pipe to stdout and exit", "print"),
         ],
     ),
     (
         "Settings",
         &[
-            ("set theme <name>", "", "Switch theme"),
-            ("set keymap <name>", "", "Switch keymap"),
-            ("delim <d>", "delimiter", "Change delimiter"),
+            ("set theme <name>", "", "Switch theme", "color colour dark light"),
+            ("set keymap <name>", "", "Switch keymap", "keys bindings shortcuts"),
+            ("delim <d>", "delimiter", "Change delimiter", "separator csv tsv parse"),
         ],
     ),
-    ("Column Types", &[("type <col> <type>", "", "Set column type (numeric/date/string/auto)")]),
-    ("Other", &[("help", "", "Show this help screen")]),
+    ("Column Types", &[("type <col> <type>", "", "Set column type (numeric/date/string/auto)", "cast number int float convert parse")]),
+    ("Other", &[("help", "", "Show this help screen", "docs manual keys commands")]),
 ];
 
 /// `_resolve_key`: the active keymap's keys when it overrides the id,
@@ -436,33 +439,88 @@ fn resolve_key(app: &App, id: Option<&str>, default: &str) -> String {
     }
 }
 
-/// (key or command, alias, description) under a section name.
-type Cat = (&'static str, Vec<(String, &'static str, &'static str)>);
+/// (key or command, alias, description, words) under a section name.
+type Cat = (&'static str, Vec<(String, &'static str, &'static str, &'static str)>);
 
 fn keybinding_categories(app: &App) -> Vec<Cat> {
     CATEGORIES
         .iter()
-        .map(|(n, es)| (*n, es.iter().map(|(id, k, d)| (resolve_key(app, *id, k), "", *d)).collect()))
+        .map(|(n, es)| (*n, es.iter().map(|(id, k, d, w)| (resolve_key(app, *id, k), "", *d, *w)).collect()))
         .collect()
 }
 
 fn ex_categories() -> Vec<Cat> {
-    EX_CATEGORIES.iter().map(|(n, es)| (*n, es.iter().map(|(c, a, d)| (c.to_string(), *a, *d)).collect())).collect()
+    EX_CATEGORIES.iter().map(|(n, es)| (*n, es.iter().map(|(c, a, d, w)| (c.to_string(), *a, *d, *w)).collect())).collect()
 }
 
-/// `_filter_categories`: entries with a field holding the query, any case.
+/// Words of a query that say nothing of what is looked for.
+const FILLER: &[&str] = &["a", "an", "the", "by", "to", "into", "of", "in", "on", "for", "with", "and", "or"];
+
+/// The words of a query in lower case, without the filler among them when
+/// other words are left.
+fn query_words(query: &str) -> Vec<String> {
+    let all: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let said: Vec<String> = all.iter().filter(|w| !FILLER.contains(&w.as_str())).cloned().collect();
+    if said.is_empty() { all } else { said }
+}
+
+/// A word without its ending, in each way it can be taken off (`splitting`
+/// is `splitt` and `split`), three letters or more.
+fn stems(word: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut add = |s: String| {
+        if s.chars().count() >= 3 && s != word && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    if let Some(b) = word.strip_suffix("ies") {
+        add(format!("{b}y"));
+    }
+    for end in ["es", "s", "ing", "ed"] {
+        let Some(b) = word.strip_suffix(end) else { continue };
+        add(b.to_string());
+        let mut c = b.chars().rev();
+        if end.len() > 1 && c.next().is_some_and(|l| c.next() == Some(l)) {
+            add(b[..b.len() - b.chars().next_back().map_or(0, char::len_utf8)].to_string());
+        }
+    }
+    out
+}
+
+/// How an entry answers a query word: `Some(false)` by what is written in
+/// it (the word anywhere in its key, alias or description, or its stem at
+/// the start of a word there), `Some(true)` only by one of its words, which
+/// are not shown: written out, or its first three letters or more.
+fn answers((key, alias, desc, words): &(String, &str, &str, &str), word: &str) -> Option<bool> {
+    let stems = stems(word);
+    let shown = [key.as_str(), alias, desc].map(str::to_lowercase);
+    let starts = |s: &String| shown.iter().any(|f| f.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(s.as_str())));
+    if shown.iter().any(|f| f.contains(word)) || stems.iter().any(starts) {
+        return Some(false);
+    }
+    let named = |s: &str| words.split(' ').any(|w| w == s || (s.chars().count() >= 3 && w.starts_with(s)));
+    (named(word) || stems.iter().any(|s| named(s))).then_some(true)
+}
+
+/// `_filter_categories`: the entries that answer every word of the query,
+/// in any order; in each section those that do by what is written in them
+/// before those found by another name for them.
 fn filter_categories(cats: Vec<Cat>, query: &str) -> Vec<Cat> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
+    let words = query_words(query);
+    if words.is_empty() {
         return cats;
     }
     cats.into_iter()
         .map(|(n, es)| {
-            let keep = es
+            let mut keep: Vec<(bool, _)> = es
                 .into_iter()
-                .filter(|(k, a, d)| [k.as_str(), a, d].iter().any(|f| f.to_lowercase().contains(&q)))
-                .collect::<Vec<_>>();
-            (n, keep)
+                .filter_map(|e| {
+                    let how: Option<Vec<bool>> = words.iter().map(|w| answers(&e, w)).collect();
+                    how.map(|h| (h.contains(&true), e))
+                })
+                .collect();
+            keep.sort_by_key(|(named, _)| *named);
+            (n, keep.into_iter().map(|(_, e)| e).collect::<Vec<_>>())
         })
         .filter(|(_, es)| !es.is_empty())
         .collect()
@@ -491,11 +549,19 @@ fn split_columns(cats: Vec<Cat>, searching: bool) -> (Vec<Cat>, Vec<Cat>) {
 
 /// `text` as spans in `base`, with the case-insensitive matches of `q` in
 /// `hit`.
+/// `text` with the words of the query marked where they are written in it,
+/// and their stems where a word starts with one.
 fn highlighted(text: &str, q: &str, base: Style, hit: Style) -> Vec<Span<'static>> {
-    if q.is_empty() {
+    let mut parts: Vec<String> = vec![];
+    for w in query_words(q) {
+        parts.extend(stems(&w).iter().map(|s| format!(r"\b{}", regex::escape(s))));
+        parts.push(regex::escape(&w));
+    }
+    if parts.is_empty() {
         return vec![Span::styled(text.to_string(), base)];
     }
-    let re = regex::RegexBuilder::new(&regex::escape(q)).case_insensitive(true).build().unwrap();
+    parts.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let re = regex::RegexBuilder::new(&parts.join("|")).case_insensitive(true).build().unwrap();
     let mut out = vec![];
     let mut last = 0;
     for m in re.find_iter(text) {
@@ -600,7 +666,7 @@ fn category_table(app: &App, cats: &[Cat], query: &str, key_w: usize, width: usi
         .iter()
         .flat_map(|(n, es)| {
             std::iter::once(n.width()).chain(
-                es.iter().map(|(_, a, d)| d.width() + if a.is_empty() { 0 } else { format!(" (alias: {a})").width() }),
+                es.iter().map(|(_, a, d, _)| d.width() + if a.is_empty() { 0 } else { format!(" (alias: {a})").width() }),
             )
         })
         .max()
@@ -614,7 +680,7 @@ fn category_table(app: &App, cats: &[Cat], query: &str, key_w: usize, width: usi
             v.extend(l);
             out.push(Line::from(v));
         }
-        for (key, alias, desc) in entries {
+        for (key, alias, desc, _) in entries {
             // the key, right-justified and cut with an ellipsis
             let key = if key.width() > key_w {
                 let mut s = String::new();
@@ -1538,6 +1604,159 @@ mod tests {
         let l = vec![Line::styled("  v1".to_string(), Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))];
         draw_lines(&mut b, Rect::new(0, 0, 20, 2), &l, 0);
         assert_eq!(b[(2, 0)].fg, Color::Red);
+    }
+
+    /// The keys, with the default keymap, and the commands a search finds.
+    fn found(query: &str) -> (Vec<String>, Vec<String>) {
+        let keys: Vec<Cat> =
+            CATEGORIES.iter().map(|(n, es)| (*n, es.iter().map(|(_, k, d, w)| (k.to_string(), "", *d, *w)).collect())).collect();
+        let names = |cats: Vec<Cat>| cats.into_iter().flat_map(|(_, es)| es.into_iter().map(|e| e.0)).collect::<Vec<_>>();
+        (names(filter_categories(keys, query)), names(filter_categories(ex_categories(), query)))
+    }
+
+    #[test]
+    fn a_search_takes_the_words_in_any_order_and_form() {
+        for q in ["split column", "column split", "split a column", "splitting columns", "spl col", "  Split   COLUMN "] {
+            assert_eq!(found(q).0, ["d"], "{q}");
+        }
+        assert_eq!(found("sorted by column").1, ["sort <col> [asc|desc]", "clear"]);
+        assert_eq!(found("jump mark").0, ["' + a-z"]);
+        assert_eq!(found("copies").0, ["y"]);
+        assert_eq!(found("pinned column").0, ["m"]);
+        // a word that is nowhere finds nothing, alone or beside one that is
+        assert_eq!(found("zebra"), (vec![], vec![]));
+        assert_eq!(found("sort zebra"), (vec![], vec![]));
+        // the filler is looked for when it is all there is
+        assert!(found("to").0.contains(&"W".to_string()));
+        assert_eq!(found(""), found("   "));
+        assert_eq!(found("").0.len(), 70);
+    }
+
+    #[test]
+    fn a_search_knows_what_other_tools_call_it() {
+        let keys = |q: &str| found(q).0;
+        let ex = |q: &str| found(q).1;
+        assert_eq!(keys("cut"), ["C", "X", "d"]);
+        assert_eq!(ex("cut"), ["cols <c1|c2|...>"]);
+        assert_eq!(keys("awk"), ["d"]);
+        assert_eq!(keys("uniq"), ["U"]);
+        // the groups of buffers say "group" themselves
+        assert_eq!(keys("group by"), ["}", "{", "R", "U", "enter"]);
+        assert_eq!(keys("order by"), [">", "<", "s"]);
+        assert_eq!(ex("order by"), ["sort <col> [asc|desc]"]);
+        assert_eq!(keys("freeze"), ["m"]);
+        assert_eq!(keys("yank"), ["y"]);
+        assert_eq!(keys("grep -v"), ["e", "E"]);
+        assert_eq!(ex("grep -v"), ["exclude <col> <pat>"]);
+        assert_eq!(keys("tail -f"), ["t"]);
+        assert_eq!(keys("jq"), ["J"]);
+        assert_eq!(keys("bookmark"), [":mark a-z", "' + a-z"]);
+        assert_eq!(keys("save"), ["W", "P", "S", "v"]);
+        assert_eq!(ex("histogram"), ["bucket <col> <size>", "bucket _arrival <size>"]);
+        assert_eq!(ex("formula"), ["let <name> = <expr>"]);
+        // by its first three letters, and in another form
+        assert_eq!(keys("fre"), ["m"]);
+        assert_eq!(keys("yanking"), ["y"]);
+        assert_eq!(keys("deleting columns"), ["X"]);
+        // not by fewer: what is not shown answers no one or two letters
+        assert!(!keys("fr").contains(&"m".to_string()));
+        assert!(!keys("y").contains(&"m".to_string()));
+    }
+
+    #[test]
+    fn what_is_written_comes_before_another_name_for_it() {
+        // `D` and `P` say "delimiter"; `d`, listed between them, goes by it
+        assert_eq!(found("delimiter").0, ["D", "P", "d"]);
+        assert_eq!(found("delim").0, ["D", "P", "d"]);
+        // the sections stay in their order
+        assert_eq!(found("remove").0, ["X", "e", "E", "-"]);
+    }
+
+    /// Whatever the search found when it looked for the query as one piece
+    /// of the key, the alias or the description, it still finds.
+    #[test]
+    fn nothing_found_before_is_lost() {
+        let all = found("");
+        let mut queries: Vec<String> = vec![];
+        for (_, es) in CATEGORIES {
+            for (_, k, d, _) in *es {
+                queries.extend([k.to_string(), d.to_string()]);
+            }
+        }
+        for (_, es) in EX_CATEGORIES {
+            for (c, a, d, _) in *es {
+                queries.extend([c.to_string(), a.to_string(), d.to_string()]);
+            }
+        }
+        // each whole field, each of its words, and each piece of three letters
+        let mut pieces = queries.clone();
+        for q in &queries {
+            pieces.extend(q.split(' ').map(String::from));
+            let c: Vec<char> = q.chars().collect();
+            pieces.extend(c.windows(3).map(|w| w.iter().collect::<String>()));
+        }
+        pieces.retain(|p| !p.trim().is_empty());
+        pieces.sort();
+        pieces.dedup();
+        let old = |q: &str, fields: &[&str]| fields.iter().any(|f| f.to_lowercase().contains(&q.trim().to_lowercase()));
+        for q in &pieces {
+            let (keys, ex) = found(q);
+            for (_, es) in CATEGORIES {
+                for (_, k, d, _) in *es {
+                    assert!(!old(q, &[k, d]) || keys.iter().any(|f| f == k), "{q:?} no longer finds {k} {d}");
+                }
+            }
+            for (_, es) in EX_CATEGORIES {
+                for (c, a, d, _) in *es {
+                    assert!(!old(q, &[c, a, d]) || ex.iter().any(|f| f == c), "{q:?} no longer finds {c}");
+                }
+            }
+        }
+        assert_eq!(all.1.len(), EX_CATEGORIES.iter().map(|c| c.1.len()).sum::<usize>());
+    }
+
+    /// The words of an entry are other names for it: none that its key,
+    /// alias or description already says, none twice, in lower case.
+    #[test]
+    fn the_words_of_an_entry_add_to_what_it_says() {
+        let check = |shown: &[&str], words: &str| {
+            let said: Vec<String> =
+                shown.iter().flat_map(|f| f.split(|c: char| !c.is_alphanumeric())).map(str::to_lowercase).collect();
+            let mut seen: Vec<&str> = vec![];
+            for w in words.split(' ').filter(|w| !w.is_empty()) {
+                assert!(!said.iter().any(|s| s == w), "{shown:?} already says {w}");
+                assert!(!seen.contains(&w), "{shown:?} has {w} twice");
+                assert_eq!(w, w.to_lowercase(), "{shown:?}");
+                assert!(!FILLER.contains(&w), "{shown:?}: {w} is never looked for");
+                seen.push(w);
+            }
+            assert_eq!(words, words.trim());
+            assert!(!words.contains("  "));
+        };
+        for (_, es) in CATEGORIES {
+            for (_, k, d, w) in *es {
+                check(&[k, d], w);
+            }
+        }
+        for (_, es) in EX_CATEGORIES {
+            for (c, a, d, w) in *es {
+                check(&[c, a, d], w);
+            }
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_search_are_marked_where_written() {
+        let (base, hit) = (Style::default(), Style::default().fg(Color::Red));
+        let marked = |text: &str, q: &str| -> Vec<String> {
+            highlighted(text, q, base, hit).into_iter().filter(|s| s.style == hit).map(|s| s.content.into_owned()).collect()
+        };
+        assert_eq!(marked("Split column", "column split"), ["Split", "column"]);
+        assert_eq!(marked("Split column", "splitting columns"), ["Split", "column"]);
+        assert_eq!(marked("Split column", "a split"), ["Split"]);
+        assert_eq!(marked("Split column", "cut"), Vec::<String>::new());
+        assert_eq!(marked("Split column", ""), Vec::<String>::new());
+        assert_eq!(marked("s/pat/rep/g", "s/pat"), ["s/pat"]);
     }
 
     #[test]

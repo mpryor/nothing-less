@@ -9,7 +9,7 @@ sessions, views and recipes are the same as before.
 
 - ship as a self-contained program; Python is no longer needed to run it
 - load and update views much faster: a CSV file with a million rows opens in under a second, and sorting, filtering and grouping it each take well under a second on an 8-core laptop
-- search keybindings and ex-mode commands in the help screen
+- search keybindings and ex-mode commands in the help screen, by their words in any order and form (`columns splitting` finds `Split column`) and by what other tools call them (`cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`)
 - edit settings from the help screen's Config tab
 - choose any saved format, built-in format or delimiter from one list with `P`, sorted by confidence, with a live preview of the highlighted one
 - offer the prefixes of stern, kubectl, docker compose and CRI logs with `P`, alone and combined with each log format that matches the rest of the line

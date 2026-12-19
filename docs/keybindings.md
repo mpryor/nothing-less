@@ -356,6 +356,8 @@ A recipe describes one view built from one input. `:recipe` refuses, and lists w
 | `?` | Show the help screen with all keybindings |
 | `#` | Show the caption overlay — displays action descriptions inline as you press keys |
 
+In the help screen, `/` searches the keybindings or the ex-mode commands. The words can come in any order and form (`columns splitting` finds `Split column`), and an action is also found by what other tools call it: `cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`.
+
 ## Ex Mode
 
 Press `:` to open the ex-mode command prompt. Ex mode supports the following commands:
