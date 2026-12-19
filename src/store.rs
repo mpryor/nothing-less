@@ -41,6 +41,12 @@ impl Lines {
         &self.text[self.starts[i]..end]
     }
 
+    /// Where line `i` starts and ends in the text.
+    #[inline]
+    fn span(&self, i: usize) -> (usize, usize) {
+        (self.starts[i], self.starts.get(i + 1).copied().unwrap_or(self.text.len()))
+    }
+
     pub fn source_index(&mut self, name: &str) -> u16 {
         match self.sources.iter().position(|s| s == name) {
             Some(i) => i as u16,
@@ -289,7 +295,7 @@ impl Table {
         }
         let chunks: Vec<Chunk> = self.plan[from..rows_to]
             .par_chunks(CHUNK)
-            .map(|ids| parse_chunk(splitter, width, lines, ids))
+            .map(|ids| parse_chunk(splitter, width, lines, ids, SPLIT_MODE.load(std::sync::atomic::Ordering::Relaxed)))
             .collect();
         for mut c in chunks {
             let base = self.pool.len() as u32;
@@ -341,16 +347,114 @@ impl Table {
     }
 }
 
-fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, ids: &[u32]) -> Chunk {
+/// Experiment: how the lines of a comma table are split.  0: as any other
+/// table, into a list of cells a line.  1: straight into the table, the
+/// commas found a byte at a time.  2: the same, the commas found 32 bytes
+/// at a time (AVX2, where the processor has it).  A line with a quote or
+/// a tab in it is split as before in every case.
+pub static SPLIT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// Where the commas of a line are.  False: it has a quote or a tab, and
+/// is not to be split at its commas alone.
+#[inline]
+fn commas_loop(line: &[u8], at: &mut Vec<u32>) -> bool {
+    at.clear();
+    for (i, &c) in line.iter().enumerate() {
+        match c {
+            b',' => at.push(i as u32),
+            b'"' | b'\t' => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// `commas_loop` for `text[a..b]`, 32 bytes at a time: all of them are
+/// compared at once, the answer is a bit for each, and the commas are
+/// where the set bits are.  Reads past `b`, never past the text.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn commas_avx2(text: &[u8], a: usize, b: usize, at: &mut Vec<u32>) -> bool {
+    use std::arch::x86_64::*;
+    at.clear();
+    let comma = _mm256_set1_epi8(b',' as i8);
+    let quote = _mm256_set1_epi8(b'"' as i8);
+    let tab = _mm256_set1_epi8(b'\t' as i8);
+    let mut i = a;
+    while i < b {
+        if i + 32 > text.len() {
+            for k in i..b {
+                match text[k] {
+                    b',' => at.push((k - a) as u32),
+                    b'"' | b'\t' => return false,
+                    _ => {}
+                }
+            }
+            break;
+        }
+        // SAFETY: the 32 bytes from `i` are inside `text`
+        let v = unsafe { _mm256_loadu_si256(text.as_ptr().add(i) as *const __m256i) };
+        let keep = if b - i >= 32 { u32::MAX } else { (1u32 << (b - i)) - 1 };
+        let other = _mm256_or_si256(_mm256_cmpeq_epi8(v, quote), _mm256_cmpeq_epi8(v, tab));
+        if _mm256_movemask_epi8(other) as u32 & keep != 0 {
+            return false;
+        }
+        let mut bits = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, comma)) as u32 & keep;
+        while bits != 0 {
+            at.push((i - a) as u32 + bits.trailing_zeros());
+            bits &= bits - 1;
+        }
+        i += 32;
+    }
+    true
+}
+
+fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, ids: &[u32], mode: u8) -> Chunk {
     let mut c = Chunk {
         cells: Vec::with_capacity(ids.len() * width),
         row_line: Vec::with_capacity(ids.len()),
         pool: Vec::new(),
         rejected: Vec::new(),
     };
+    let direct = mode > 0 && !splitter.bordered && matches!(&splitter.delim, crate::delimiter::Delimiter::Str(s) if s == ",");
+    #[cfg(target_arch = "x86_64")]
+    let wide = mode == 2 && std::arch::is_x86_feature_detected!("avx2");
+    let mut at: Vec<u32> = Vec::with_capacity(64);
     for &i in ids {
         let i = i as usize;
         let line = lines.get(i);
+        if direct {
+            #[cfg(target_arch = "x86_64")]
+            let plain = if wide {
+                let (a, b) = lines.span(i);
+                // SAFETY: the processor has AVX2
+                unsafe { commas_avx2(lines.text.as_bytes(), a, b, &mut at) }
+            } else {
+                commas_loop(line.as_bytes(), &mut at)
+            };
+            #[cfg(not(target_arch = "x86_64"))]
+            let plain = commas_loop(line.as_bytes(), &mut at);
+            if plain {
+                if at.len() + 1 != width {
+                    c.rejected.push((i as u32, Some(at.len() + 1)));
+                    continue;
+                }
+                let base = line.as_ptr() as usize;
+                let mut start = 0;
+                for k in 0..width {
+                    let end = at.get(k).map_or(line.len(), |&e| e as usize);
+                    let cell = crate::pyfmt::py_strip(&line[start..end]);
+                    c.cells.push(if cell.is_empty() {
+                        CellRef::default()
+                    } else {
+                        CellRef { start: (cell.as_ptr() as usize - base) as u32, len: cell.len() as u32 }
+                    });
+                    start = end + 1;
+                }
+                c.row_line.push(i as u32);
+                continue;
+            }
+        }
         let Some(cells) = splitter.split(line) else {
             c.rejected.push((i as u32, None));
             continue;
@@ -381,6 +485,68 @@ fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, ids: &[u32]) ->
 mod tests {
     use super::*;
     use crate::delimiter::Delimiter;
+
+    /// A comma table is split into the same cells each way: by the
+    /// splitter, and straight into the table by a loop or 32 bytes at a time.
+    #[test]
+    fn a_comma_table_is_split_the_same_each_way() {
+        let long = format!("{},{},{}", "a".repeat(31), "b".repeat(32), "c".repeat(33));
+        let at_the_edges = format!("{},x,{}", "p".repeat(31), "q".repeat(29));
+        let texts: Vec<String> = [
+            "a,b,c",
+            "1,2,3",
+            " 1 , 2 ,3 ",
+            ",,",
+            "",
+            "   ",
+            "1,2",
+            "1,2,3,4",
+            "1,\"x,y\",3",
+            "1,say \"hi\",3",
+            "1,\t2,3",
+            "1,2\t2,3",
+            "\t1,2,3\t",
+            "h\u{e9}llo,\u{a0}w\u{f6}rld\u{a0},\u{3000}",
+            "1,2,3\r",
+            long.as_str(),
+            at_the_edges.as_str(),
+            "1,2,\"3",
+            "x,y,z",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .chain((0..70).map(|n| format!("{},{},{}", "x".repeat(n), "y".repeat(n % 7), "z".repeat(70 - n))))
+        .chain(["end,of,text".to_string(), "a,b".to_string(), "1,2,3".to_string()])
+        .collect();
+        let mut lines = Lines::default();
+        lines.extend(texts.iter().map(|s| s.as_str()), 0.0, 0);
+        let ids: Vec<u32> = (0..lines.len() as u32).collect();
+        let sp = Splitter::new(Delimiter::Str(",".into()));
+        let shown = |c: &Chunk| -> Vec<Vec<String>> {
+            let mut t = Table::new(sp.clone(), 3, 0);
+            t.cells = c.cells.clone();
+            t.row_line = c.row_line.clone();
+            t.pool = c.pool.clone();
+            (0..t.rows()).map(|r| t.row(&lines, r).map(|s| s.to_string()).collect()).collect()
+        };
+        let old = parse_chunk(&sp, 3, &lines, &ids, 0);
+        assert!(old.row_line.len() > 80 && !old.pool.is_empty() && old.rejected.len() >= 4);
+        for mode in [1, 2] {
+            let new = parse_chunk(&sp, 3, &lines, &ids, mode);
+            assert_eq!(new.row_line, old.row_line, "way {mode}");
+            assert_eq!(new.rejected, old.rejected, "way {mode}");
+            assert_eq!(shown(&new), shown(&old), "way {mode}");
+        }
+        // and a line at a time, where each line is the end of the text
+        for n in 1..=lines.len() {
+            let mut some = Lines::default();
+            some.extend(texts[..n].iter().map(|s| s.as_str()), 0.0, 0);
+            let last = [n as u32 - 1];
+            let old = parse_chunk(&sp, 3, &some, &last, 0);
+            let new = parse_chunk(&sp, 3, &some, &last, 2);
+            assert_eq!((new.cells, new.rejected, new.pool), (old.cells, old.rejected, old.pool), "line {n}");
+        }
+    }
 
     #[test]
     fn spans_and_pool_cells() {

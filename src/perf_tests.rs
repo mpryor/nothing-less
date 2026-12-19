@@ -103,6 +103,9 @@ fn switches() {
     if std::env::var("NLESS_LINE_SCAN").is_ok_and(|v| v == "loop") {
         crate::input::LINE_SCAN_SIMD.store(false, Relaxed);
     }
+    if let Some(m) = std::env::var("NLESS_SPLIT").ok().and_then(|v| v.parse().ok()) {
+        crate::store::SPLIT_MODE.store(m, Relaxed);
+    }
     if let Some(m) = std::env::var("NLESS_SEARCH").ok().and_then(|v| v.parse().ok()) {
         crate::actions::SEARCH_MODE.store(m, Relaxed);
     }
@@ -167,6 +170,40 @@ fn line_ends() {
                 took
             });
             println!("round {round}  {name:<10} lines from memory {feed:>7.1} ms   file read to the end {pump:>7.1} ms");
+        }
+    }
+}
+
+/// Experiment: splitting a comma table as any other, and straight into
+/// the table with the commas found by a loop or 32 bytes at a time.
+#[test]
+#[ignore = "timing"]
+fn split_ways() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut lines = crate::store::Lines::default();
+    lines.push(HEADER, 0.0, 0);
+    for i in 0..ROWS {
+        lines.push(&row(i), 0.0, 0);
+    }
+    let split = |mode: u8| {
+        crate::store::SPLIT_MODE.store(mode, Relaxed);
+        best(9, || {
+            let sp = crate::delimiter::Splitter::new(crate::delimiter::Delimiter::Str(",".into()));
+            let mut t = crate::store::Table::new(sp, 8, 1);
+            let s = Instant::now();
+            t.catch_up(&lines);
+            let took = s.elapsed();
+            assert_eq!(t.rows(), ROWS);
+            took
+        })
+    };
+    let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    for round in 0..2 {
+        for (mode, name) in [(0, "as now"), (1, "direct, byte loop"), (2, "direct, AVX2 bits")] {
+            let all = split(mode);
+            let single = one.install(|| split(mode));
+            println!("round {round}  {name:<18} one thread {single:>7.1} ms   every thread {all:>7.1} ms");
         }
     }
 }
