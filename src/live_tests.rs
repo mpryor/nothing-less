@@ -175,12 +175,16 @@ mod streaming {
         assert!(text.contains("Bartholomew"));
     }
 
+    /// (After a first batch that settles the reading: fewer lines are read
+    /// again with the row, as they would be in a file.)
     #[test]
     fn a_row_that_does_not_fit_is_left_out() {
         let mut l = live(&[]);
-        l.feed(&["a,b,c", "1,2,3", "4,5,6"]);
+        let mut lines = vec!["a,b,c".to_string()];
+        lines.extend((0..crate::ingest::FIRST_BATCH_LINES).map(|i| format!("{i},2,3")));
+        l.feed(&lines);
         l.feed(&["only,two"]);
-        assert_eq!(l.rows(0).len(), 2);
+        assert_eq!(l.rows(0).len(), crate::ingest::FIRST_BATCH_LINES);
         assert_eq!(l.skipped(), 1);
     }
 

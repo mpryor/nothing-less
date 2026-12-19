@@ -54,6 +54,7 @@ sessions, views and recipes are the same as before.
 - show the columns that `d` splits raw lines into
 - highlight new rows while tailing when the cells have no other styling
 - keep a detected log format when a stack trace arrives early
+- read the first lines of a slow stream again as more arrive: a header that came alone, or a line or two of a command that prints slowly, were taken for whatever they looked like and stayed that way (a `kubectl` header as `space`, a first row as the header, `timedatectl` as a table). Until 15 lines are in, or the stream ends, each batch is read together with the lines before it, and the tab says `Read again with N lines in: …` when the reading changes; a tab that was sorted, filtered or otherwise changed in the meantime is left as it is
 - detect Apache and nginx access logs whose lines all have the same number of words
 - read a CSV file as CSV when its cells hold many words
 - keep CSV files and other tables as they are when a broad saved format also matches their lines

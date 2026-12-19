@@ -27,7 +27,7 @@ pub struct Feed {
 /// Where a tab on joined objects came from.
 #[derive(Clone, Debug)]
 pub struct Origin {
-    stream: usize,
+    pub stream: usize,
     parse: Parse,
     table: usize,
 }

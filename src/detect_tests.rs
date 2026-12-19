@@ -25,7 +25,8 @@ struct Case {
     /// Lines above the header, and lines left out below it.
     above: usize,
     skipped: usize,
-    /// Told only from all of its lines: the first few read otherwise.
+    /// Told only from all of its lines: a first batch of them, which is
+    /// what a reading is settled on, reads otherwise.
     whole: bool,
 }
 
@@ -172,7 +173,10 @@ fn cases() -> Vec<Case> {
         case("title, pipes", "Report\na|b|c\n1|2|3\n4|5|6", "|", ABC, 2, ONE).above(1),
         case("title, semicolons", "Report\na;b;c\n1;2;3\n4;5;6", ";", ABC, 2, ONE).above(1),
         case("5 titles, two spaces", &spaced(5), "space+", &["a", "bb", "c"], 36, &["jas", "hia", "hii"]).above(5),
-        case("40 titles, two spaces", &spaced(40), "space+", &["a", "bb", "c"], 36, &["jas", "hia", "hii"]).above(40),
+        // (a line at a time, twice a first batch of them is all titles)
+        case("40 titles, two spaces", &spaced(40), "space+", &["a", "bb", "c"], 36, &["jas", "hia", "hii"])
+            .above(40)
+            .whole(),
         // too little to tell a table from text
         raw("title, two rows", "Report\na,b,c\n1,2,3"),
         raw("title, two columns", "Report\na,b\n1,2\n3,4"),
@@ -310,8 +314,7 @@ fn without_a_header() -> Vec<Case> {
             &COL9[..3],
             5,
             &["eth0", "is", "up"],
-        )
-        .whole(),
+        ),
     ]
 }
 
@@ -585,11 +588,10 @@ fn commands() -> Vec<Case> {
             3,
             &["pod/web-7d4b9c6f5-abcde", "1/1", "Running", "0", "2d"],
         )
-        .skipped(7)
-        .whole(),
+        .skipped(7),
         // more lines than are looked at, and a note under them: the lines
-        // looked at are the same ones with and without the TUI.  (The first
-        // three lines alone split at every space, so they are not fed alone.)
+        // looked at are the same ones with and without the TUI.  (All but
+        // the note are a first batch, and read as `space`.)
         case(
             "last, a note under more rows than are looked at",
             &format!(
@@ -1022,8 +1024,7 @@ fn commands() -> Vec<Case> {
             &["log"],
             7,
             &["               Local time: Fri 2026-12-18 19:02:14 MST"],
-        )
-        .whole(),
+        ),
         case(
             "ls -la, a total above and no header",
             &[
@@ -1060,8 +1061,7 @@ fn commands() -> Vec<Case> {
             &["log"],
             9,
             &[""],
-        )
-        .whole(),
+        ),
         case(
             "a table drawn with + - and |",
             &[
@@ -1209,25 +1209,22 @@ fn files_are_read_as_expected() {
     });
 }
 
-/// Lines arriving in pieces end up as they do in one.
+/// Lines arriving in pieces end up as they do in one: a first piece of a
+/// line or two is read again with what comes after it.
 #[test]
 fn the_pieces_do_not_matter() {
     each(|c| {
-        if c.whole {
-            return;
-        }
-        // what the first piece must hold: the titles and three lines below
-        let least = (c.above + 3).min(c.lines.len());
-        for cut in [least, least + 1, c.lines.len() - 1] {
-            if cut < least || cut >= c.lines.len() {
+        for cut in [1, 2, 3, 4, 5, 8, c.lines.len() - 1] {
+            if cut >= c.lines.len() || (c.whole && cut >= crate::ingest::FIRST_BATCH_LINES) {
                 continue;
             }
             let (a, b) = c.lines.split_at(cut);
             check(c, &seen(&open(&[], &[a, b])), &format!("cut at {cut}"));
         }
-        let mut pieces = vec![&c.lines[..least]];
-        pieces.extend(c.lines[least..].chunks(1));
-        check(c, &seen(&open(&[], &pieces)), "line by line");
+        if !c.whole {
+            let pieces: Vec<_> = c.lines.chunks(1).collect();
+            check(c, &seen(&open(&[], &pieces)), "line by line");
+        }
     });
 }
 
@@ -1246,6 +1243,101 @@ fn tables_under_a_table_leave_its_header() {
         assert_eq!(s.rows[0], c.first, "cut at {cut}");
         assert!(!notices(&l).iter().any(|n| n.contains("Switched delimiter")), "cut at {cut}: {:?}", notices(&l));
     }
+}
+
+/// A slow stream gives a line or two before the rest.  What they were taken
+/// for gives way to what more lines show, the tab says so, and the table of
+/// the first reading is not kept.
+#[test]
+fn a_few_first_lines_are_read_again() {
+    let c = cases().into_iter().find(|c| c.name == "no header: the same word in every line").unwrap();
+    let mut l = live(&[]);
+    l.feed(&c.lines[..1]);
+    let first = seen(&l);
+    assert_eq!(first.columns, c.first, "one line is taken for a header");
+    assert_eq!(first.rows.len(), 0);
+    l.feed(&c.lines[1..]);
+    check(&c, &seen(&l), "the stream still open");
+    let said = l.tab(0).flash_text().unwrap_or_default().to_string();
+    assert!(said.starts_with(&format!("Read again with {} lines in: ", c.lines.len())), "{said}");
+    assert_eq!(l.app.data_of(l.tab(0)).tables.len(), 1);
+    l.finish();
+    check(&c, &seen(&l), "at its end");
+}
+
+/// A tab sorted in the meantime keeps the reading it was sorted in.
+#[test]
+fn a_tab_changed_by_hand_is_not_read_again() {
+    let c = cases().into_iter().find(|c| c.name == "no header: the same word in every line").unwrap();
+    let mut l = live(&[]);
+    l.feed(&c.lines[..1]);
+    let by = c.first[0].to_string();
+    crate::actions::set_sort(l.app.cur_tab_mut().unwrap().buf.as_mut().unwrap(), Some((by, true)));
+    l.feed(&c.lines[1..]);
+    l.finish();
+    let s = seen(&l);
+    assert_eq!(s.columns, c.first);
+    assert_eq!(s.rows.len(), c.lines.len() - 1);
+    assert_eq!(l.tab(0).flash_text(), None);
+}
+
+/// Once a first batch of lines is in, the reading stands: a row that does
+/// not fit it is left out, as it is in a file.
+#[test]
+fn a_full_first_batch_is_not_read_again() {
+    let mut lines: Vec<String> = vec!["a,b,c".into()];
+    lines.extend((0..crate::ingest::FIRST_BATCH_LINES).map(|i| format!("{i},x,y")));
+    let mut l = live(&[]);
+    l.feed(&lines);
+    l.feed(&["these words are not a row of it at all"]);
+    l.feed(&["and neither are these, nor these, nor these, nor these"]);
+    let s = seen(&l);
+    assert_eq!((s.delim.as_str(), s.rows.len(), s.skipped), ("csv", crate::ingest::FIRST_BATCH_LINES, 2));
+    assert_eq!(l.tab(0).flash_text(), None);
+}
+
+/// A stack trace at the start does not hide the log under it.  Fewer lines
+/// than a first batch are read again as the log comes; a whole first batch
+/// that came out raw is looked at once more, when twice as many lines are in.
+#[test]
+fn a_log_under_a_stack_trace_is_found() {
+    const FIRST: usize = crate::ingest::FIRST_BATCH_LINES;
+    let trace: Vec<String> = (0..FIRST)
+        .map(|i| match i % 5 {
+            0 => format!("org.springframework.dao.DataAccessResourceFailureException: Failed to acquire connection {i} from pool"),
+            3 => "Caused by: java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available".to_string(),
+            _ => format!("    at com.acme.payments.OrderService.step{i}(OrderService.java:{})", 80 + i),
+        })
+        .collect();
+    let log = |i: usize| {
+        format!("2026-12-17 09:57:{:02}.338  INFO 1 --- [7891-399] c.a.p.OrderService                            : Order #{i} confirmed", i % 60)
+    };
+    let named = |l: &Live| l.tab(0).parse.name.clone().unwrap_or_default();
+    for ahead in [5, 10] {
+        let mut l = live(&[]);
+        l.feed(&trace[..ahead]);
+        assert_eq!(seen(&l).delim, "raw");
+        let mut n = ahead;
+        while named(&l).is_empty() && n < 2 * FIRST {
+            l.feed_now(&[log(n)]);
+            n += 1;
+        }
+        assert!(named(&l).contains("Spring"), "{ahead} lines of trace, {n} lines in: {:?}", named(&l));
+        assert!(l.tab(0).redetect.is_none(), "a log format is not looked at again");
+        assert_eq!(seen(&l).rows.len(), n - ahead);
+    }
+    // a first batch in full
+    let mut l = live(&[]);
+    let mut lines = trace[..9].to_vec();
+    lines.extend((0..FIRST - 9).map(log));
+    l.feed(&lines);
+    assert_eq!(seen(&l).delim, "raw");
+    for n in FIRST..2 * FIRST - 1 {
+        l.feed_now(&[log(n)]);
+        assert_eq!(named(&l), "", "{} lines in", n + 1);
+    }
+    l.feed_now(&[log(0)]);
+    assert!(named(&l).contains("Spring"), "{:?}", named(&l));
 }
 
 /// `--no-tui` reads a file as the TUI does.

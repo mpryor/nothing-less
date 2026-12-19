@@ -151,6 +151,42 @@ impl Highlight {
     }
 }
 
+/// A reading that more lines may change, on a stream still open.  One made
+/// from fewer lines than a first batch holds (a slow stream gave only those
+/// in time) is made again with each batch until it has that many: a header
+/// alone, or two rows, say little of a table.  One that came out raw is made
+/// again once twice a first batch is in: a stack trace at the very start can
+/// hide a log format that more lines make plain.  The tab takes the new
+/// reading where it differs, unless it was changed in the meantime.  A log
+/// format is not looked at again: its pattern told it, not a count of lines.
+#[derive(Clone)]
+pub struct Reread {
+    /// How the tab stood before its first batch.
+    before: Parse,
+    /// How many lines the reading was made from.
+    lines: usize,
+    /// What the reading left the tab with: a tab that stands otherwise has
+    /// been changed by hand, or split another way since.
+    standing: String,
+}
+
+/// How a tab stands: its reading, and what of its buffer a change by hand
+/// would show in.
+fn standing(b: &crate::buffer::Buffer, p: &Parse) -> String {
+    let columns: Vec<_> = b
+        .columns
+        .iter()
+        .map(|c| (&c.name, c.render, c.hidden, c.pinned, &c.type_override, c.substitution.is_some(), &c.display_fmt))
+        .collect();
+    format!("{} {:?} {:?} {:?} {:?} {columns:?}", reading(p), b.filters, b.sort, b.unique, b.window)
+}
+
+/// What a reading came to: how the lines split, and which hold the names
+/// and the titles.
+fn reading(p: &Parse) -> String {
+    format!("{:?} {:?} {:?} {:?}", p.splitter, p.name, p.header, p.preamble)
+}
+
 pub struct Tab {
     pub pane_id: usize,
     pub name: String,
@@ -208,10 +244,9 @@ pub struct Tab {
     /// in a copy, and a filtered view drops unparsable lines uncounted):
     /// (table, rejected lines looked at, count).  None: the table's count.
     pub skip: Option<(usize, usize, usize)>,
-    /// How the tab stood before its first batch, kept while that batch left
-    /// it raw: a stack trace at the very start can hide a log format that
-    /// more lines make plain, so it is looked at once more.
-    pub redetect: Option<Parse>,
+    /// Set while the lines are to be read again as more of them come
+    /// ([`Reread`]).
+    pub redetect: Option<Reread>,
     /// The lines as they came, for a tab on JSON objects joined from them.
     pub origin: Option<Box<crate::joined::Origin>>,
 }
@@ -840,24 +875,27 @@ impl App {
         }
     }
 
-    /// §12 extension: a tab whose first batch came out raw looks again once
-    /// twice that many lines are in, if nobody has filtered, sorted or
-    /// grouped it yet; it keeps the new parse unless that
-    /// is raw too.
+    /// Read a tab's lines again when more of them may change the reading
+    /// ([`Reread`]).  Returns whether the tab took a new reading.
     fn redetect_tab(&mut self, gi: usize, ti: usize) -> bool {
+        const FIRST: usize = ingest::FIRST_BATCH_LINES;
         let t = &self.groups[gi].tabs[ti];
-        let Some(before) = t.redetect.as_ref() else { return false };
+        let (Some(r), Some(b)) = (t.redetect.as_ref(), t.buf.as_ref()) else { return false };
         let st = &self.streams[t.stream];
-        let untouched = t.buf.as_ref().is_some_and(|b| b.filters.is_empty() && b.sort.is_none() && !b.grouped());
-        if !untouched {
+        let n = st.data.lines.len().saturating_sub(r.before.start);
+        let due = if r.lines < FIRST { n > r.lines } else { n >= 2 * FIRST || st.done };
+        if standing(b, &t.parse) != r.standing || (st.done && !due) {
             self.groups[gi].tabs[ti].redetect = None;
             return false;
         }
-        if st.data.lines.len().saturating_sub(before.start) < 2 * ingest::FIRST_BATCH_LINES && !st.done {
+        if !due {
             return false;
         }
-        let si = t.stream;
-        let mut p = self.groups[gi].tabs[ti].redetect.take().unwrap();
+        let (si, old, done) = (t.stream, b.table, st.done);
+        let reads = |o: &Tab| o.stream == si || o.origin.as_ref().is_some_and(|j| j.stream == si);
+        let shared = self.groups.iter().flat_map(|g| &g.tabs).filter(|o| reads(o)).count() > 1;
+        let r = self.groups[gi].tabs[ti].redetect.take().unwrap();
+        let mut p = r.before.clone();
         let opts = self.opts.clone();
         let cli = self.groups[gi].tabs[ti].cli;
         let mut notes = Notes::default();
@@ -869,9 +907,19 @@ impl App {
             data.tables.truncate(n_tables);
             return false;
         };
-        if p.splitter.as_ref().is_none_or(|s| matches!(s.delim, crate::delimiter::Delimiter::Raw)) {
+        let raw = p.splitter.as_ref().is_none_or(|s| matches!(s.delim, crate::delimiter::Delimiter::Raw));
+        let again = !done && p.name.is_none() && (n < FIRST || (raw && n < 2 * FIRST));
+        let t = &mut self.groups[gi].tabs[ti];
+        if reading(&p) == reading(&t.parse) {
             data.tables.truncate(n_tables);
+            t.redetect = again.then_some(Reread { lines: n, ..r });
             return false;
+        }
+        if !shared {
+            // nothing else reads the table of the old reading: the new one
+            // takes its place, and it is not kept up to date for nobody
+            b.table = old;
+            data.tables.swap_remove(old);
         }
         if b.sort.is_some() {
             let sort = b.sort.clone();
@@ -879,17 +927,20 @@ impl App {
         }
         data.catch_up();
         b.rebuild(data);
-        let t = &mut self.groups[gi].tabs[ti];
         let done = t.parse.initial_load_done;
+        let label = p.label().unwrap_or_default();
         t.parse = p;
         t.parse.initial_load_done = done;
         if t.fresh_since.is_some() {
             t.fresh_since = Some(data.tables[b.table].rows() as u32);
         }
+        t.redetect = again.then(|| Reread { before: r.before, lines: n, standing: standing(&b, &t.parse) });
         t.buf = Some(b);
+        t.skip = None;
         t.widths_valid = false;
         t.row = if t.tailing { t.rows().saturating_sub(1) } else { t.row.min(t.rows().saturating_sub(1)) };
         t.col = 0;
+        t.flash(format!("Read again with {n} lines in: {label}"));
         self.show_notes(notes);
         true
     }
@@ -983,12 +1034,15 @@ impl App {
         match res {
             Ok(mut b) => {
                 let raw = t.parse.splitter.as_ref().is_some_and(|s| matches!(s.delim, crate::delimiter::Delimiter::Raw));
-                if raw && t.parse.inferred && forced.is_none() && t.pending.is_none() && !self.streams[si].done {
-                    t.redetect = Some(before);
-                }
                 if b.sort.is_some() {
                     let sort = b.sort.clone();
                     crate::actions::set_sort(&mut b, sort);
+                }
+                let n = self.streams[si].data.lines.len().saturating_sub(before.start);
+                // (a log format is told by its pattern, not by how many lines agree)
+                let more = raw || (n < ingest::FIRST_BATCH_LINES && t.parse.name.is_none());
+                if more && t.parse.inferred && forced.is_none() && t.pending.is_none() && !self.streams[si].done {
+                    t.redetect = Some(Reread { before, lines: n, standing: standing(&b, &t.parse) });
                 }
                 let st = &mut self.streams[si];
                 st.data.catch_up();
