@@ -503,7 +503,8 @@ pub fn infer_delimiter(sample: &[&str]) -> Delimiter {
         // first line names (`free`: its first column has no name)
         let whole = filled.len() == table.len();
         let columns = aligned_columns(&table, &Delimiter::Space).filter(|_| whole && table.len() > 2);
-        if columns.is_some_and(|p| table.iter().all(|l| fits(&p, l))) {
+        // (a row that a value too wide pushed out of them is no other kind of line)
+        if columns.is_some_and(|p| table.iter().all(|l| fits(&p, l) || pushed(l, &p))) {
             return Delimiter::Space;
         }
     }
@@ -1213,7 +1214,52 @@ pub fn aligned_columns(sample: &[&str], d: &Delimiter) -> Option<Vec<usize>> {
         return None;
     }
     let table = table_lines(sample);
-    let positions = header_positions(&table);
+    // a value too wide for its column pushes the rest of its row out of
+    // theirs: the columns are then those of the other rows
+    columns_of(&table, d).or_else(|| {
+        let (kept, out) = unpushed(&table)?;
+        let positions = columns_of(&kept, d)?;
+        out.iter().all(|l| pushed(l, &positions)).then_some(positions)
+    })
+}
+
+/// The table without the rows that have a word across where the others have
+/// none, and those rows, when they are one in four or fewer.  Between two
+/// columns is where the header has nothing written and no more rows than
+/// that have.
+fn unpushed<'a>(table: &[&'a str]) -> Option<(Vec<&'a str>, Vec<&'a str>)> {
+    let lines: Vec<Vec<char>> = table.iter().map(|l| l.trim_end_matches(is_py_space).chars().collect()).collect();
+    let (head, rows) = lines.split_first()?;
+    let filled = |l: &Vec<char>, i: usize| l.get(i).is_some_and(|&c| c != ' ');
+    let open = |i: usize| !filled(head, i) && rows.iter().filter(|r| filled(r, i)).count() * 4 <= rows.len();
+    let width = lines.iter().map(Vec::len).max().unwrap_or(0);
+    let starts: Vec<usize> = (0..width).filter(|&i| !open(i) && (i == 0 || open(i - 1))).collect();
+    let (out, kept): (Vec<_>, Vec<_>) = table.iter().enumerate().partition(|&(k, l)| k > 0 && across(l, &starts));
+    let lines = |v: Vec<(usize, &&'a str)>| -> Vec<&'a str> { v.into_iter().map(|(_, &l)| l).collect() };
+    (!out.is_empty() && out.len() * 4 <= rows.len()).then(|| (lines(kept), lines(out)))
+}
+
+/// Whether values too wide for their columns have pushed what follows them
+/// in the row right, one space after each: such a value is one word that
+/// starts where its column does, and without the part of each that runs
+/// over, the row is laid out in the columns.
+pub fn pushed(line: &str, positions: &[usize]) -> bool {
+    let mut c: Vec<char> = line.trim_end_matches(is_py_space).chars().collect();
+    let mut any = false;
+    while let Some(k) = positions.iter().position(|&p| p > 0 && p < c.len() && c[p - 1] != ' ' && c[p] != ' ') {
+        let (start, p) = (if k == 0 { return false } else { positions[k - 1] }, positions[k]);
+        if c[start..p].contains(&' ') || start > 0 && c[start - 1] != ' ' {
+            return false;
+        }
+        let end = (p..c.len()).find(|&j| c[j] == ' ').unwrap_or(c.len());
+        c.drain(p - 1..end);
+        any = true;
+    }
+    any && fits(positions, &c.iter().collect::<String>())
+}
+
+fn columns_of(table: &[&str], d: &Delimiter) -> Option<Vec<usize>> {
+    let positions = header_positions(table);
     let n = positions.len();
     // the first column may have no name, or marks for one (`||/` in `dpkg -l`)
     let named = |(i, c): (usize, &&str)| if i == 0 { c.is_empty() || mark(c) || heading(c, true) } else { !c.is_empty() && heading(c, false) };
@@ -1322,7 +1368,8 @@ fn by_header(sample: &[&str], d: &Delimiter) -> Option<(Option<Vec<usize>>, usiz
     let positions = aligned_columns(sample, d)?;
     let table = table_lines(sample);
     let n = positions.len();
-    let same = table.iter().all(|l| {
+    // a row pushed out of the columns says nothing of how the others split
+    let same = table.iter().filter(|l| !across(l, &positions)).all(|l| {
         let c = split_by_positions(l, &positions);
         let w = match d {
             Delimiter::Space => split_aligned_row(l, n),
@@ -1524,6 +1571,34 @@ mod tests {
         let cells = |l: &str| s.split(l).unwrap().into_iter().map(Cow::into_owned).collect::<Vec<_>>();
         assert_eq!(cells("sdd     0 931.5G part /mnt/a b"), ["sdd", "0", "931.5G", "part", "/mnt/a b"]);
         assert_eq!(cells("sde     0    10G part /mnt/a b"), ["sde", "0", "10G", "part", "/mnt/a b"]);
+    }
+
+    /// A row with a value too wide among the lines looked at is told from
+    /// a line of some other kind, and the columns are those of the rest.
+    #[test]
+    fn a_pushed_row_is_left_out_of_finding_the_columns() {
+        let head = "Proto Recv-Q Send-Q Local Address           Foreign Address         State";
+        let row = "tcp        0      0 127.0.0.1:8001          0.0.0.0:*               LISTEN";
+        let quiet = "udp        0      0 127.0.0.2:5002          0.0.0.0:*";
+        let one = "tcp6       0      0 2001:db8:85a3::8a2e:370:7334:8443 :::*                    LISTEN";
+        let two = "tcp6       0      0 2001:db8:85a3::8a2e:370:7334:8443 2001:db8:85a3::8a2e:370:7335:51234 ESTABLISHED";
+        let at = vec![0, 6, 13, 20, 44, 68];
+        let sample = [head, row, quiet, one, row, quiet, row, two, row];
+        assert_eq!(aligned_columns(&sample, &Delimiter::Space), Some(at.clone()));
+        assert!(matches!(infer_delimiter(&sample), Delimiter::Space));
+        assert!(pushed(one, &at) && pushed(two, &at));
+        // not a row that is in its columns
+        assert!(!pushed(row, &at) && !pushed(quiet, &at));
+        // a word that starts further on than its column is no value too wide
+        // for it: the header is not a row pushed out of the title's columns
+        let title = "Active Internet connections (only servers)";
+        assert!(!pushed(head, &[0, 7, 16, 44, 68]));
+        let titled = [title, head, row, quiet, one, row, quiet, row, row];
+        assert_eq!(aligned_columns(&titled, &Delimiter::Space), None);
+        assert!(matches!(infer_delimiter(&titled), Delimiter::Raw));
+        // the rows pushed are those with a word where the others have none
+        assert_eq!(unpushed(&sample).map(|(_, out)| out), Some(vec![one, two]));
+        assert_eq!(unpushed(&[head, row, quiet, row]), None);
     }
 
     #[test]

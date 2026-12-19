@@ -1124,66 +1124,82 @@ fn switching_loses_nothing() {
     });
 }
 
-/// A value wider than its column, in a row the columns were not taken from
-/// (the sample is the first, middle and last lines; the first twenty for
-/// `--no-tui`), is not cut where the columns start.
+/// A value wider than its column is not cut where the columns start: in a
+/// row the columns were not taken from (the sample is the first, middle and
+/// last lines; the first twenty for `--no-tui`), and in one they were, where
+/// the columns are those of the other rows.
 #[test]
 fn a_value_wider_than_its_column_is_kept_whole() {
-    let wide = [40, 44];
     let table = |head: &[&str], row: &dyn Fn(usize) -> String| -> Vec<String> {
         head.iter().map(|l| l.to_string()).chain((0..60).map(row)).collect()
     };
-    // `netstat -tuln`: an address too long pushes the rest of its row right
-    let netstat = table(
-        &["Active Internet connections (only servers)", "Proto Recv-Q Send-Q Local Address           Foreign Address         State      "],
-        &|i| {
-            let (proto, local, state) = match i {
-                40 => ("tcp6", "2001:db8:85a3::8a2e:370:7334:8443".to_string(), "LISTEN"),
-                44 => ("udp6", "fe80::215:5dff:fe3a:68b1:546".to_string(), ""),
-                _ if i % 3 == 2 => ("udp", format!("127.0.0.{i}:{}", 5000 + i), ""),
-                _ => ("tcp", format!("127.0.0.{i}:{}", 8000 + i), "LISTEN"),
-            };
-            let foreign = if i == 40 || i == 44 { ":::*" } else { "0.0.0.0:*" };
-            format!("{proto:<5} {:>6} {:>6} {local:<23} {foreign:<23} {state:<11}", 0, 0)
-        },
-    );
-    // `lsblk`: sizes are written to the right, and one is wider than those sampled
-    let lsblk = table(&["NAME   MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS"], &|i| {
-        let size = if wide.contains(&i) { "931.5G".to_string() } else { format!("{}G", i % 50 + 10) };
-        let (kind, mount) = if i % 3 == 0 { ("disk", String::new()) } else { ("part", format!("/mnt/data {i}")) };
-        format!("{:<6} {:>3}:{:<3} {:>2} {size:>6} {:>2} {kind:<4} {mount}", format!("sd{i}"), 8, i, 0, 0).trim_end().to_string()
-    });
-    // a status too long, beside an empty cell; a name too long, before a value of two words
-    let plain = table(&["NAME      STATUS    NOTE          AGE"], &|i| {
-        let name = if i == 44 { format!("a-long-name-{i}") } else { format!("web-{i}") };
-        let status = if i == 40 { "Terminating" } else { "Running" };
-        let note = if i % 4 == 0 && i != 44 { "" } else { "first boot" };
-        format!("{name:<9} {status:<9} {note:<13} 10d")
-    });
-    // `conda list`: two spaces apart, but for the row with a name too long
-    let conda = table(&["Name                    Version          Build            Channel"], &|i| {
-        let name = if wide.contains(&i) { format!("a-very-long-package-name-{i}") } else { format!("pkg{i}") };
-        format!("{name:<23} {:<16} {:<16} conda-forge", format!("1.{i}.0"), "py311_0")
-    });
     let cells = |c: &[&str]| c.iter().map(|c| c.to_string()).collect::<Vec<_>>();
-    let expected = [
-        ("netstat", netstat, "space", cells(&["tcp6", "0", "0", "2001:db8:85a3::8a2e:370:7334:8443", ":::*", "LISTEN"]), cells(&["udp6", "0", "0", "fe80::215:5dff:fe3a:68b1:546", ":::*", ""])),
-        ("lsblk", lsblk, "space", cells(&["sd40", "8:40", "0", "931.5G", "0", "part", "/mnt/data 40"]), cells(&["sd44", "8:44", "0", "931.5G", "0", "part", "/mnt/data 44"])),
-        ("plain", plain, "space+", cells(&["web-40", "Terminating", "", "10d"]), cells(&["a-long-name-44", "Running", "first boot", "10d"])),
-        ("conda", conda, "space+", cells(&["a-very-long-package-name-40", "1.40.0", "py311_0", "conda-forge"]), cells(&["a-very-long-package-name-44", "1.44.0", "py311_0", "conda-forge"])),
-    ];
-    for (name, lines, delim, first, second) in expected {
-        let s = seen(&open(&[], &[&lines]));
-        assert_eq!(s.delim, delim, "{name}");
-        assert_eq!((s.rows.len(), s.skipped), (60, 0), "{name}");
-        assert_eq!((&s.rows[40], &s.rows[44]), (&first, &second), "{name}");
-        // the other rows are cut as they were
-        assert!(s.rows.iter().all(|r| r.len() == s.columns.len() && !r[0].contains(' ')), "{name}");
-        let mut out = vec![];
-        assert!(crate::batch::run_inner(&options(&["--no-tui", "-o", "csv"]), &lines, &mut out).is_ok(), "{name}");
-        let out = String::from_utf8(out).unwrap();
-        let got: Vec<Vec<String>> = out.lines().map(|l| crate::pyfmt::py_csv_row_cow(l).into_iter().map(|c| c.into_owned()).collect()).collect();
-        assert_eq!(got[1..], s.rows, "{name}: --no-tui");
+    for (a, b) in [(40, 44), (2, 3), (0, 29), (3, 59)] {
+        // `netstat -tuln`: an address too long pushes the rest of its row
+        // right; two of them in a row, each by as much as it is too long
+        let netstat = |titled: bool, two: bool| {
+            let title = ["Active Internet connections (only servers)"];
+            let head = ["Proto Recv-Q Send-Q Local Address           Foreign Address         State      "];
+            table(&[&title[..usize::from(titled)], &head[..]].concat(), &|i| {
+                let (proto, local, state) = match i {
+                    _ if i == a => ("tcp6", "2001:db8:85a3::8a2e:370:7334:8443".to_string(), "LISTEN"),
+                    _ if i == b => ("udp6", "fe80::215:5dff:fe3a:68b1:546".to_string(), ""),
+                    _ if i % 3 == 2 => ("udp", format!("127.0.0.{i}:{}", 5000 + i), ""),
+                    _ => ("tcp", format!("127.0.0.{i}:{}", 8000 + i), "LISTEN"),
+                };
+                let foreign = match i {
+                    _ if i == a && two => "2001:db8:85a3::8a2e:370:7335:51234",
+                    _ if i == a || i == b => ":::*",
+                    _ => "0.0.0.0:*",
+                };
+                format!("{proto:<5} {:>6} {:>6} {local:<23} {foreign:<23} {state:<11}", 0, 0)
+            })
+        };
+        // `lsblk`: sizes are written to the right, and one is wider than the others
+        let lsblk = table(&["NAME   MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS"], &|i| {
+            let size = if i == a || i == b { "931.5G".to_string() } else { format!("{}G", i % 50 + 10) };
+            let (kind, mount) = if i % 3 == 0 && i != a && i != b { ("disk", String::new()) } else { ("part", format!("/mnt/data {i}")) };
+            format!("{:<6} {:>3}:{:<3} {:>2} {size:>6} {:>2} {kind:<4} {mount}", format!("sd{i}"), 8, i, 0, 0).trim_end().to_string()
+        });
+        // a status too long, beside an empty cell; a name too long, before a value of two words
+        let plain = table(&["NAME      STATUS    NOTE          AGE"], &|i| {
+            let name = if i == b { format!("a-long-name-{i}") } else { format!("web-{i}") };
+            let status = if i == a { "Terminating" } else { "Running" };
+            let note = if i % 4 == 0 && i != b || i == a { "" } else { "first boot" };
+            format!("{name:<9} {status:<9} {note:<13} 10d")
+        });
+        // `conda list`: two spaces apart, but for the row with a name too long
+        let conda = table(&["Name                    Version          Build            Channel"], &|i| {
+            let name = if i == a || i == b { format!("a-very-long-package-name-{i}") } else { format!("pkg{i}") };
+            format!("{name:<23} {:<16} {:<16} conda-forge", format!("1.{i}.0"), "py311_0")
+        });
+        let (tcp, udp) = (["tcp6", "0", "0", "2001:db8:85a3::8a2e:370:7334:8443", ":::*", "LISTEN"], ["udp6", "0", "0", "fe80::215:5dff:fe3a:68b1:546", ":::*", ""]);
+        let two = ["tcp6", "0", "0", "2001:db8:85a3::8a2e:370:7334:8443", "2001:db8:85a3::8a2e:370:7335:51234", "LISTEN"];
+        let (at_a, at_b) = (format!("/mnt/data {a}"), format!("/mnt/data {b}"));
+        let expected = [
+            ("netstat", netstat(true, false), "space", 1, cells(&tcp), cells(&udp)),
+            ("netstat, no title", netstat(false, false), "space", 0, cells(&tcp), cells(&udp)),
+            ("netstat, two in a row", netstat(true, true), "space", 1, cells(&two), cells(&udp)),
+            ("lsblk", lsblk, "space", 0, cells(&[&format!("sd{a}"), &format!("8:{a}"), "0", "931.5G", "0", "part", &at_a]), cells(&[&format!("sd{b}"), &format!("8:{b}"), "0", "931.5G", "0", "part", &at_b])),
+            ("plain", plain, "space+", 0, cells(&[&format!("web-{a}"), "Terminating", "", "10d"]), cells(&[&format!("a-long-name-{b}"), "Running", "first boot", "10d"])),
+            // (with a row of three among those looked at, the rows are not
+            // all two spaces apart: split at one, into as many as the header)
+            ("conda", conda, if a == 40 { "space+" } else { "space" }, 0, cells(&[&format!("a-very-long-package-name-{a}"), &format!("1.{a}.0"), "py311_0", "conda-forge"]), cells(&[&format!("a-very-long-package-name-{b}"), &format!("1.{b}.0"), "py311_0", "conda-forge"])),
+        ];
+        for (name, lines, delim, above, first, second) in expected {
+            let name = format!("{name}, rows {a} and {b}");
+            let s = seen(&open(&[], &[&lines]));
+            assert_eq!(s.delim, delim, "{name}");
+            assert_eq!((s.rows.len(), s.above, s.skipped), (60, above, 0), "{name}");
+            assert_eq!((&s.rows[a], &s.rows[b]), (&first, &second), "{name}");
+            // the other rows are cut as they were
+            assert!(s.rows.iter().all(|r| r.len() == s.columns.len() && !r[0].contains(' ')), "{name}");
+            let mut out = vec![];
+            assert!(crate::batch::run_inner(&options(&["--no-tui", "-o", "csv"]), &lines, &mut out).is_ok(), "{name}");
+            let out = String::from_utf8(out).unwrap();
+            let got: Vec<Vec<String>> = out.lines().map(|l| crate::pyfmt::py_csv_row_cow(l).into_iter().map(|c| c.into_owned()).collect()).collect();
+            assert_eq!(got[1..], s.rows, "{name}: --no-tui");
+        }
     }
 }
 
