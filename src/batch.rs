@@ -9,7 +9,7 @@ use rayon::prelude::*;
 
 use crate::cli::Options;
 use crate::delimiter::{
-    Delimiter, Splitter, detect_space_splitting_strategy, find_header_index, find_preamble_end,
+    Delimiter, Splitter, aligned_columns, detect_space_splitting_strategy, find_header_index, find_preamble_end,
     infer_delimiter, split_aligned_row, split_by_positions, split_double_space,
 };
 use crate::input::LineSplitter;
@@ -142,6 +142,7 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
         }
         _ => {
             // A regex names its columns by its groups; every line is data.
+            let mut aligned = None;
             let (header_idx, header) = if let Some(n) = delim.regex_names() {
                 (None, n)
             } else {
@@ -166,11 +167,13 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                     sp.max_fields = 0;
                     sp.split(hl).unwrap_or_default().into_iter().map(Cow::into_owned).collect()
                 };
+                aligned = aligned_columns(&sample, &delim);
                 (Some((idx, positions)), cells)
             };
             let names = dedup_names(header);
             let mut sp = Splitter::new(delim.clone());
             sp.max_fields = names.len();
+            sp.aligned = aligned;
             let start = match &header_idx {
                 Some((idx, p)) => {
                     sp.column_positions = p.clone();
@@ -191,8 +194,24 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                     }
                 })
                 .collect();
+            // a table read by its header ends at a blank line with something
+            // under it that is not laid out as its rows are
+            let mut ended = None;
+            let mut after_blank = false;
+            for (i, l) in lines.iter().enumerate().skip(start) {
+                let blank = py_strip(l).is_empty();
+                if after_blank && !blank && !sp.laid_out(l) {
+                    ended = Some(i + 1);
+                    break;
+                }
+                after_blank = blank;
+            }
             let (mut rows, mut left_out, mut first) = (Vec::with_capacity(parsed.len()), 0usize, 0usize);
-            for p in parsed {
+            for (i, p) in parsed.into_iter().enumerate() {
+                let p = match p {
+                    Ok(Some(_)) if ended.is_some_and(|e| start + i + 1 >= e) => Err(start + i + 1),
+                    p => p,
+                };
                 match p {
                     Ok(Some(r)) => rows.push(r),
                     Ok(None) => {}

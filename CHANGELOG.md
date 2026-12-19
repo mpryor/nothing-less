@@ -30,6 +30,9 @@ sessions, views and recipes are the same as before.
 - read a `space` table the same when the delimiter is given with `-d` or chosen with `D` as when it is inferred: going to another delimiter and back no longer loses rows or splits `Mounted on` in two
 - rate `space` in the `D` list by the columns the table is read with
 - keep the header of a table whose header names a column in two words over cells of several (`Date Modified` in `eza -lh`), instead of leaving it out as a line above the table
+- read an aligned table by its header: a column is what stands under a name, so a cell of several words (`Virtual Disk` in `lsblk`, a date in `lastlog`, `ps -eo lstart` and `systemctl list-timers`, a description in `systemctl list-units`), a cell left empty (`docker ps` without ports, `loginctl` without a seat, `ss` without a process) and a name of two words (`Peer Address:Port`, `CONTAINER ID`) stay in their column
+- end such a table at a blank line that is followed by lines not laid out like its rows (the legend and the count under `systemctl list-units`): they are counted as skipped instead of read as rows, or instead of the table being split on every space
+- keep a row whose last cells are one space apart in a `space+` table (`enabled-runtime disabled` in `systemctl list-unit-files`), instead of skipping it
 - read plain `ps` output with all its rows and columns, and other indented tables without skipping their rows
 - split `a | b | c` at the pipes, not at the spaces around them
 - keep the title lines above a table when switching to `json` finds no JSON

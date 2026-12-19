@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use crate::buffer::{Buffer, Column, Data, FAR_RIGHT, Filter, make_columns};
 use crate::cli::Options;
 use crate::delimiter::{
-    Delimiter, Splitter, detect_space_splitting_strategy, find_header_index, find_preamble_end,
+    Delimiter, Splitter, aligned_columns, detect_space_splitting_strategy, find_header_index, find_preamble_end,
     infer_delimiter, py_regex, split_aligned_row, split_by_positions, split_double_space,
 };
 use crate::pyfmt::py_strip;
@@ -244,6 +244,10 @@ pub fn setup(
     // columns by where they start, or a last one that takes the rest: for
     // spaces that were asked for too, as `--no-tui` reads them
     (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &sp.delim);
+    sp.aligned = aligned_columns(&sample, &sp.delim);
+    if let (true, Some(at), true) = (p.inferred, &sp.aligned, sp.column_positions.is_some()) {
+        sp.delim = crate::delimiter::aligned_delimiter(&sample, at);
+    }
 
     // 2. log formats
     if p.inferred
@@ -644,6 +648,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
                 let below: Vec<&str> = cands[k..].iter().take(200).map(|&i| lines.get(i as usize)).collect();
                 let sample = sample_lines(&below, FIRST_BATCH_LINES);
                 (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &new);
+                sp.aligned = aligned_columns(&sample, &new);
                 k += if sp.column_positions.is_some() {
                     find_preamble_end(&below)
                 } else {

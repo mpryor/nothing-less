@@ -44,3 +44,4 @@ delim_space: as load_ps: Python starts with two rows skipped
 ps_cols: as load_ps
 ps_sort_cpu: as load_ps: the columns in the message
 preamble2: Python takes the title line for the header (Some, tool, v1.2 output) and leaves the ==== line out as a bad row
+docker: Python splits CONTAINER ID into two columns and each row on single spaces, so the cells stand under the wrong names and the last one takes the rest; the header names seven columns and the rows are cut where those start

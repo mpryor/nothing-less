@@ -1,4 +1,4 @@
-{"CONTAINER": "abc123", "ID": "nginx:latest", "IMAGE": "\"/docker-entrypoint.\u2026\"", "COMMAND": "2", "CREATED": "hours", "STATUS": "ago", "PORTS": "Up", "NAMES": "2 hours    80/tcp    web"}
-{"CONTAINER": "def456", "ID": "redis", "IMAGE": "\"docker-entrypoint.s\u2026\"", "COMMAND": "3", "CREATED": "days", "STATUS": "ago", "PORTS": "Up", "NAMES": "3 days               cache"}
+{"CONTAINER ID": "abc123", "IMAGE": "nginx:latest", "COMMAND": "\"/docker-entrypoint.\u2026\"", "CREATED": "2 hours ago", "STATUS": "Up 2 hours", "PORTS": "80/tcp", "NAMES": "web"}
+{"CONTAINER ID": "def456", "IMAGE": "redis", "COMMAND": "\"docker-entrypoint.s\u2026\"", "CREATED": "3 days ago", "STATUS": "Up 3 days", "PORTS": "", "NAMES": "cache"}
 --- stderr: 
 --- exit: 0

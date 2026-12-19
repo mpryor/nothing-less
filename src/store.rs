@@ -106,6 +106,11 @@ pub struct Table {
     pub repeat_header: Option<String>,
     /// `plan[..parsed_to]` has been split.
     pub parsed_to: usize,
+    /// A table read by its header ends at a blank line with something under
+    /// it that is not laid out as its rows are (`7 timers listed.`): no line
+    /// from there on is a row.
+    ended: bool,
+    after_blank: bool,
 }
 
 /// One parsed chunk, built off the main thread and appended in order.
@@ -136,6 +141,8 @@ impl Table {
             follow_from,
             repeat_header: None,
             parsed_to: 0,
+            ended: false,
+            after_blank: false,
         }
     }
 
@@ -191,7 +198,21 @@ impl Table {
         const CHUNK: usize = 16_384;
         let splitter = &self.splitter;
         let width = self.width;
-        let chunks: Vec<Chunk> = self.plan[from..to]
+        let mut rows_to = to;
+        if self.ended {
+            rows_to = from;
+        } else if splitter.aligned.is_some() {
+            for (k, &i) in self.plan[from..to].iter().enumerate() {
+                let line = lines.get(i as usize);
+                let blank = crate::pyfmt::py_strip(line).is_empty();
+                if self.after_blank && !blank && !splitter.laid_out(line) {
+                    (self.ended, rows_to) = (true, from + k);
+                    break;
+                }
+                self.after_blank = blank;
+            }
+        }
+        let chunks: Vec<Chunk> = self.plan[from..rows_to]
             .par_chunks(CHUNK)
             .map(|ids| parse_chunk(splitter, width, lines, ids))
             .collect();
@@ -209,6 +230,7 @@ impl Table {
             self.pool.append(&mut c.pool);
             self.rejected.append(&mut c.rejected);
         }
+        self.rejected.extend(self.plan[rows_to..to].iter().map(|&i| (i, None)));
         self.parsed_to = to;
     }
 
@@ -219,6 +241,7 @@ impl Table {
         self.pool.clear();
         self.rejected.clear();
         self.parsed_to = 0;
+        (self.ended, self.after_blank) = (false, false);
     }
 
     /// Lines in the plan, parsed or not.

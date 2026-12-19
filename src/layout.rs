@@ -57,10 +57,12 @@ fn sample(s: Source<'_>) -> Vec<&str> {
 /// the title lines, if it is a table under some.
 fn infer(mut lines: Vec<&str>) -> (Vec<&str>, Delimiter) {
     let d = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
-    match ingest::table_below_title(&d, &lines) {
+    let (lines, d) = match ingest::table_below_title(&d, &lines) {
         Some((below, k)) => (lines.split_off(k), below),
         None => (lines, d),
-    }
+    };
+    let d = delimiter::named_by_header(&ingest::sample_lines(&lines, 15), d);
+    (lines, d)
 }
 
 /// How far a match of a format can be trusted, 0 to 1: less for the kinds
