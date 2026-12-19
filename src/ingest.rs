@@ -154,6 +154,12 @@ fn regex_groups(p: &str) -> Result<usize, ()> {
 
 /// `_parse_first_line_columns` (§7.1).
 pub fn first_line_columns(sp: &Splitter, line: &str) -> Vec<String> {
+    if sp.headless {
+        // the first line is a row: it gives the number of columns only
+        let mut named = sp.clone();
+        named.headless = false;
+        return (1..=first_line_columns(&named, line).len()).map(|i| format!("col{i}")).collect();
+    }
     let clean = |c: &str| py_strip(&c.replace('\t', "  ")).to_string();
     match &sp.delim {
         Delimiter::Raw => vec!["log".into()],
@@ -191,6 +197,27 @@ pub fn first_line_columns(sp: &Splitter, line: &str) -> Vec<String> {
 pub fn headerless(d: &Delimiter) -> bool {
     matches!(d, Delimiter::Raw | Delimiter::Json | Delimiter::Regex { .. })
 }
+
+/// Whether every line the splitter reads is data: by its delimiter, or in
+/// a table found to have no header ([`without_header`]).
+pub fn no_header(sp: &Splitter) -> bool {
+    sp.headless || headerless(&sp.delim)
+}
+
+/// Whether the line the names would come from is a row like those after it
+/// ([`crate::delimiter::first_is_a_row`]).
+pub fn without_header<'a>(sp: &Splitter, line: &str, below: impl Iterator<Item = &'a str>) -> bool {
+    if headerless(&sp.delim) {
+        return false;
+    }
+    let mut named = sp.clone();
+    named.headless = false;
+    let first = first_line_columns(&named, line);
+    crate::delimiter::first_is_a_row(&data_splitter(named, first.len()), &first, below)
+}
+
+/// What the tab says when its table has no header.
+pub const NO_HEADER: &str = "No header found: the first line is a row, the columns are numbered";
 
 /// The splitter that reads data lines once the names are known.
 pub fn data_splitter(mut sp: Splitter, names: usize) -> Splitter {
@@ -296,12 +323,16 @@ pub fn setup(
 
     // 4. the first row
     let header_line = data.lines.get(first).to_string();
+    sp.headless = without_header(&sp, &header_line, batch.iter().skip(first - p.start + 1).copied());
+    if sp.headless {
+        notes.info.push(NO_HEADER.into());
+    }
     let names = first_line_columns(&sp, &header_line);
     p.header = Some(first as u32);
-    let data_from = if headerless(&sp.delim) { first } else { first + 1 };
+    let data_from = if no_header(&sp) { first } else { first + 1 };
     let sp = data_splitter(sp, names.len());
     let mut table = Table::with_plan(sp.clone(), names.len(), vec![], data_from);
-    if p.merged {
+    if p.merged && !sp.headless {
         table.repeat_header = Some(header_line);
     }
     p.splitter = Some(sp);
@@ -458,6 +489,7 @@ pub fn try_auto_switch(data: &mut Data, p: &mut Parse, buf: &Buffer, notes: &mut
     // column_positions and max_fields stay, as in Python (§12.7 quirk)
     let mut sp = cur.clone();
     sp.delim = cand;
+    sp.headless = false;
     let header_text = data.lines.get(new_header_ix as usize).to_string();
     let names = first_line_columns(&sp, &header_text);
     let sp = data_splitter(sp, names.len());
@@ -616,7 +648,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
     let mut plan = t.plan.clone();
     let follow_from = t.follow_from;
     let repeat = t.repeat_header.clone();
-    let prev_headerless = headerless(&old.delim);
+    let prev_headerless = no_header(&old);
     let mut header = p.header?;
     let above = p.preamble.clone();
 
@@ -700,8 +732,13 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
             }
             p.preamble.extend_from_slice(&cands[..k]);
             header = cands[k];
+            let under = cands[k + 1..].iter().map(|&i| lines.get(i as usize));
+            sp.headless = without_header(&sp, lines.get(header as usize), under);
+            if sp.headless {
+                notes.info.push(NO_HEADER.into());
+            }
             names = first_line_columns(&sp, lines.get(header as usize));
-            plan = cands.split_off(k + 1);
+            plan = cands.split_off(if sp.headless { k } else { k + 1 });
         }
     }
     sp = data_splitter(sp, names.len());
@@ -711,8 +748,9 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
     p.suggestion_shown = false;
     p.mismatch_warned = false;
     p.header = Some(header);
+    let headless = sp.headless;
     let mut table = Table::with_plan(sp, names.len(), plan, follow_from);
-    table.repeat_header = repeat;
+    table.repeat_header = repeat.filter(|_| !headless);
     data.tables.push(table);
     let mut nb = Buffer::new(data.tables.len() - 1, make_columns(&names));
     nb.add_metadata_columns(p.merged);

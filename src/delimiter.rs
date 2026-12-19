@@ -284,11 +284,14 @@ pub struct Splitter {
     /// Which columns are written to the right ([`right_edges`]): what a
     /// row with a value wider than its column is read by.
     pub right: Vec<(usize, bool)>,
+    /// Whether the table has no header ([`first_is_a_row`]): its first line
+    /// is a row, and its columns are numbered.
+    pub headless: bool,
 }
 
 impl Splitter {
     pub fn new(delim: Delimiter) -> Self {
-        Splitter { delim, column_positions: None, max_fields: 0, aligned: None, bordered: false, right: vec![] }
+        Splitter { delim, column_positions: None, max_fields: 0, aligned: None, bordered: false, right: vec![], headless: false }
     }
 
     /// Whether a line is laid out as the rows of the table are: nothing
@@ -1296,6 +1299,157 @@ fn mark(cell: &str) -> bool {
 /// Whether every cell `d` splits the line into can name a column.
 pub fn heading_line(line: &str, d: &Delimiter) -> bool {
     space_split(line, d).iter().enumerate().all(|(i, c)| heading(c, i == 0))
+}
+
+/// What a cell holds, as far as telling a row from a header needs.
+#[derive(PartialEq, Debug)]
+enum Kind {
+    Empty,
+    /// What could name a column.
+    Word,
+    /// Several words that could not.
+    Text,
+    /// Digits only: a count, or a year over a column.
+    Whole,
+    /// A value, by how it is written: `9:9` a time, `/` a path.
+    Shape(String),
+}
+
+fn kind(cell: &str) -> Kind {
+    let c = py_strip(cell);
+    let Some(first) = c.chars().next() else { return Kind::Empty };
+    let shape = |s: &str| Kind::Shape(s.to_string());
+    let b = c.as_bytes();
+    if b.iter().all(u8::is_ascii_digit) {
+        return Kind::Whole;
+    }
+    // what `ls -l` starts a line with
+    if (10..=11).contains(&b.len()) && b"-dlbcps".contains(&b[0]) && b[1..10].iter().all(|x| b"-rwxsStT".contains(x)) {
+        return shape("mode");
+    }
+    // a commit, a checksum
+    if b.len() >= 7 && b.iter().all(u8::is_ascii_hexdigit) && b.iter().any(u8::is_ascii_digit) {
+        return shape("hex");
+    }
+    if heading(c, false) {
+        return Kind::Word;
+    }
+    // what a line of `key: value` starts with
+    if c.ends_with(':') && first.is_alphabetic() {
+        return shape(":");
+    }
+    if c.contains(is_py_space) {
+        return Kind::Text;
+    }
+    if matches!(first, '/' | '~') || c.starts_with("./") || c.starts_with("../") {
+        return shape("/");
+    }
+    let signed = matches!(first, '-' | '+') && c[1..].starts_with(|x: char| x.is_ascii_digit());
+    if first.is_ascii_digit() || signed {
+        return Kind::Shape(outline(c.trim_start_matches(['-', '+']), false));
+    }
+    if first.is_alphabetic() {
+        return Kind::Shape(outline(c, true));
+    }
+    // what it opens with, and whether letters or digits are in it: `(rw)`
+    // is not `(12)`
+    let letters = if c.chars().any(char::is_alphabetic) { "a" } else { "" };
+    let digits = if c.chars().any(|x| x.is_ascii_digit()) { "9" } else { "" };
+    Kind::Shape(format!("{first}{letters}{digits}"))
+}
+
+/// A value with its digits as one `9` and its letters as one `a`: `9:9`
+/// for a time, `9a` for `4.0K`, `a:` for `MemTotal:`.  A number is one `9`
+/// with its point; `loose` takes what a name is written with (`. _ - /`)
+/// as its letters.
+fn outline(c: &str, loose: bool) -> String {
+    let mut out = String::new();
+    for ch in c.chars() {
+        let k = if loose && (ch.is_alphanumeric() || matches!(ch, '.' | '_' | '-' | '/')) || ch.is_alphabetic() {
+            'a'
+        } else if ch.is_ascii_digit() {
+            '9'
+        } else {
+            ch
+        };
+        if !(matches!(k, 'a' | '9') && out.ends_with(k)) {
+            out.push(k);
+        }
+    }
+    while out.contains("9.9") {
+        out = out.replace("9.9", "9");
+    }
+    out
+}
+
+/// Whether a column can hold both: words and text, or two numbers written
+/// differently (a time and a year, two versions), but not a number and one
+/// with letters in it (`1K-blocks` over sizes in digits).
+fn akin(a: &Kind, b: &Kind) -> bool {
+    let number = |k: &Kind| match k {
+        Kind::Whole => Some(false),
+        Kind::Shape(s) if s.starts_with('9') => Some(s.contains('a')),
+        _ => None,
+    };
+    matches!((a, b), (Kind::Word | Kind::Text, Kind::Word | Kind::Text)) || number(a).is_some() && number(a) == number(b)
+}
+
+/// How many rows the first line is held against.
+const ROWS_BELOW: usize = 30;
+
+/// Whether the first line of a table is a row like those under it, and not
+/// the names of its columns: `mount`, `du` and `ls -l` write no header.
+///
+/// It is a row when each of its cells is the kind of thing found under it
+/// in its column ([`akin`]), and one of them tells: a value that names no column and
+/// is written as a third of those under it are (a path, a time, a size),
+/// or a word that every row has in that column (`on` in `mount`).
+/// Between commas or tabs, where a header is the rule, the value has to be
+/// the first cell.  A header has a name over a column of something else
+/// (`PID` over numbers), and that settles it.
+///
+/// `first` is the line as `sp` splits it, and `sp` reads the rows.  A table
+/// read by its header or drawn with borders has one.
+pub fn first_is_a_row<'a>(sp: &Splitter, first: &[String], below: impl Iterator<Item = &'a str>) -> bool {
+    if !(sp.delim.is_space() || matches!(sp.delim, Delimiter::Str(_))) || sp.aligned.is_some() || sp.bordered {
+        return false;
+    }
+    let n = first.len();
+    let rows: Vec<Vec<Cow<str>>> = below
+        .filter(|l| !py_strip(l).is_empty())
+        .take(ROWS_BELOW)
+        .filter_map(|l| sp.split(l))
+        .filter(|r| r.len() == n)
+        .collect();
+    if n < 2 || rows.len() < 2 {
+        return false;
+    }
+    // the header over again, where files with the same one were joined
+    if rows.iter().any(|r| r.iter().zip(first).all(|(a, b)| py_strip(a) == py_strip(b))) {
+        return false;
+    }
+    let mut told = false;
+    for (j, cell) in first.iter().enumerate() {
+        let (f, k) = (py_strip(cell), kind(cell));
+        let (mut like, mut near, mut same) = (0, 0, 0);
+        for r in &rows {
+            let v = kind(&r[j]);
+            like += usize::from(v == k);
+            near += usize::from(v == k || akin(&v, &k));
+            same += usize::from(py_strip(&r[j]) == f);
+        }
+        if near == 0 {
+            return false;
+        }
+        let value = match k {
+            Kind::Shape(_) => true,
+            Kind::Whole => j == 0,
+            _ => false,
+        };
+        let constant = f.chars().count() > 1 && rows.len() >= 3 && same * 10 >= rows.len() * 9;
+        told |= constant || value && like * 3 >= rows.len() && (j == 0 || sp.delim.is_space());
+    }
+    told
 }
 
 /// How many cells `d` splits the line into.

@@ -491,6 +491,18 @@ nless --raw /var/log/syslog
 
 This is the fastest way to browse a file — nless loads data incrementally and renders only the visible lines, so even a million-line file is responsive immediately.
 
+### Data without a header
+
+Some output has no header line: `mount`, `du -sh *`, `wc -l *`, `/proc/meminfo`, an export of numbers.
+
+```bash
+du -sh /var/log/* | nless
+```
+
+When the first line is a row like the ones under it, nless keeps it as a row and names the columns `col1`, `col2` and so on. A notice says so when the data opens. Use those names where a column is asked for, as in `-s col1=desc`.
+
+nless only does this when the first line gives it away: it holds a value that could not name a column (a size, a path, a timestamp) in a column of such values, or a word that nearly every line has in the same place. A first line of plain words over plain words is taken as the header, as before.
+
 ---
 
 ## 9. Live Streaming

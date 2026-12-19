@@ -65,13 +65,17 @@ impl Case {
         self
     }
 
+    /// Every line is a row: by the delimiter, or in a table found to have
+    /// no header, whose columns are numbered.
     fn headerless(&self) -> bool {
-        matches!(self.delim, "raw" | "json")
+        matches!(self.delim, "raw" | "json") || self.columns[0] == "col1"
     }
 
 }
 
 const ABC: &[&str] = &["a", "b", "c"];
+/// The names of columns in a table without a header.
+const COL9: &[&str] = &["col1", "col2", "col3", "col4", "col5", "col6", "col7", "col8", "col9"];
 const ONE: &[&str] = &["1", "2", "3"];
 
 fn cases() -> Vec<Case> {
@@ -247,7 +251,145 @@ fn cases() -> Vec<Case> {
     ]
     .into_iter()
     .chain(commands())
+    .chain(without_a_header())
+    .chain(with_a_header_like_a_row())
     .collect()
+}
+
+/// Tables with no header: the first line is a row like the rest, and the
+/// columns are numbered. (Python named them after the first row.)
+fn without_a_header() -> Vec<Case> {
+    vec![
+        case("no header: numbers", "1,2,3\n4,5,6\n7,8,9", "csv", &COL9[..3], 3, ONE),
+        case(
+            "no header: times first",
+            "2024-01-01T00:00:00Z,INFO,started\n2024-01-01T00:00:01Z,WARN,slow\n2024-01-01T00:00:02Z,INFO,done",
+            "csv",
+            &COL9[..3],
+            3,
+            &["2024-01-01T00:00:00Z", "INFO", "started"],
+        ),
+        case(
+            "no header: du -sh",
+            "4.0K\t/etc/adduser.conf\n12K\t/etc/alternatives\n1.5M\t/etc/apparmor.d\n4.0K\t/etc/bash.bashrc",
+            "tab",
+            &COL9[..2],
+            4,
+            &["4.0K", "/etc/adduser.conf"],
+        ),
+        case(
+            "no header: git log, tabs between",
+            "a1b2c3d\tmatt\tfix the header\n0f9e8d7\tamy\tadd a test\n1234abc\tjoe\tbump",
+            "tab",
+            &COL9[..3],
+            3,
+            &["a1b2c3d", "matt", "fix the header"],
+        ),
+        case(
+            "no header: /proc/meminfo",
+            "MemTotal:       16381984 kB\nMemFree:        12056704 kB\nMemAvailable:   14020052 kB\nBuffers:          212340 kB",
+            "space",
+            &COL9[..3],
+            4,
+            &["MemTotal:", "16381984", "kB"],
+        ),
+        case(
+            "no header: wc -l",
+            "  214 src/app.rs\n 1830 src/actions.rs\n   96 src/cli.rs\n 2140 total",
+            "space",
+            &COL9[..2],
+            4,
+            &["214", "src/app.rs"],
+        ),
+        // a word every line has in the same place: told from three rows under
+        // the first, not from two
+        case(
+            "no header: the same word in every line",
+            "eth0 is up\nlo is up\nwlan0 is down\ndocker0 is down\nbr0 is up",
+            "space",
+            &COL9[..3],
+            5,
+            &["eth0", "is", "up"],
+        )
+        .whole(),
+    ]
+}
+
+/// Headers that could be taken for a row, and one row that is taken for a
+/// header: a first line of words over words says nothing either way.
+fn with_a_header_like_a_row() -> Vec<Case> {
+    vec![
+        case(
+            "header: years",
+            "country,2020,2021,2022\nUS,100,200,300\nFR,10,20,30\nDE,5,6,7",
+            "csv",
+            &["country", "2020", "2021", "2022"],
+            3,
+            &["US", "100", "200", "300"],
+        ),
+        case(
+            "header: quantiles",
+            "bucket,0.5,0.9,0.99\napi,1.2,3.4,5.6\nweb,2.2,4.4,6.6\ndb,0.2,0.4,0.6",
+            "csv",
+            &["bucket", "0.5", "0.9", "0.99"],
+            3,
+            &["api", "1.2", "3.4", "5.6"],
+        ),
+        case(
+            "header: years over fractions",
+            "2020,2021,2022\n1.5,2.5,3.5\n4.5,5.5,6.5\n7.5,8.5,9.5",
+            "csv",
+            &["2020", "2021", "2022"],
+            3,
+            &["1.5", "2.5", "3.5"],
+        ),
+        case("header: ordinals", "1st,2nd,3rd\n10,20,30\n40,50,60\n70,80,90", "csv", &["1st", "2nd", "3rd"], 3, &["10", "20", "30"]),
+        case("header: units", "5min,15min\n0.15,0.20\n0.35,0.40\n0.55,0.60", "csv", &["5min", "15min"], 3, &["0.15", "0.20"]),
+        case(
+            "header: the value of every row beside it",
+            "status,status_code\nok,200\nok,200\nok,200\nok,200",
+            "csv",
+            &["status", "status_code"],
+            4,
+            &["ok", "200"],
+        ),
+        case(
+            "header: its own name in the rows",
+            "type,value\ntype,1\ntype,2\nkind,3",
+            "csv",
+            &["type", "value"],
+            3,
+            &["type", "1"],
+        ),
+        case("header: names ending in a colon", "Name:\tAge:\nbob\t3\namy\t4\njoe\t5", "tab", &["Name:", "Age:"], 3, &["bob", "3"]),
+        case("header: over paths", "path,size\n/etc/a,10\n/etc/b,20\n/etc/c,30", "csv", &["path", "size"], 3, &["/etc/a", "10"]),
+        case(
+            "header: over commits",
+            "sha,author\nabc1234,matt\ndef5678,amy\n0123abc,joe",
+            "csv",
+            &["sha", "author"],
+            3,
+            &["abc1234", "matt"],
+        ),
+        case(
+            "header: again further down",
+            "1K-blocks\tUsed\n100\t5\n1K-blocks\tUsed\n200\t6",
+            "tab",
+            &["1K-blocks", "Used"],
+            3,
+            &["100", "5"],
+        ),
+        case("header: one row under it", "1,2,3\n4,5,6", "csv", ONE, 1, &["4", "5", "6"]),
+        // no header, and no telling: words over words, a number over numbers
+        case(
+            "header: a row of words, taken for one",
+            "alice,30,paris\nbob,25,rome\ncarol,41,oslo",
+            "csv",
+            &["alice", "30", "paris"],
+            2,
+            &["bob", "25", "rome"],
+        ),
+    ]
 }
 
 const PROTO: &[&str] = &["Proto", "Recv-Q", "Local"];
@@ -298,7 +440,7 @@ fn commands() -> Vec<Case> {
             &["tcp", "0", "0", "127.0.0.1:40881", "0.0.0.0:*", "LISTEN", "27281/ttyd"],
         )
         .above(1),
-        // no header: the first entry gives the names, as in Python
+        // no header: the first entry is a row, where Python took it for the names
         case(
             "ls -la, the total and a file name with a space",
             "total 312\n\
@@ -307,9 +449,9 @@ fn commands() -> Vec<Case> {
              -rw-r--r--   1 matt matt    125 Mar 18 18:57 .gitignore\n\
              -rw-r--r--   1 matt matt      0 Mar 18 19:43 file name.txt",
             "space",
-            &["drwxr-xr-x", "16", "matt", "matt_2", "4096", "Mar", "18", "18:58", "."],
-            3,
-            &["drwxrwxr-x", "15", "matt", "matt", "4096", "Mar", "17", "08:33", ".."],
+            COL9,
+            4,
+            &["drwxr-xr-x", "16", "matt", "matt", "4096", "Mar", "18", "18:58", "."],
         )
         .above(1),
         case(
@@ -332,9 +474,9 @@ fn commands() -> Vec<Case> {
              tmpfs on /run type tmpfs (rw,nosuid,nodev,noexec,relatime,size=1632852k,mode=755)\n\
              tmpfs on /dev/shm type tmpfs (rw,nosuid,nodev)",
             "space",
-            &["sysfs", "on", "/sys", "type", "sysfs_2", "(rw,nosuid,nodev,noexec,relatime)"],
-            4,
-            &["proc", "on", "/proc", "type", "proc", "(rw,nosuid,nodev,noexec,relatime)"],
+            &COL9[..6],
+            5,
+            &["sysfs", "on", "/sys", "type", "sysfs", "(rw,nosuid,nodev,noexec,relatime)"],
         ),
         raw(
             "ip addr",
@@ -853,9 +995,9 @@ fn commands() -> Vec<Case> {
             ]
             .join("\n"),
             "space",
-            &["drwxr-xr-x", "157", "root", "root_2", "4096", "Dec", "10", "10:33", "."],
-            5,
-            &["drwxr-xr-x", "14", "root", "root", "4096", "Apr", "23", "2020", ".."],
+            COL9,
+            6,
+            &["drwxr-xr-x", "157", "root", "root", "4096", "Dec", "10", "10:33", "."],
         )
         .above(1),
         case(
@@ -1323,6 +1465,44 @@ fn table(l: &Live) -> (Vec<String>, Vec<Vec<String>>) {
 
 fn row(cells: &[&str]) -> Vec<String> {
     cells.iter().map(|c| c.to_string()).collect()
+}
+
+/// A table without a header says so, and only then.
+#[test]
+fn a_table_without_a_header_says_so() {
+    for c in without_a_header() {
+        let l = open(&[], &[&c.lines]);
+        assert!(notices(&l).iter().any(|n| n == crate::ingest::NO_HEADER), "{}: {:?}", c.name, notices(&l));
+    }
+    for c in with_a_header_like_a_row() {
+        let l = open(&[], &[&c.lines]);
+        assert!(!notices(&l).iter().any(|n| n == crate::ingest::NO_HEADER), "{}: {:?}", c.name, notices(&l));
+    }
+}
+
+/// The header is looked for again when the delimiter is chosen: lines read
+/// raw and then split are the table they are when split at once.
+#[test]
+fn a_switch_finds_no_header_as_a_load_does() {
+    for c in without_a_header().into_iter().chain(with_a_header_like_a_row()) {
+        let loaded = seen(&open(&[], &[&c.lines]));
+        let mut l = open(&["-d", "raw"], &[&c.lines]);
+        assert_eq!(seen(&l).rows.len(), c.lines.len(), "{}", c.name);
+        do_switch(&mut l.app, if c.delim == "csv" { "," } else if c.delim == "tab" { "\\t" } else { c.delim });
+        assert_eq!(seen(&l), loaded, "{}", c.name);
+        check(&c, &seen(&l), "switched to");
+    }
+}
+
+/// The names of a table without a header are numbers, not its first row:
+/// they sort, filter and count as any column, and the first row is counted.
+#[test]
+fn the_first_row_of_a_table_without_a_header_is_data() {
+    let text = lines("3,c\n1,a\n2,b\n1,a");
+    let mut out = vec![];
+    let r = crate::batch::run_inner(&options(&["--no-tui", "-o", "csv", "-s", "col1=asc", "-u", "col2"]), &text, &mut out);
+    assert!(r.is_ok());
+    assert_eq!(String::from_utf8(out).unwrap().lines().collect::<Vec<_>>(), ["col1,col2", "1,a", "2,b", "3,c"]);
 }
 
 /// What was asked of the old columns means nothing for the new ones.

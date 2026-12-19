@@ -1657,7 +1657,9 @@ fn merge_with(app: &mut App, v: &str) {
     }
     let header = {
         let d = &app.streams[cur.stream].data;
-        cur.parse.header.map(|h| d.lines.get(h as usize).to_string())
+        // none in a table without one: its first line is among the rows
+        let headed = !cur.parse.splitter.as_ref().is_some_and(|s| s.headless);
+        cur.parse.header.filter(|_| headed).map(|h| d.lines.get(h as usize).to_string())
     };
     let mut state = crate::sessions::capture_tab(cur, &app.streams[cur.stream].data, true);
     state.filters.clear();

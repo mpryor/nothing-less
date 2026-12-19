@@ -175,12 +175,12 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 };
                 (Some((idx, positions)), cells)
             };
-            let names = dedup_names(header);
+            let mut names = dedup_names(header.clone());
             let mut sp = Splitter::new(delim.clone());
             sp.max_fields = names.len();
             sp.aligned = aligned;
             sp.bordered = crate::delimiter::bordered(&sample, &delim);
-            let start = match &header_idx {
+            let mut start = match &header_idx {
                 Some((idx, p)) => {
                     sp.column_positions = p.clone();
                     idx + 1
@@ -188,6 +188,12 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 None => 0,
             };
             sp.measure(&sample);
+            // a first line that is a row like the rest: the columns are numbered
+            if header_idx.is_some() && crate::delimiter::first_is_a_row(&sp, &header, lines[start..].iter().copied()) {
+                sp.headless = true;
+                names = (1..=names.len()).map(|i| format!("col{i}")).collect();
+                start -= 1;
+            }
             let parsed: Vec<Result<Option<Vec<String>>, usize>> = lines[start.min(lines.len())..]
                 .par_iter()
                 .enumerate()

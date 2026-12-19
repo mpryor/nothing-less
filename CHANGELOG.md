@@ -21,6 +21,7 @@ sessions, views and recipes are the same as before.
 - rename the columns of an auto-detected format when saving it
 - detect HAProxy HTTP, HTTPS and TCP logs
 - list the delimiters for `D` sorted by confidence, as `P` does, with those typed before and `json`
+- keep the first line as a row when a table has no header (`mount`, `du -sh *`, `wc -l *`, `ls -l`, `/proc/meminfo`, a file of numbers): the columns are named `col1`, `col2`, … and a notice says so, where the first row used to be taken for the header. A first line of plain words over plain words is still the header
 
 ### Fix
 

@@ -480,7 +480,7 @@ fn build(t: &Tab, src: Source, name: &str, value: &str) -> Option<(Tab, Data)> {
     tab.highlights = t.highlights.clone();
     tab.agent_created = t.agent_created;
     let lines = d.lines.len();
-    let fit = tab.rows() + usize::from(tab.parse.header.is_some());
+    let fit = tab.rows() + usize::from(tab.parse.splitter.as_ref().is_some_and(|s| !ingest::no_header(s)));
     tab.flash(if objects && total > crate::joined::PREVIEW {
         format!("Preview of the first {} rows", crate::app::commas(tab.rows()))
     } else if objects {
