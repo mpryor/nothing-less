@@ -38,6 +38,7 @@ nav:
   - Configuration: configuration.md
   - Agent Control: agents.md
   - Internals: internals.md
+  - The Rust Rewrite: rust-rewrite.md
   - Contributing: contributing.md
 
 markdown_extensions:

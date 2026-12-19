@@ -8,20 +8,19 @@ Jan 12 06:26:11   host2   kernel           [12345.678] eth0 link up
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Choose a log format or delimiter - Type to filter, Enter to select, Up/Down to navigate                                                   │
+│ 88%  Syslog (RFC 3164) (timestamp, host, process, pid, message) (current)                                                                │
+│ 70%  space                                                                                                                               │
+│ 70%  :                                                                                                                                   │
+│ 50%  raw                                                                                                                                 │
+│  0%  HAProxy HTTPS (host, client_ip, client_port, timestamp, frontend +22)                                                               │
+│  0%  HAProxy HTTP (host, client_ip, client_port, timestamp, frontend +18)                                                                │
+│  0%  HAProxy TCP (host, client_ip, client_port, timestamp, frontend +9)                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎
+▊  Choose a log format or delimiter                                                                                                        ▎
+▊▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▎
 Row: 1/3 Col: 1/5 | Delim: Syslog (RFC 3164)
 --- toasts
 Detected log format: Syslog (RFC 3164)
-Detected: Syslog (RFC 3164)

@@ -175,12 +175,16 @@ mod streaming {
         assert!(text.contains("Bartholomew"));
     }
 
+    /// (After a first batch that settles the reading: fewer lines are read
+    /// again with the row, as they would be in a file.)
     #[test]
     fn a_row_that_does_not_fit_is_left_out() {
         let mut l = live(&[]);
-        l.feed(&["a,b,c", "1,2,3", "4,5,6"]);
+        let mut lines = vec!["a,b,c".to_string()];
+        lines.extend((0..crate::ingest::FIRST_BATCH_LINES).map(|i| format!("{i},2,3")));
+        l.feed(&lines);
         l.feed(&["only,two"]);
-        assert_eq!(l.rows(0).len(), 2);
+        assert_eq!(l.rows(0).len(), crate::ingest::FIRST_BATCH_LINES);
         assert_eq!(l.skipped(), 1);
     }
 
@@ -274,6 +278,661 @@ mod streaming {
         l.feed(&K8S);
         assert!(l.rows(0).is_empty());
         assert!(l.notices().iter().any(|n| n.contains("'nope'")));
+    }
+
+    /// `P` offers layouts that do not fit the lines too, and goes back.
+    #[test]
+    fn the_layout_picker_offers_everything() {
+        let mut l = live(&[]);
+        crate::logformats::save_custom_format("Pod logs", r"(?P<pod>\S+)\s+(?P<container>\S+)\s+(?P<rest>.*)").unwrap();
+        l.feed(&["id,first name,home town,team", "1,Ann Lee,New York,red", "2,Bo Ray,San Jose,blue"]);
+        assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
+        let pick = |l: &mut Live, filter: &str| {
+            crate::actions::run(&mut l.app, "detect_log_format");
+            let s = l.app.select.as_ref().unwrap();
+            assert!(s.options.iter().any(|o| o.0.contains("Syslog (RFC 3164)")));
+            for c in filter.chars() {
+                l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(&c.to_string())));
+            }
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
+            l.turn();
+        };
+        pick(&mut l, "pod");
+        assert_eq!(l.columns(0), ["pod", "container", "rest"]);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("Pod logs"));
+        pick(&mut l, "csv");
+        assert_eq!(l.columns(0), ["id", "first name", "home town", "team"]);
+        assert_eq!(l.rows(0).len(), 2);
+        // what suits the lines is highlighted first
+        pick(&mut l, "");
+        assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
+    }
+
+    /// `P` lists everything by confidence, also what nless did not pick.
+    #[test]
+    fn the_layout_picker_is_sorted_by_confidence() {
+        let mut l = live(&[]);
+        l.feed(&["this, is, a, test", "this, is, a, vest", "I, say, this, injest", "lol, hello, my, chest"]);
+        assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
+        crate::actions::run(&mut l.app, "detect_log_format");
+        let options = &l.app.select.as_ref().unwrap().options;
+        let percent: Vec<u32> = options.iter().map(|o| o.0.split_once('%').unwrap().0.trim().parse().unwrap()).collect();
+        assert!(percent.is_sorted_by(|a, b| a >= b), "{percent:?}");
+        let at = |name: &str| options.iter().position(|o| o.0.split_once("%  ").unwrap().1.starts_with(name)).unwrap();
+        assert_eq!(at("csv"), 0);
+        assert!(percent[at("space")] >= 60 && at("space") < at("tab"));
+    }
+
+    /// Two saved formats that both match: the one with more columns is surer.
+    #[test]
+    fn more_columns_make_a_saved_format_surer() {
+        let mut l = live(&[]);
+        crate::logformats::save_custom_format("n", "(?P<msg>.*),(?P<msg2>.*)").unwrap();
+        crate::logformats::save_custom_format("m", "(?P<msg1>.*),(?P<msg2>.*),(?P<msg3>.*),(?P<msg4>.*)").unwrap();
+        l.feed(&["this, is, a, test", "this, is, a, vest", "I, say, this, injest", "lol, hello, my, chest"]);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("m"));
+        crate::actions::run(&mut l.app, "detect_log_format");
+        let options = &l.app.select.as_ref().unwrap().options;
+        assert!(options[0].0.starts_with(" 97%  m ("), "{}", options[0].0);
+        assert!(options[1].0.starts_with(" 94%  n ("), "{}", options[1].0);
+    }
+
+    /// `d` takes a log format by name, for a log behind a prefix.
+    #[test]
+    fn a_column_is_split_by_a_log_format() {
+        let hap = |i: usize| {
+            format!(
+                "192.0.2.{i}:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 \"GET /p/{i} HTTP/1.1\""
+            )
+        };
+        let line = |i: usize, s: &str| format!("pod-{i} haproxy {s}");
+        let mut l = live(&["-d", r"(?P<pod>\S+) (?P<status>\S+) (?P<message>.*)"]);
+        let notice = "[NOTICE]   (1) : see 192.0.2.1:1 [x]";
+        l.feed(&[line(0, notice), line(1, &hap(1)), line(2, &hap(2))]);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            l.turn();
+        };
+        key(&mut l, "$");
+        key(&mut l, "d");
+        let (formats, matching) = crate::layout::column_formats(&l.app);
+        assert_eq!((formats[0].0.as_str(), matching), ("HAProxy HTTP", 1));
+        for c in "haproxy http".chars() {
+            key(&mut l, if c == ' ' { "space".to_string() } else { c.to_string() }.as_str());
+        }
+        key(&mut l, "enter");
+        let at = |l: &Live, c: &str| l.columns(0).iter().position(|n| n == c).unwrap_or_else(|| panic!("{c} in {:?}", l.columns(0)));
+        // the name in use gets the column's name in front
+        let (path, status, message) = (at(&l, "path"), at(&l, "message.status"), at(&l, "message"));
+        let rows = l.rows(0);
+        assert_eq!((rows[0][path].as_str(), rows[0][message].as_str()), ("", notice));
+        assert_eq!((rows[2][path].as_str(), rows[2][status].as_str()), ("/p/2", "200"));
+        l.feed(&[line(3, &hap(3)), line(4, notice)]);
+        let rows = l.rows(0);
+        assert_eq!(rows.iter().map(|r| r[path].as_str()).collect::<Vec<_>>(), ["", "/p/1", "/p/2", "/p/3", ""]);
+        assert_eq!(rows[3][at(&l, "client_ip")], "192.0.2.3");
+    }
+
+    /// `P` on a log behind a prefix: the prefix and the format in one, with
+    /// the lines the format does not match kept.
+    #[test]
+    fn a_wrapped_format_is_offered_and_streams() {
+        let line = |i: usize| {
+            format!(
+                "lb-0 haproxy 192.0.2.{i}:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 \"GET /p/{i} HTTP/1.1\""
+            )
+        };
+        let notice = "lb-0 haproxy [NOTICE]   (1) : Loading success.".to_string();
+        let mut l = live(&[]);
+        let mut first: Vec<String> = (1..20).map(line).collect();
+        first.insert(0, notice.clone());
+        l.feed(&first);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            l.turn();
+        };
+        key(&mut l, "P");
+        let s = l.app.select.as_ref().unwrap();
+        let top = &s.options[s.shown()[0]].0;
+        assert!(top.contains("stern + HAProxy HTTP (pod, container, "), "{top}");
+        key(&mut l, "enter");
+        l.feed(&[line(20), notice]);
+        let at = |c: &str| l.columns(0).iter().position(|n| n == c).unwrap();
+        let (pod, path, unparsed) = (at("pod"), at("path"), at("unparsed"));
+        let rows = l.rows(0);
+        assert_eq!(rows.len(), 22);
+        assert!(rows.iter().all(|r| r[pod] == "lb-0"));
+        assert_eq!((rows[20][path].as_str(), rows[20][unparsed].as_str()), ("/p/20", ""));
+        for r in [&rows[0], &rows[21]] {
+            assert_eq!((r[path].as_str(), r[unparsed].as_str()), ("", "[NOTICE]   (1) : Loading success."));
+        }
+    }
+
+    /// A guessed format is saved under the names the user gives its columns.
+    #[test]
+    fn a_guessed_format_is_saved_with_new_names() {
+        let lines = [
+            "[job-17] step=compile status=ok took 12s",
+            "[job-18] step=test status=fail took 3s and then some",
+            "[job-19] step=deploy status=ok",
+            "[job-20] step=compile status=ok took 11s at night",
+        ];
+        let mut l = live(&[]);
+        l.feed(&lines);
+        assert!(matches!(l.delimiter(), Delimiter::Regex { .. }));
+        let before = l.columns(0);
+        assert!(before.len() >= 4, "{before:?}");
+        let enter = |l: &mut Live, text: &str| {
+            for c in text.chars() {
+                let k = if c == ' ' { "space".to_string() } else { c.to_string() };
+                l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(&k)));
+            }
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
+            l.turn();
+        };
+        // it is in use already, so choosing it is how to save it
+        crate::actions::run(&mut l.app, "detect_log_format");
+        enter(&mut l, "auto");
+        assert_eq!(l.app.prompt.as_ref().unwrap().id, "save_auto_format_input");
+        enter(&mut l, "Jobs");
+        enter(&mut l, "job id");
+        // a name in use is refused, and asked for again
+        enter(&mut l, "job_id");
+        enter(&mut l, "");
+        enter(&mut l, "result");
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("escape")));
+        l.turn();
+        assert!(l.app.prompt.is_none() && l.app.naming.is_none());
+        let mut want = before.clone();
+        want[0] = "job_id".into();
+        want[2] = "result".into();
+        assert_eq!(l.columns(0), want);
+        assert_eq!(l.rows(0).len(), 4);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("Jobs"));
+        let saved = crate::logformats::load_custom_formats();
+        assert_eq!(saved.len(), 1);
+        assert!(matches!(l.delimiter(), Delimiter::Regex { pattern, .. } if *pattern == saved[0].pattern));
+        l.feed(&["[job-21] step=test status=ok took 4s"]);
+        assert_eq!(l.rows(0).len(), 5);
+    }
+
+    /// Highlighting a layout shows it; only Enter applies it.
+    #[test]
+    fn the_layout_picker_previews() {
+        let mut l = live(&[]);
+        let mut lines = vec!["id,first name,home town,team".to_string()];
+        lines.extend((0..500).map(|i| format!("{i},Ann Lee,New York,red")));
+        l.feed(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        l.app.cur_tab_mut().unwrap().row = 300;
+        let before = l.columns(0);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        let shown = |l: &Live| {
+            let (t, _) = l.app.preview.as_ref()?.shown.as_ref()?;
+            Some((t.buf.as_ref().unwrap().names(), t.rows()))
+        };
+        crate::actions::run(&mut l.app, "detect_log_format");
+        crate::layout::refresh(&mut l.app);
+        // csv leads, and is what the tab shows already
+        assert_eq!(shown(&l), None);
+        for c in "raw".chars() {
+            key(&mut l, &c.to_string());
+        }
+        assert_eq!(shown(&l), Some((vec!["log".to_string(), "_arrival".to_string()], 200)));
+        key(&mut l, "escape");
+        assert!(l.app.preview.is_none());
+        assert_eq!((l.columns(0), l.rows(0).len(), l.tab(0).row), (before.clone(), 500, 300));
+        // choosing the one in use leaves the view as it is
+        crate::actions::run(&mut l.app, "detect_log_format");
+        key(&mut l, "enter");
+        l.turn();
+        assert_eq!((l.columns(0), l.tab(0).row), (before, 300));
+    }
+
+    /// The `d` prompt shows the split it would make, on the rows in view.
+    #[test]
+    fn the_column_prompt_previews() {
+        let mut l = live(&["-d", ","]);
+        let mut lines = vec!["id,team,path".to_string()];
+        lines.extend((0..1000).map(|i| format!("{i},{},/p{i}/q r", if i % 2 == 0 { "red" } else { "blue" })));
+        l.feed(&lines);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        let typed = |l: &mut Live, s: &str| {
+            l.app.on_event(crossterm::event::Event::Paste(s.to_string()));
+            crate::layout::refresh(&mut l.app);
+        };
+        // the names after the first three, and the cursor row
+        let shown = |l: &Live| {
+            let (t, d) = l.app.preview.as_ref()?.shown.as_ref()?;
+            let b = t.buf.as_ref().unwrap();
+            let vis = b.visible();
+            Some((
+                vis[3..].iter().map(|&c| b.columns[c].name.clone()).collect::<Vec<_>>(),
+                vis.iter().map(|&c| b.cell(d, t.row, c).into_owned()).collect::<Vec<_>>(),
+                b.len(),
+            ))
+        };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let before = l.columns(0);
+        l.app.cur_tab_mut().unwrap().row = 700;
+        key(&mut l, "$");
+        key(&mut l, "d");
+        assert_eq!(shown(&l), None, "opening the prompt changes nothing");
+        // half a regex, then a whole one
+        typed(&mut l, r"/(\w+");
+        assert_eq!(shown(&l), None);
+        typed(&mut l, r")/(?P<rest>.*)");
+        let split = s(&["700", "red", "/p700/q r", "p700", "q r"]);
+        assert_eq!(shown(&l), Some((s(&["path-1", "rest"]), split.clone(), 200)));
+        assert_eq!((l.columns(0), l.rows(0).len()), (before.clone(), 1000));
+        // naming its group keeps the preview
+        key(&mut l, "enter");
+        assert_eq!(shown(&l).unwrap().1, split);
+        key(&mut l, "escape");
+        key(&mut l, "escape");
+        assert!(l.app.preview.is_none());
+        assert_eq!((l.columns(0), l.tab(0).row), (before, 700));
+        // matches nothing; the start of a name; a delimiter
+        for (v, parts) in [(r"(\d+)zzz", None), ("q", None), ("/", Some(s(&["path-1", "path-2", "path-3"])))] {
+            key(&mut l, "d");
+            typed(&mut l, v);
+            assert_eq!(shown(&l).map(|s| s.0), parts, "{v}");
+            key(&mut l, "escape");
+            key(&mut l, "escape");
+        }
+        // a highlighted suggestion, without typing
+        key(&mut l, "d");
+        let at = l.app.prompt.as_ref().unwrap().input.items().iter().position(|i| i == "space").unwrap();
+        for _ in 0..=at {
+            key(&mut l, "down");
+        }
+        assert_eq!(shown(&l).unwrap().1[3..], s(&["/p700/q", "r"]));
+        key(&mut l, "escape");
+        key(&mut l, "escape");
+        // a sorted and grouped view keeps its order, counts and aggregates
+        l.app.in_place(|t, _| {
+            let b = t.buf.as_mut().unwrap();
+            b.toggle_unique("team");
+            b.sort = Some(("team".into(), false));
+        });
+        let rows = l.rows(0);
+        l.app.cur_tab_mut().unwrap().row = 1;
+        key(&mut l, "$");
+        key(&mut l, "d");
+        typed(&mut l, r"(?P<a>\w)(?P<b>.*)");
+        let got = shown(&l).unwrap();
+        assert_eq!(rows[1], ["500", "red"]);
+        assert_eq!((got.1, got.2), (s(&["500", "red", "r", "ed"]), 2));
+        key(&mut l, "enter");
+        l.turn();
+        assert!(l.app.preview.is_none());
+        assert_eq!(l.columns(0).iter().filter(|c| *c == "a" || *c == "b").count(), 2);
+    }
+
+    /// The `D` prompt shows the lines under what is typed or highlighted.
+    #[test]
+    fn the_delimiter_prompt_previews() {
+        let mut l = live(&["-d", ","]);
+        l.feed(&["id,team", "1 x,red", "2 y,blue"]);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        let typed = |l: &mut Live, s: &str| {
+            l.app.on_event(crossterm::event::Event::Paste(s.to_string()));
+            crate::layout::refresh(&mut l.app);
+        };
+        let shown = |l: &Live| {
+            let (t, d) = l.app.preview.as_ref()?.shown.as_ref()?;
+            let b = t.buf.as_ref().unwrap();
+            let names: Vec<String> = b.visible().iter().map(|&c| b.columns[c].name.clone()).collect();
+            Some((names.join("|"), b.len(), b.cell(d, b.len() - 1, 0).into_owned()))
+        };
+        let is = |names: &str, n: usize, cell: &str| Some((names.to_string(), n, cell.to_string()));
+        let close = |l: &mut Live| {
+            key(l, "escape");
+            key(l, "escape");
+            assert!(l.app.preview.is_none() && l.app.prompt.is_none());
+        };
+        key(&mut l, "D");
+        assert_eq!(shown(&l), None);
+        for (v, want) in [
+            ("raw", is("log", 3, "2 y,blue")),
+            (r"(?P<n>\d) (?P<rest>.*)", is("n|rest", 2, "2")),
+            // in use, no such delimiter, the start of a word, no match, no regex
+            (",", None),
+            ("|", None),
+            ("ra", None),
+            (r"(\d{9})", None),
+            (r"(\d", None),
+        ] {
+            typed(&mut l, v);
+            assert_eq!(shown(&l), want, "{v}");
+            close(&mut l);
+            key(&mut l, "D");
+        }
+        // naming the groups keeps it, under the names so far
+        typed(&mut l, r"(\d) (.*)");
+        assert_eq!(shown(&l).unwrap().1, 2);
+        key(&mut l, "enter");
+        typed(&mut l, "num");
+        key(&mut l, "enter");
+        assert!(shown(&l).unwrap().0.starts_with("num|"));
+        close(&mut l);
+        assert_eq!(l.columns(0), ["id", "team"]);
+        // a highlighted suggestion, then Enter
+        key(&mut l, "D");
+        let at = l.app.prompt.as_ref().unwrap().input.items().iter().position(|i| i == "raw").unwrap();
+        for _ in 0..=at {
+            key(&mut l, "down");
+        }
+        assert_eq!(shown(&l), is("log", 3, "2 y,blue"));
+        key(&mut l, "enter");
+        assert!(l.app.preview.is_none() && l.tab(0).raw());
+    }
+
+    /// The columns split from raw lines are drawn, in the preview and after.
+    #[test]
+    fn a_raw_line_is_split() {
+        let mut l = live(&["--raw"]);
+        l.feed(&["this, is, a, test", "I, say, this, ingest"]);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let mut screen = |l: &mut Live| {
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+            term.backend().to_string()
+        };
+        assert!(l.tab(0).pager());
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("d")));
+        assert!(!screen(&mut l).contains("log-1"));
+        l.app.on_event(crossterm::event::Event::Paste(",".into()));
+        let preview = screen(&mut l);
+        // the columns line up: each is as wide as its widest cell
+        assert!(preview.contains("log                    log-1   log-2"), "{preview}");
+        assert!(preview.contains("log-4"));
+        assert!(l.tab(0).pager(), "the tab itself is as it was");
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
+        assert!(screen(&mut l).contains("log-4"));
+        assert!(!l.tab(0).pager());
+    }
+
+    fn press(l: &mut Live, keys: &str) {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        for k in keys.split(' ') {
+            let e = match k.strip_prefix("shift+") {
+                Some("left") => KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT),
+                Some("right") => KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
+                _ => crate::golden::key_event(k),
+            };
+            l.app.on_event(Event::Key(e));
+        }
+    }
+
+    /// The arrows go along a raw line, and along a cell wider than the screen.
+    #[test]
+    fn the_arrows_scroll_sideways() {
+        let long = |n: usize| (0..n).map(|i| format!("w{i:03}")).collect::<String>();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let mut draw = |l: &mut Live| {
+            l.app.ensure_widths();
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+            term.backend().to_string()
+        };
+        // 200 wide
+        let mut l = live(&["--raw"]);
+        l.feed(&[long(50), "short".into()]);
+        draw(&mut l);
+        press(&mut l, "right");
+        let s = draw(&mut l);
+        assert!(s.contains("w013") && !s.contains("w011"), "{s}");
+        press(&mut l, "right right right");
+        let s = draw(&mut l);
+        assert!(s.contains("w049") && s.contains("w025") && !s.contains("w024"), "stops at the end: {s}");
+        press(&mut l, "left h left");
+        assert!(draw(&mut l).contains("w000"));
+        press(&mut l, "$");
+        assert!(draw(&mut l).contains("w049"));
+        press(&mut l, "0");
+        assert!(draw(&mut l).contains("w000"));
+
+        let mut l = live(&["-d", ","]);
+        l.feed(&["a,b,c".to_string(), format!("1,{},3", long(50))]);
+        draw(&mut l);
+        press(&mut l, "right");
+        assert!(draw(&mut l).contains("w000"));
+        press(&mut l, "right");
+        let s = draw(&mut l);
+        assert!(l.tab(0).col == 1 && s.contains("w013") && !s.contains("w011"), "{s}");
+        press(&mut l, "right right");
+        assert!(l.tab(0).col == 1 && draw(&mut l).contains("w049"));
+        // past its end is the next column, and back is to the start of the cell
+        press(&mut l, "right");
+        assert_eq!(l.tab(0).col, 2);
+        draw(&mut l);
+        press(&mut l, "left");
+        assert!(l.tab(0).col == 1 && draw(&mut l).contains("w000"));
+        // l goes by columns
+        press(&mut l, "l");
+        assert_eq!(l.tab(0).col, 2);
+    }
+
+    /// Keys the prompt or list has no use for, and the mouse, scroll a preview.
+    #[test]
+    fn a_preview_scrolls() {
+        use crossterm::event::{Event, KeyModifiers, MouseEvent, MouseEventKind};
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 24)).unwrap();
+        let mut draw = |l: &mut Live| {
+            l.app.ensure_widths();
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+        };
+        let at = |l: &Live| {
+            let t = &l.app.preview.as_ref().unwrap().shown.as_ref().unwrap().0;
+            (t.row, t.col, t.scroll_y, t.scroll_x)
+        };
+        let wheel = |l: &mut Live, kind| {
+            l.app.on_event(Event::Mouse(MouseEvent { kind, column: 5, row: 8, modifiers: KeyModifiers::NONE }));
+        };
+        let cell = "x".repeat(30);
+        let line = |i: usize| format!("{i},{cell},{cell},{cell}");
+        let mut l = live(&["--raw"]);
+        l.feed(&(0..150).map(line).collect::<Vec<_>>());
+        draw(&mut l);
+        press(&mut l, "D");
+        l.app.on_event(Event::Paste(",".into()));
+        draw(&mut l);
+        assert_eq!(at(&l), (0, 0, 0, 0));
+        press(&mut l, "pagedown pagedown");
+        draw(&mut l);
+        let down = at(&l);
+        assert!(down.0 > 20 && down.2 > 0, "{down:?}");
+        // plain arrows move in the text, shifted ones in the table
+        press(&mut l, "left");
+        draw(&mut l);
+        assert_eq!(at(&l), down);
+        press(&mut l, "shift+right shift+right");
+        draw(&mut l);
+        assert!(at(&l).1 == 2 && at(&l).3 > 0);
+        wheel(&mut l, MouseEventKind::ScrollUp);
+        draw(&mut l);
+        assert_eq!(at(&l).0, down.0 - 3);
+        let x = at(&l).3;
+        wheel(&mut l, MouseEventKind::ScrollRight);
+        draw(&mut l);
+        assert!(at(&l).3 > x);
+        // more lines rebuild it where it was
+        let was = at(&l);
+        l.feed(&(150..170).map(line).collect::<Vec<_>>());
+        draw(&mut l);
+        assert_eq!(at(&l), was);
+        assert_eq!(l.app.prompt.as_ref().unwrap().input.value(), ",");
+        press(&mut l, "escape escape");
+        draw(&mut l);
+        assert!(l.app.preview.is_none());
+        let t = l.tab(0);
+        assert_eq!((t.row, t.scroll_x, t.pager()), (0, 0, true), "the tab itself did not move");
+
+        // the list has no text to move in
+        press(&mut l, "P");
+        draw(&mut l);
+        for _ in 0..20 {
+            if l.app.preview.as_ref().is_some_and(|p| p.shown.as_ref().is_some_and(|s| s.0.visible().len() > 1)) {
+                break;
+            }
+            press(&mut l, "down");
+            draw(&mut l);
+        }
+        press(&mut l, "right pagedown");
+        draw(&mut l);
+        assert!(at(&l).0 > 0 && at(&l).1 == 1);
+    }
+
+    /// Two spaces: split, or a message saying why the table looks as it does.
+    #[test]
+    fn a_two_space_preview_explains_itself() {
+        let typed = |lines: &[&str], prompt: &str| {
+            let mut l = live(&["--raw"]);
+            l.feed(lines);
+            press(&mut l, &format!("{prompt} space"));
+            crate::layout::refresh(&mut l.app);
+            press(&mut l, "space");
+            crate::layout::refresh(&mut l.app);
+            l
+        };
+        let flash = |l: &Live| match l.app.preview.as_ref().and_then(|p| p.shown.as_ref()) {
+            Some((t, _)) => (t.visible().len(), t.flash_text().unwrap_or_default().to_string()),
+            None => (0, l.tab(0).flash_text().unwrap_or_default().to_string()),
+        };
+        let table = ["NAME   LAST SEEN   AGE", "a b    1 day       3d", "c      2 days      4d"];
+        assert_eq!(flash(&typed(&table, "D")), (3, "Preview".into()));
+        let single = ["a b c", "d e f"];
+        assert_eq!(flash(&typed(&single, "D")), (0, "space+ does not split these lines".into()));
+        assert_eq!(flash(&typed(&single, "d")), (0, "Delimiter did not split cell into multiple parts".into()));
+        let few = ["a   b", "c   d", "e f", "g h", "i j", "k l"];
+        assert_eq!(flash(&typed(&few, "D")), (2, "Preview: only 2 of the 6 lines fit".into()));
+    }
+
+    /// `D` lists the delimiters by how well they split the lines, with what
+    /// was typed before among them.
+    #[test]
+    fn delimiters_are_listed_by_confidence() {
+        let mut l = live(&["--raw"]);
+        l.feed(&["jas  hia  hii"; 5]);
+        let list = |h: &[&str]| {
+            let h: Vec<String> = h.iter().map(|s| s.to_string()).collect();
+            crate::layout::line_delimiters(&l.app, &h)
+        };
+        let all = list(&["  ", r"(\S+)  (.*)", "#"]);
+        let top: Vec<_> = all[..4].iter().map(|(v, d)| (v.as_str(), d.as_str())).collect();
+        let want = [
+            ("space+", "85%: 3 columns"),
+            ("space", "70%: 3 columns"),
+            (r"(\S+)  (.*)", "50%: 2 columns"),
+            ("raw", "20% (current)"),
+        ];
+        assert_eq!(top, want);
+        assert!(all.iter().any(|(v, d)| v == "json" && d == "0%"));
+        assert_eq!(all.len(), 11, "two spaces are space+ already: {all:?}");
+        press(&mut l, "D");
+        let p = l.app.prompt.as_ref().unwrap();
+        assert!(p.input.items().contains(&"json".to_string()));
+        assert!(p.input.description(0).unwrap().contains('%'));
+    }
+
+    #[test]
+    fn a_table_under_title_lines_is_detected() {
+        let open = |lines: &[&str]| {
+            let mut l = live(&[]);
+            l.feed(lines);
+            let t = l.app.cur_tab().unwrap();
+            let b = t.buf.as_ref().unwrap();
+            (t.parse.delimiter().unwrap().display().to_string(), b.len(), t.parse.preamble.len())
+        };
+        let space2 = |n| [vec!["Title"; n], vec!["jas  hia  hii"; 37]].concat();
+        let plus = Delimiter::DoubleSpace.display().to_string();
+        assert_eq!(open(&space2(5)), (plus.clone(), 36, 5));
+        assert_eq!(open(&space2(40)), (plus, 36, 40));
+        assert_eq!(open(&["Report", "", "a,b,c", "1,2,3", "4,5,6"]), ("csv".into(), 2, 2));
+        // text and code are not tables
+        for text in [
+            &["Title", "one two three", "four five", "six seven eight nine", "ten"][..],
+            &["fn main() {", "let a = 1;", "let b = 2;", "let c = 3;", "}"],
+        ] {
+            assert_eq!(open(text).0, "raw", "{text:?}");
+        }
+    }
+
+    /// Title lines do not name the columns when a raw tab is split, and none
+    /// of the lines is lost on the way back.
+    #[test]
+    fn lines_above_a_table_are_not_its_header() {
+        let mut l = live(&["--raw"]);
+        l.feed(&["Title", "Title", "a  b  c", "1  2  3", "4  5  6"]);
+        for d in ["space+", "space", "raw", "space+"] {
+            crate::actions::switch_delimiter(&mut l.app, d);
+            let t = l.app.cur_tab().unwrap();
+            let b = t.buf.as_ref().unwrap();
+            let want = if d == "raw" { (1, 5, 0) } else { (3, 2, 2) };
+            assert_eq!((b.visible().len(), b.len(), t.parse.preamble.len()), want, "{d}");
+        }
+        // prose that splits by accident keeps its first line
+        let mut l = live(&["--raw"]);
+        l.feed(&["Title", "a, b", "c", "d", "e"]);
+        crate::actions::switch_delimiter(&mut l.app, ",");
+        assert!(l.app.cur_tab().unwrap().parse.preamble.is_empty());
+    }
+
+    /// `D` json on a raw tab reads a document spread over many lines, keeps
+    /// up with more of it, and `raw` gives the lines back.
+    #[test]
+    fn raw_lines_of_a_json_document_can_be_read_as_json() {
+        let cells = |l: &Live| -> Vec<Vec<String>> {
+            let t = l.app.cur_tab().unwrap();
+            let (b, d) = (t.buf.as_ref().unwrap(), l.app.data_of(t));
+            (0..b.len()).map(|i| b.visible().iter().map(|&c| b.cell(d, i, c).into_owned()).collect()).collect()
+        };
+        let mut l = live(&["--raw"]);
+        let doc = ["[", "  {", "    \"a\": 1,", "    \"b\": \"x\"", "  },", "  {", "    \"a\": 2,"];
+        l.feed(&doc);
+        press(&mut l, "D j s o n");
+        crate::layout::refresh(&mut l.app);
+        let (t, _) = l.app.preview.as_ref().unwrap().shown.as_ref().expect("a preview");
+        assert_eq!((t.rows(), t.visible().len()), (1, 2));
+        press(&mut l, "enter");
+        assert_eq!(cells(&l), [["1", "x"]]);
+        // the rest of the second object, and a line that is no JSON
+        l.feed(&["    \"b\": \"y\"", "  }", "]", "done"]);
+        assert_eq!(cells(&l), [["1", "x"], ["2", "y"]]);
+        let t = l.app.cur_tab().unwrap();
+        assert_eq!(l.app.data_of(t).tables[t.buf.as_ref().unwrap().table].rejected.len(), 1);
+        // what is left out is counted on the joined lines
+        press(&mut l, "~");
+        assert_eq!(cells(&l), [["done"]]);
+        press(&mut l, "q");
+        crate::actions::do_switch(&mut l.app, "raw");
+        assert_eq!(cells(&l).len(), 11);
+        assert_eq!(cells(&l)[0], ["["]);
+        l.feed(&["more"]);
+        assert_eq!(cells(&l).len(), 12);
+        // a second tab stays on the lines while the first is JSON
+        crate::actions::do_switch(&mut l.app, "json");
+        press(&mut l, "N");
+        l.turn();
+        assert_eq!(l.app.group().tabs.len(), 2);
+    }
+
+    /// What was chosen with `D` is not replaced when more lines arrive.
+    #[test]
+    fn a_chosen_delimiter_is_not_detected_again() {
+        let mut l = live(&[]);
+        l.feed(&["some words here", "other text", "x"]);
+        crate::actions::do_switch(&mut l.app, "raw");
+        let more: Vec<String> = (0..60).map(|i| format!("{i},b,c,d")).collect();
+        l.feed(&more);
+        assert!(l.app.cur_tab().unwrap().parse.raw_mode());
     }
 
     /// A stack trace early on must not replace a detected log format.
@@ -813,4 +1472,60 @@ mod sessions {
         let s = state_from_value(&serde_json::json!({"delimiter": ",", "raw_mode": false, "filters": [], "columns": []})).unwrap();
         assert_eq!(s, BufferState { delimiter: Some(",".into()), ..Default::default() });
     }
+}
+
+/// A search for plain text finds the same cells whichever way it looks:
+/// in every cell, in each line first, or in the whole text first.
+#[test]
+fn a_plain_search_finds_the_same_cells_each_way() {
+    use crossterm::event::Event as Term;
+    let mut l = live(&[]);
+    l.feed(&[
+        "id,text,note",
+        // the cell is `say "hi" now`, which the line does not hold
+        r#"1,"say ""hi"" now",alp"#,
+        // "alp" and "ha" lie end to end in the text and are no match
+        "ha,plain,alpha",
+        r#"3,"a,b",Alpha"#,
+        "4,x,beta",
+        "5,,héllo alpha",
+    ]);
+    let found = |l: &Live, what: &str, from: usize| -> Vec<(String, usize)> {
+        let tab = l.app.cur_tab().unwrap();
+        let (b, d) = (tab.buf.as_ref().unwrap(), l.app.data_of(tab));
+        let mut counts = vec![];
+        for pat in ["alpha", "\"hi\" n", "a,b", "x", "zeta", "h", "é", "5", "nothing", "alp"] {
+            let re = fancy_regex::Regex::new(&format!("(?i){pat}")).unwrap();
+            let cells = crate::actions::find_matches_by(b, d, &re, from, 0);
+            for mode in [1, 2] {
+                let got = crate::actions::find_matches_by(b, d, &re, from, mode);
+                assert_eq!(got, cells, "{what}: {pat:?} looked for in way {mode}");
+            }
+            counts.push((pat.to_string(), cells.len()));
+        }
+        counts
+    };
+    let count = |c: &[(String, usize)], pat: &str| c.iter().find(|(p, _)| p == pat).unwrap().1;
+    let c = found(&l, "as loaded", 0);
+    assert_eq!((count(&c, "alpha"), count(&c, "\"hi\" n"), count(&c, "a,b"), count(&c, "zeta")), (3, 1, 1, 0), "{c:?}");
+    // sorted by the last column
+    for k in ["l", "l", "s"] {
+        l.app.on_event(Term::Key(crate::golden::key_event(k)));
+    }
+    l.turn();
+    assert_eq!(count(&found(&l, "sorted", 0), "alpha"), 3);
+    // a column whose cells are rewritten: "zeta" is in no line
+    for k in ["h", ":"] {
+        l.app.on_event(Term::Key(crate::golden::key_event(k)));
+    }
+    l.app.on_event(Term::Paste("s/x/zeta/".into()));
+    l.app.on_event(Term::Key(crate::golden::key_event("enter")));
+    l.turn();
+    assert_eq!(count(&found(&l, "rewritten", 0), "zeta"), 1);
+    // rows that arrive later, looked at from the first of them
+    let before = l.tab(0).rows();
+    l.feed(&[r#"6,"more ""hi"" now",alpha"#, "7,x,y"]);
+    let c = found(&l, "more rows", before.min(l.app.cur_tab().unwrap().rows()));
+    assert!(count(&c, "h") > 0, "{c:?}");
+    found(&l, "all rows again", 0);
 }

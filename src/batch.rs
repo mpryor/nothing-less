@@ -9,7 +9,7 @@ use rayon::prelude::*;
 
 use crate::cli::Options;
 use crate::delimiter::{
-    Delimiter, Splitter, detect_space_splitting_strategy, find_header_index, find_preamble_end,
+    Delimiter, Splitter, aligned_columns, detect_space_splitting_strategy, find_header_index, find_preamble_end,
     infer_delimiter, split_aligned_row, split_by_positions, split_double_space,
 };
 use crate::input::LineSplitter;
@@ -72,6 +72,37 @@ pub fn run(opts: &Options) -> Result<(), Fatal> {
     }
 }
 
+/// The lines the TUI has when it tells how a file is laid out: its first
+/// batch, which is what one read of a file holds.
+fn first_read<'s, 'a>(lines: &'s [&'a str]) -> &'s [&'a str] {
+    let mut bytes = 0;
+    let read = lines.iter().take_while(|l| {
+        bytes += l.len() + 1;
+        bytes <= 1 << 20
+    });
+    &lines[..read.count().max(1).min(lines.len())]
+}
+
+/// The lines the TUI looks at of those: some from the start, the middle and
+/// the end.
+fn first_lines<'a>(read: &[&'a str]) -> Vec<&'a str> {
+    crate::ingest::sample_lines(read, crate::ingest::FIRST_BATCH_LINES)
+}
+
+/// The log format the TUI reads these lines by when it opens them
+/// (`ingest::setup`, step 2), and its name.
+fn log_format(inferred: &Delimiter, sample: &[&str]) -> Option<(Delimiter, Option<String>)> {
+    use crate::ingest::LogDetection;
+    let named = crate::delimiter::named_by_header(sample, inferred.clone());
+    if !crate::ingest::may_be_a_log(&named) {
+        return None;
+    }
+    match crate::logformats::on_load_detector(sample, &named) {
+        LogDetection::Apply { pattern, name } => Delimiter::regex(&pattern).ok().map(|d| (d, name)),
+        _ => None,
+    }
+}
+
 fn echo(lines: &[String], w: &mut impl Write) -> Result<(), Fatal> {
     for l in lines {
         writeln!(w, "{l}").map_err(|_| Fatal("broken pipe".into()))?;
@@ -90,7 +121,7 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
     // becomes a line per object, as the TUI's reader regroups it
     let regrouped;
     let raw_lines = if matches!(opts.delimiter.as_deref(), None | Some("json"))
-        && crate::input::looks_like_json(lines)
+        && crate::input::looks_like_json(lines.iter().map(String::as_str))
         && crate::pyfmt::json_loads(&lines[0]).is_err()
     {
         let mut held = lines.to_vec();
@@ -101,10 +132,37 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
     };
     let lines: Vec<&str> = raw_lines.iter().map(|l| crate::pyfmt::py_rstrip_chars(l, &['\n', '\r'])).collect();
     let lines = &lines[..];
-    let sample: Vec<&str> = lines.iter().take(20).copied().collect();
+    // --table: the lines from that table on, numbered as in the input
+    let nth = opts.args.table.map_or(1, |n| n as usize);
+    let (lines, above) = crate::ingest::nth_table(lines, nth).map_err(|has| {
+        Fatal(format!("nless: --table {nth}: the input has {has} table{}", if has == 1 { "" } else { "s" }))
+    })?;
+    let read = first_read(lines);
+    // (the lines of the first table, as the TUI tells its layout)
+    let spaces = opts.delimiter.as_deref().is_none_or(|f| crate::ingest::parse_delimiter_input(f).is_ok_and(|d| d.is_space()));
+    let read = if spaces { crate::ingest::first_table(read) } else { read };
+    let mut sample = first_lines(read);
+    let mut title = 0;
     let delim = match &opts.delimiter {
         Some(d) => Delimiter::from_name(d).map_err(|e| Fatal(format!("nless: bad delimiter {d:?}: {e}")))?,
-        None => infer_delimiter(&sample),
+        None => {
+            let inferred = infer_delimiter(&sample);
+            let d = match crate::ingest::table_below_title(&inferred, read) {
+                Some((d, k)) => {
+                    title = k;
+                    sample = first_lines(&read[k..]);
+                    d
+                }
+                None => inferred,
+            };
+            match log_format(&d, &sample) {
+                Some((format, name)) => {
+                    eprintln!("nless: detected log format: {}", name.as_deref().unwrap_or("auto-detected"));
+                    format
+                }
+                None => d,
+            }
+        }
     };
     if matches!(delim, Delimiter::Raw) {
         return echo(raw_lines, w);
@@ -130,15 +188,22 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
         }
         _ => {
             // A regex names its columns by its groups; every line is data.
+            let mut aligned = None;
             let (header_idx, header) = if let Some(n) = delim.regex_names() {
                 (None, n)
             } else {
                 let (positions, max_fields) = detect_space_splitting_strategy(&sample, &delim);
-                let idx = if positions.is_some() {
-                    find_preamble_end(&sample)
+                aligned = aligned_columns(&sample, &delim);
+                let idx = title + if aligned.is_some() {
+                    0
+                } else if positions.is_some() {
+                    find_preamble_end(&read[title..])
                 } else {
-                    find_header_index(&sample, &delim, max_fields)
+                    find_header_index(&read[title..], &delim, max_fields)
                 };
+                if idx > 0 && opts.delimiter.is_none() {
+                    eprintln!("nless: {idx} line{} above the table left out", if idx == 1 { "" } else { "s" });
+                }
                 let hl = lines[idx];
                 let cells: Vec<String> = if let Some(p) = &positions {
                     split_by_positions(hl, p).iter().map(|c| clean(c)).collect()
@@ -152,20 +217,34 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 } else {
                     let mut sp = Splitter::new(delim.clone());
                     sp.max_fields = 0;
+                    sp.bordered = crate::delimiter::bordered(&sample, &delim);
                     sp.split(hl).unwrap_or_default().into_iter().map(Cow::into_owned).collect()
                 };
                 (Some((idx, positions)), cells)
             };
-            let names = dedup_names(header);
+            let mut names = dedup_names(header.clone());
             let mut sp = Splitter::new(delim.clone());
             sp.max_fields = names.len();
-            let start = match &header_idx {
+            sp.aligned = aligned;
+            sp.bordered = crate::delimiter::bordered(&sample, &delim);
+            let mut start = match &header_idx {
                 Some((idx, p)) => {
                     sp.column_positions = p.clone();
                     idx + 1
                 }
                 None => 0,
             };
+            sp.measure(&sample);
+            // a first line that is a row like the rest: the columns are numbered
+            let row = |sp: &Splitter| match opts.header {
+                Some(header) => !header,
+                None => crate::delimiter::first_is_a_row(sp, &header, lines[start..].iter().copied()),
+            };
+            if header_idx.is_some() && row(&sp) {
+                sp.headless = true;
+                names = (1..=names.len()).map(|i| format!("col{i}")).collect();
+                start -= 1;
+            }
             let parsed: Vec<Result<Option<Vec<String>>, usize>> = lines[start.min(lines.len())..]
                 .par_iter()
                 .enumerate()
@@ -179,8 +258,20 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                     }
                 })
                 .collect();
+            // a table read by its header ends at a blank line with something
+            // under it that is not laid out as its rows are, or where
+            // another table starts
+            let end = match (&sp.aligned, &header_idx) {
+                (Some(columns), Some((idx, _))) => crate::ingest::end_of_table(lines, *idx, columns),
+                _ => None,
+            };
+            let ended = end.map(|e| e + 1);
             let (mut rows, mut left_out, mut first) = (Vec::with_capacity(parsed.len()), 0usize, 0usize);
-            for p in parsed {
+            for (i, p) in parsed.into_iter().enumerate() {
+                let p = match p {
+                    Ok(Some(_)) if ended.is_some_and(|e| start + i + 1 >= e) => Err(start + i + 1),
+                    p => p,
+                };
                 match p {
                     Ok(Some(r)) => rows.push(r),
                     Ok(None) => {}
@@ -192,12 +283,25 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                     }
                 }
             }
+            let under = end.filter(|&e| matches!(crate::ingest::below(|k| lines[k], lines.len(), e, true), crate::ingest::Below::Table(_)));
+            if let Some(e) = under {
+                let n = lines[e..].iter().filter(|l| !py_strip(l).is_empty()).count();
+                left_out -= n.min(left_out);
+                eprintln!(
+                    "nless: the table ends at line {}: the {n} line{} under it {} another table, left out (--table {} reads it)",
+                    above + crate::ingest::last_line(|k| lines[k], e),
+                    if n != 1 { "s" } else { "" },
+                    if n != 1 { "are" } else { "is" },
+                    nth + 1,
+                );
+            }
             if left_out > 0 {
                 eprintln!(
-                    "nless: {left_out} line{} left out: not {} column{} like the header (first: line {first})",
+                    "nless: {left_out} line{} left out: not {} column{} like the header (first: line {})",
                     if left_out != 1 { "s" } else { "" },
                     names.len(),
                     if names.len() != 1 { "s" } else { "" },
+                    first + above,
                 );
             }
             (names, rows)

@@ -1,4 +1,6 @@
-PID TTY
-4567 pts/1
---- stderr: nless: 2 lines left out: not 2 columns like the header (first: line 2)
+PID
+1
+123
+4567
+--- stderr: 
 --- exit: 0

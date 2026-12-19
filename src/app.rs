@@ -52,7 +52,18 @@ pub struct Stream {
     /// Lines that came in during the last frame.
     pub arrived: usize,
     pub started: Instant,
+    /// Fed with the JSON objects of another stream's lines.
+    pub joined: Option<crate::joined::Feed>,
+    /// The stream those lines are in.
+    pub input: Option<usize>,
+    /// Lines a table of the stream ended at with another table under it,
+    /// which was opened in a tab or left out ([`App::end_tables`]).
+    pub tables_at: Vec<usize>,
 }
+
+/// The tables one input is opened as, at most: what prints one after
+/// another without end (`top -b`) does not fill the tab bar.
+pub const MAX_TABLES: usize = 10;
 
 #[derive(Clone, Debug)]
 pub struct Search {
@@ -147,6 +158,42 @@ impl Highlight {
     }
 }
 
+/// A reading that more lines may change, on a stream still open.  One made
+/// from fewer lines than a first batch holds (a slow stream gave only those
+/// in time) is made again with each batch until it has that many: a header
+/// alone, or two rows, say little of a table.  One that came out raw is made
+/// again once twice a first batch is in: a stack trace at the very start can
+/// hide a log format that more lines make plain.  The tab takes the new
+/// reading where it differs, unless it was changed in the meantime.  A log
+/// format is not looked at again: its pattern told it, not a count of lines.
+#[derive(Clone)]
+pub struct Reread {
+    /// How the tab stood before its first batch.
+    before: Parse,
+    /// How many lines the reading was made from.
+    lines: usize,
+    /// What the reading left the tab with: a tab that stands otherwise has
+    /// been changed by hand, or split another way since.
+    standing: String,
+}
+
+/// How a tab stands: its reading, and what of its buffer a change by hand
+/// would show in.
+fn standing(b: &crate::buffer::Buffer, p: &Parse) -> String {
+    let columns: Vec<_> = b
+        .columns
+        .iter()
+        .map(|c| (&c.name, c.render, c.hidden, c.pinned, &c.type_override, c.substitution.is_some(), &c.display_fmt))
+        .collect();
+    format!("{} {:?} {:?} {:?} {:?} {columns:?}", reading(p), b.filters, b.sort, b.unique, b.window)
+}
+
+/// What a reading came to: how the lines split, and which hold the names
+/// and the titles.
+fn reading(p: &Parse) -> String {
+    format!("{:?} {:?} {:?} {:?}", p.splitter, p.name, p.header, p.preamble)
+}
+
 pub struct Tab {
     pub pane_id: usize,
     pub name: String,
@@ -162,8 +209,15 @@ pub struct Tab {
     pub col: usize,
     pub scroll_y: usize,
     pub scroll_x: usize,
+    /// Columns were added: scroll so that the cursor column, the first of
+    /// them, is as far left as it goes.
+    pub show_from_cursor: bool,
     /// Raw view: (rows measured, widest line), for the horizontal scrollbar.
     pub raw_w: (usize, usize),
+    /// Width of the area that scrolls sideways, as last drawn.
+    pub view_w: usize,
+    /// A column wider than the view, and how far the view is into it.
+    pub into: (usize, usize),
     /// The view was scrolled away from the cursor (a scrollbar click); the next key brings it back.
     pub free_scroll: bool,
     pub tailing: bool,
@@ -197,10 +251,11 @@ pub struct Tab {
     /// in a copy, and a filtered view drops unparsable lines uncounted):
     /// (table, rejected lines looked at, count).  None: the table's count.
     pub skip: Option<(usize, usize, usize)>,
-    /// How the tab stood before its first batch, kept while that batch left
-    /// it raw: a stack trace at the very start can hide a log format that
-    /// more lines make plain, so it is looked at once more.
-    pub redetect: Option<Parse>,
+    /// Set while the lines are to be read again as more of them come
+    /// ([`Reread`]).
+    pub redetect: Option<Reread>,
+    /// The lines as they came, for a tab on JSON objects joined from them.
+    pub origin: Option<Box<crate::joined::Origin>>,
 }
 
 impl Tab {
@@ -217,8 +272,11 @@ impl Tab {
             col: 0,
             scroll_y: 0,
             scroll_x: 0,
+            show_from_cursor: false,
             raw_w: (0, 0),
             free_scroll: false,
+            view_w: 0,
+            into: (0, 0),
             tailing: false,
             marks: HashMap::new(),
             search: None,
@@ -239,6 +297,7 @@ impl Tab {
             unparsed_of: None,
             skip: None,
             redetect: None,
+            origin: None,
         }
     }
 
@@ -247,6 +306,7 @@ impl Tab {
     pub fn derive(&self, pane_id: usize, name: String, buf: Buffer) -> Tab {
         let mut t = Tab::new_pub(pane_id, name, self.stream, self.parse.start, self.parse.merged);
         t.parse = self.parse.clone();
+        t.origin = self.origin.clone();
         t.buf = Some(buf);
         t.row = self.row;
         t.col = self.col;
@@ -311,10 +371,47 @@ impl Tab {
         self.parse.raw_mode()
     }
 
+    /// The left and right arrows: half a screen along a raw line, or along a
+    /// cell wider than the screen; otherwise to the next column.
+    pub fn scroll_sideways(&mut self, right: bool) {
+        let step = (self.view_w / 2).max(1);
+        let go = |at: usize, max: usize| if right { (at + step).min(max) } else { at.min(max).saturating_sub(step) };
+        if self.pager() {
+            self.scroll_x = go(self.scroll_x, self.raw_w.1.saturating_sub(self.view_w));
+            return;
+        }
+        let Some(b) = self.buf.as_ref() else { return };
+        let vis = b.visible();
+        let Some(&c) = vis.get(self.col) else { return };
+        let width = |c: usize| {
+            self.widths.get(c).copied().unwrap_or_else(|| b.columns[c].header().width()) + crate::ui::SEP
+        };
+        if self.view_w > 0 && !b.columns[c].pinned && width(c) > self.view_w {
+            let max = width(c) - self.view_w;
+            let at = if self.free_scroll {
+                let x0: usize = vis[..self.col].iter().filter(|&&v| !b.columns[v].pinned).map(|&v| width(v)).sum();
+                self.scroll_x.saturating_sub(x0).min(max)
+            } else if self.into.0 == c {
+                self.into.1.min(max)
+            } else {
+                0
+            };
+            let to = go(at, max);
+            if to != at {
+                self.into = (c, to);
+                self.free_scroll = false;
+                return;
+            }
+        }
+        self.col = if right { (self.col + 1).min(vis.len() - 1) } else { self.col.saturating_sub(1) };
+    }
+
     /// Drawn as the raw pager: raw mode without a `_source` column
-    /// (Python mounts a table when there is one).
+    /// (Python mounts a table when there is one) or others beside the line,
+    /// such as those `d` splits it into.
     pub fn pager(&self) -> bool {
-        self.raw() && !self.buf.as_ref().is_some_and(|b| b.col_index(crate::buffer::SOURCE).is_some())
+        self.raw()
+            && !self.buf.as_ref().is_some_and(|b| b.col_index(crate::buffer::SOURCE).is_some() || b.visible().len() > 1)
     }
 }
 
@@ -441,6 +538,8 @@ pub struct App {
     pub toasts: Vec<Toast>,
     pub prompt: Option<Ask>,
     pub select: Option<Select>,
+    /// The highlighted layout in the `P` list, drawn over the current tab.
+    pub preview: Option<crate::layout::Preview>,
     pub quit: bool,
     /// Write the current view to stdout at exit.
     pub pipe_out: bool,
@@ -491,6 +590,7 @@ impl App {
             toasts: vec![],
             prompt: None,
             select: None,
+            preview: None,
             quit: false,
             pipe_out,
             next_pane: 1,
@@ -526,6 +626,9 @@ impl App {
             merged,
             arrived: 0,
             started: Instant::now(),
+            joined: None,
+            input: None,
+            tables_at: vec![],
         });
         self.streams.len() - 1
     }
@@ -638,8 +741,14 @@ impl App {
         }
     }
 
+    /// The stream that reads the input behind `s`.
+    fn input_stream(&self, s: usize) -> usize {
+        self.streams[s].input.unwrap_or(s)
+    }
+
     /// The file a stream reads, when it reads exactly one.
     pub fn stream_path(&self, s: usize) -> Option<String> {
+        let s = self.input_stream(s);
         let mut found = None;
         for (i, (st, si)) in self.inputs.iter().enumerate() {
             if *st != s {
@@ -698,7 +807,7 @@ impl App {
                     let st = &mut self.streams[s];
                     st.first_at.get_or_insert(at);
                     st.arrived += lines.len();
-                    st.data.lines.extend(lines.iter().map(String::as_str), at, si);
+                    st.data.lines.append(&lines, at, si);
                     n += lines.len();
                 }
                 Event::Done { source, error } => {
@@ -735,6 +844,7 @@ impl App {
                 break;
             }
         }
+        crate::joined::feed(self);
         let now = input::now();
         for gi in 0..self.groups.len() {
             for ti in 0..self.groups[gi].tabs.len() {
@@ -749,7 +859,9 @@ impl App {
             if arrived == 0 && !any {
                 continue;
             }
+            st.data.done = st.done;
             st.data.catch_up();
+            self.end_tables(si);
             self.feed_unparsed(si);
             let st = &mut self.streams[si];
             let quiet = arrived < 4096 || st.done;
@@ -773,24 +885,27 @@ impl App {
         }
     }
 
-    /// §12 extension: a tab whose first batch came out raw looks again once
-    /// twice that many lines are in, if nobody has filtered, sorted or
-    /// grouped it yet; it keeps the new parse unless that
-    /// is raw too.
+    /// Read a tab's lines again when more of them may change the reading
+    /// ([`Reread`]).  Returns whether the tab took a new reading.
     fn redetect_tab(&mut self, gi: usize, ti: usize) -> bool {
+        const FIRST: usize = ingest::FIRST_BATCH_LINES;
         let t = &self.groups[gi].tabs[ti];
-        let Some(before) = t.redetect.as_ref() else { return false };
+        let (Some(r), Some(b)) = (t.redetect.as_ref(), t.buf.as_ref()) else { return false };
         let st = &self.streams[t.stream];
-        let untouched = t.buf.as_ref().is_some_and(|b| b.filters.is_empty() && b.sort.is_none() && !b.grouped());
-        if !untouched {
+        let n = st.data.lines.len().saturating_sub(r.before.start);
+        let due = if r.lines < FIRST { n > r.lines } else { n >= 2 * FIRST || st.done };
+        if standing(b, &t.parse) != r.standing || (st.done && !due) {
             self.groups[gi].tabs[ti].redetect = None;
             return false;
         }
-        if st.data.lines.len().saturating_sub(before.start) < 2 * ingest::FIRST_BATCH_LINES && !st.done {
+        if !due {
             return false;
         }
-        let si = t.stream;
-        let mut p = self.groups[gi].tabs[ti].redetect.take().unwrap();
+        let (si, old, done) = (t.stream, b.table, st.done);
+        let reads = |o: &Tab| o.stream == si || o.origin.as_ref().is_some_and(|j| j.stream == si);
+        let shared = self.groups.iter().flat_map(|g| &g.tabs).filter(|o| reads(o)).count() > 1;
+        let r = self.groups[gi].tabs[ti].redetect.take().unwrap();
+        let mut p = r.before.clone();
         let opts = self.opts.clone();
         let cli = self.groups[gi].tabs[ti].cli;
         let mut notes = Notes::default();
@@ -802,9 +917,19 @@ impl App {
             data.tables.truncate(n_tables);
             return false;
         };
-        if p.splitter.as_ref().is_none_or(|s| matches!(s.delim, crate::delimiter::Delimiter::Raw)) {
+        let raw = p.splitter.as_ref().is_none_or(|s| matches!(s.delim, crate::delimiter::Delimiter::Raw));
+        let again = !done && p.name.is_none() && (n < FIRST || (raw && n < 2 * FIRST));
+        let t = &mut self.groups[gi].tabs[ti];
+        if reading(&p) == reading(&t.parse) {
             data.tables.truncate(n_tables);
+            t.redetect = again.then_some(Reread { lines: n, ..r });
             return false;
+        }
+        if !shared {
+            // nothing else reads the table of the old reading: the new one
+            // takes its place, and it is not kept up to date for nobody
+            b.table = old;
+            data.tables.swap_remove(old);
         }
         if b.sort.is_some() {
             let sort = b.sort.clone();
@@ -812,24 +937,123 @@ impl App {
         }
         data.catch_up();
         b.rebuild(data);
-        let t = &mut self.groups[gi].tabs[ti];
         let done = t.parse.initial_load_done;
+        let label = p.label().unwrap_or_default();
         t.parse = p;
         t.parse.initial_load_done = done;
         if t.fresh_since.is_some() {
             t.fresh_since = Some(data.tables[b.table].rows() as u32);
         }
+        t.redetect = again.then(|| Reread { before: r.before, lines: n, standing: standing(&b, &t.parse) });
         t.buf = Some(b);
+        t.skip = None;
         t.widths_valid = false;
         t.row = if t.tailing { t.rows().saturating_sub(1) } else { t.row.min(t.rows().saturating_sub(1)) };
         t.col = 0;
+        t.flash(format!("Read again with {n} lines in: {label}"));
         self.show_notes(notes);
         true
+    }
+
+    /// End each table of the stream where another one starts under it, and
+    /// open that one in a tab of its own (`kubectl get all`, `netstat -an`).
+    ///
+    /// A line that does not fit the columns is shown as a row when it
+    /// arrives, as a long value makes one; it is taken out again when the
+    /// lines under it show that a table started there.
+    fn end_tables(&mut self, si: usize) {
+        let now = input::now();
+        for table in std::mem::take(&mut self.streams[si].data.cut) {
+            self.rebuild_views(si, table);
+        }
+        let mut seen: Vec<usize> = vec![];
+        for gi in 0..self.groups.len() {
+            // (a tab opened here is looked at in turn: a third table under the second)
+            let mut ti = 0;
+            while ti < self.groups[gi].tabs.len() {
+                let t = &self.groups[gi].tabs[ti];
+                ti += 1;
+                let Some(b) = t.buf.as_ref() else { continue };
+                let table = b.table;
+                if t.stream != si || seen.contains(&table) {
+                    continue;
+                }
+                seen.push(table);
+                let (tailing, merged) = (t.tailing, t.parse.merged);
+                let st = &mut self.streams[si];
+                let done = st.done;
+                let tb = &st.data.tables[table];
+                let Some(end) = tb.end.map(|e| e as usize) else { continue };
+                if tb.under_table.is_some() || !tb.suspects.is_empty() {
+                    continue;
+                }
+                let lines = &st.data.lines;
+                let title = match ingest::below(|k| lines.get(k), lines.len(), end, done || merged) {
+                    ingest::Below::Wait => continue,
+                    ingest::Below::Table(title) if !merged => title,
+                    _ => {
+                        st.data.tables[table].under_table = Some(false);
+                        continue;
+                    }
+                };
+                st.data.tables[table].under_table = Some(true);
+                // (once: a tab that was closed stays closed)
+                if st.tables_at.contains(&end) {
+                    continue;
+                }
+                st.tables_at.push(end);
+                let nth = st.tables_at.len() + 1;
+                let last = ingest::last_line(|k| lines.get(k), end);
+                if nth > MAX_TABLES {
+                    if nth == MAX_TABLES + 1 {
+                        self.notify(
+                            format!("Table ends at line {last}: the tables under it are left out ({MAX_TABLES} are open). D → raw shows every line."),
+                            Severity::Info,
+                        );
+                    }
+                    continue;
+                }
+                let titled = title.is_some();
+                let name = title.map_or_else(|| format!("table {nth}"), |t| ingest::short_title(&t));
+                self.notify(
+                    format!("Table ends at line {last}: the table under it is in the buffer “{name}”"),
+                    Severity::Info,
+                );
+                let pane = self.alloc_pane();
+                let mut t = Tab::new_pub(pane, name, si, end, false);
+                (t.tailing, t.parse.titled) = (tailing, titled);
+                self.groups[gi].tabs.push(t);
+                let at = self.groups[gi].tabs.len() - 1;
+                self.setup_tab(gi, at, now);
+                // --table: the one to show first
+                if self.opts.args.table == Some(nth as u32) {
+                    self.groups[gi].cur = at;
+                }
+            }
+        }
+    }
+
+    /// Make every view of a table again: rows were taken out of it.
+    fn rebuild_views(&mut self, si: usize, table: usize) {
+        let data = &self.streams[si].data;
+        let rows = data.tables[table].rows() as u32;
+        for t in self.groups.iter_mut().flat_map(|g| &mut g.tabs) {
+            let Some(b) = t.buf.as_mut().filter(|b| b.table == table) else { continue };
+            if t.stream != si {
+                continue;
+            }
+            b.rebuild(data);
+            t.widths_valid = false;
+            t.fresh_since = t.fresh_since.map(|f| f.min(rows));
+            let last = t.rows().saturating_sub(1);
+            t.row = if t.tailing { last } else { t.row.min(last) };
+        }
     }
 
     /// Take in the lines that have arrived and bring every view up to
     /// date, without reading the channel.
     pub fn settle(&mut self) {
+        crate::joined::feed(self);
         let now = input::now();
         for gi in 0..self.groups.len() {
             for ti in 0..self.groups[gi].tabs.len() {
@@ -841,7 +1065,9 @@ impl App {
                 continue;
             }
             self.streams[si].arrived = 0;
+            self.streams[si].data.done = self.streams[si].done;
             self.streams[si].data.catch_up();
+            self.end_tables(si);
             self.feed_unparsed(si);
             for gi in 0..self.groups.len() {
                 for ti in 0..self.groups[gi].tabs.len() {
@@ -915,12 +1141,15 @@ impl App {
         match res {
             Ok(mut b) => {
                 let raw = t.parse.splitter.as_ref().is_some_and(|s| matches!(s.delim, crate::delimiter::Delimiter::Raw));
-                if raw && t.parse.inferred && forced.is_none() && t.pending.is_none() && !self.streams[si].done {
-                    t.redetect = Some(before);
-                }
                 if b.sort.is_some() {
                     let sort = b.sort.clone();
                     crate::actions::set_sort(&mut b, sort);
+                }
+                let n = self.streams[si].data.lines.len().saturating_sub(before.start);
+                // (a log format is told by its pattern, not by how many lines agree)
+                let more = raw || (n < ingest::FIRST_BATCH_LINES && t.parse.name.is_none());
+                if more && t.parse.inferred && forced.is_none() && t.pending.is_none() && !self.streams[si].done {
+                    t.redetect = Some(Reread { before, lines: n, standing: standing(&b, &t.parse) });
                 }
                 let st = &mut self.streams[si];
                 st.data.catch_up();
@@ -1122,7 +1351,7 @@ impl App {
     /// Data rows that fit under the header.
     pub fn page(&self) -> usize {
         let h = self.table_height();
-        if self.cur_tab().is_some_and(|t| t.raw()) { h.max(1) } else { h.saturating_sub(1).max(1) }
+        if self.cur_tab().is_some_and(|t| t.pager()) { h.max(1) } else { h.saturating_sub(1).max(1) }
     }
 
     // ----------------------------------------------------------- keys
@@ -1213,6 +1442,10 @@ impl App {
             "end" => return self.run("table.scroll_bottom"),
             "pagedown" => return self.run("table.page_down"),
             "pageup" => return self.run("table.page_up"),
+            // unless the keymap has another use for them
+            "left" | "right" if matches!(self.bindings.resolve(&key), None | Some("table.cursor_left" | "table.cursor_right")) => {
+                return self.run(if key == "left" { "table.scroll_left" } else { "table.scroll_right" });
+            }
             _ => {}
         }
         if key.len() == 1 && ('1'..='9').contains(&key.chars().next().unwrap()) {
@@ -1307,10 +1540,30 @@ impl App {
 
     fn prompt_key(&mut self, k: KeyEvent) {
         use crate::prompt::PromptOutcome as O;
+        // the keys that don't edit the text scroll the preview; so do left
+        // and right while it shows a suggestion that isn't in the text
+        let i = &self.prompt.as_ref().unwrap().input;
+        let picking = i.highlight().and_then(|h| i.items().get(h)).is_some_and(|s| *s != i.value());
+        if let Some(mut key) = keymap::event_key(&k) {
+            let shifted = k.modifiers.contains(event::KeyModifiers::SHIFT);
+            let scrolls = match key.as_str() {
+                "pageup" | "pagedown" => true,
+                "left" | "right" | "up" | "down" if shifted => {
+                    key.insert_str(0, "shift+");
+                    true
+                }
+                "left" | "right" => picking,
+                _ => false,
+            };
+            if scrolls && self.preview_key(&key) {
+                return;
+            }
+        }
         let p = self.prompt.as_mut().unwrap();
         match p.input.handle_key(k) {
             O::Cancel => {
                 let p = self.prompt.take().unwrap();
+                self.clear_preview_note(&p.id);
                 crate::actions::prompt_cancelled(self, p);
             }
             O::Submitted(v) => self.prompt_submitted(v),
@@ -1340,9 +1593,19 @@ impl App {
         }
     }
 
+    /// What a preview said about the text in the prompt goes with the prompt.
+    fn clear_preview_note(&mut self, prompt: &str) {
+        if matches!(prompt, "delimiter_input" | "column_delimiter_input") {
+            if let Some(t) = self.cur_tab_mut() {
+                t.flash = None;
+            }
+        }
+    }
+
     /// The open prompt was submitted with `v`: record history, run it.
     pub fn prompt_submitted(&mut self, v: String) {
         let p = self.prompt.take().unwrap();
+        self.clear_preview_note(&p.id);
         if p.save_history && !v.trim().is_empty() {
             self.history.add(&p.id, &v);
             let _ = self.history.save();
@@ -1384,8 +1647,31 @@ impl App {
                 s.filter.push_str(k);
                 s.refilter();
             }
-            _ => {}
+            _ => {
+                self.preview_key(key);
+            }
         }
+    }
+
+    /// Scroll the preview, if there is one and the key is for that.
+    fn preview_key(&mut self, key: &str) -> bool {
+        let action = match key {
+            "left" | "shift+left" => "scroll_left",
+            "right" | "shift+right" => "scroll_right",
+            "shift+up" => "cursor_up",
+            "shift+down" => "cursor_down",
+            "pageup" | "ctrl+u" => "page_up",
+            "pagedown" | "ctrl+d" => "page_down",
+            "home" => "scroll_top",
+            "end" => "scroll_bottom",
+            _ => return false,
+        };
+        crate::layout::on_preview(self, |app| {
+            crate::actions::run(app, action);
+            if let Some(t) = app.cur_tab_mut().filter(|_| !action.starts_with("scroll_l") && !action.starts_with("scroll_r")) {
+                t.free_scroll = false;
+            }
+        })
     }
 
     // ----------------------------------------------------------- mouse
@@ -1657,6 +1943,11 @@ impl App {
                 {
                     self.dirty = true;
                 }
+            }
+            // widths that the twice-a-second limit left unmeasured are measured
+            // once it has passed, also when nothing else asks for a frame
+            if !self.dirty && self.cur_tab().is_some_and(|t| !t.widths_valid && t.buf.is_some() && t.widths_at.elapsed() >= Duration::from_millis(500)) {
+                self.dirty = true;
             }
             if self.dirty && last_draw.elapsed() >= Duration::from_millis(16) {
                 self.ensure_widths();

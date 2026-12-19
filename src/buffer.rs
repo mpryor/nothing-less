@@ -44,13 +44,24 @@ use crate::types::{
 pub struct Data {
     pub lines: Lines,
     pub tables: Vec<Table>,
+    /// The input has ended: no more lines come.
+    pub done: bool,
+    /// Tables that rows were taken out of, where another table starts
+    /// under them: their views are to be made again.
+    pub cut: Vec<usize>,
 }
 
 impl Data {
     pub fn catch_up(&mut self) {
-        let Data { lines, tables } = self;
-        for t in tables.iter_mut() {
+        let Data { lines, tables, done, cut } = self;
+        for (i, t) in tables.iter_mut().enumerate() {
+            let rows = t.rows();
             t.catch_up(lines);
+            // (rows that were there are gone only if fewer are left: an
+            // end takes them from the last one up)
+            if crate::ingest::end_table(lines, t, *done) && t.rows() < rows {
+                cut.push(i);
+            }
         }
     }
 }
@@ -147,6 +158,20 @@ impl Column {
         }
     }
 
+    fn without_cells(&self) -> Column {
+        Column {
+            labels: self.labels.clone(),
+            hidden: self.hidden,
+            pinned: self.pinned,
+            detected: self.detected,
+            type_override: self.type_override,
+            hint: self.hint.clone(),
+            substitution: self.substitution.clone(),
+            display_fmt: self.display_fmt.clone(),
+            ..Column::new(self.name.clone(), self.src.clone(), self.render)
+        }
+    }
+
     pub fn effective_type(&self) -> Option<ColumnType> {
         self.type_override.or(self.detected)
     }
@@ -169,6 +194,15 @@ impl Column {
         }
         parts.extend(self.labels.iter().map(|s| s.as_str()));
         format!("{} {}", self.name, parts.join(" ")).trim_end().to_string()
+    }
+
+    /// The table cell this column shows as it is, if it does: such a cell
+    /// is a piece of its line unless the table keeps it apart.
+    pub fn of_table(&self) -> Option<usize> {
+        match (&self.src, &self.post) {
+            (Src::Data(i), None) => Some(*i),
+            _ => None,
+        }
     }
 
     fn has_post(&self) -> bool {
@@ -457,6 +491,9 @@ impl Buffer {
     fn extend_caches(&mut self, d: &Data) {
         let n = d.tables[self.table].rows();
         for j in 0..self.columns.len() {
+            if self.extend_regex_group(d, j, n) {
+                continue;
+            }
             if let Src::Derived(der) = &self.columns[j].src {
                 let have = self.columns[j].derived.as_ref().map_or(0, |v| v.len());
                 if have < n {
@@ -488,6 +525,55 @@ impl Buffer {
                 Arc::make_mut(v).extend(new);
             }
         }
+    }
+
+    /// Work out column `j` together with the later ones that read other groups
+    /// of the same match, so that the regex runs once per row and not once per
+    /// column. False when there is nothing to share.
+    fn extend_regex_group(&mut self, d: &Data, j: usize, n: usize) -> bool {
+        let info = |i: usize| match &self.columns[i].src {
+            Src::Derived(Derive::Regex { column, re, group, .. }) => {
+                let have = self.columns[i].derived.as_ref().map_or(0, |v| v.len());
+                Some((self.ref_column(i, column), re, *group, have))
+            }
+            _ => None,
+        };
+        let Some((Some(src), re, _, have)) = info(j) else { return false };
+        if have >= n {
+            return false;
+        }
+        let same: Vec<(usize, usize)> = (j..self.columns.len())
+            .filter_map(|i| {
+                let (s, r, g, h) = info(i)?;
+                (s == Some(src) && h == have && r.as_str() == re.as_str()).then_some((i, g))
+            })
+            .collect();
+        if same.len() < 2 {
+            return false;
+        }
+        const CHUNK: usize = 4096;
+        let chunks: Vec<Vec<Vec<Box<str>>>> = (have..n)
+            .into_par_iter()
+            .step_by(CHUNK)
+            .map(|from| {
+                let to = (from + CHUNK).min(n);
+                let mut out: Vec<Vec<Box<str>>> = same.iter().map(|_| Vec::with_capacity(to - from)).collect();
+                for r in from..to {
+                    let cell = self.raw_cell(d, r, src);
+                    let caps = re.captures(cell.as_ref()).ok().flatten();
+                    for (v, &(_, g)) in out.iter_mut().zip(&same) {
+                        v.push(caps.as_ref().map_or_else(String::new, |c| group_text(c, g)).into_boxed_str());
+                    }
+                }
+                out
+            })
+            .collect();
+        for chunk in chunks {
+            for (new, &(i, _)) in chunk.into_iter().zip(&same) {
+                Arc::make_mut(self.columns[i].derived.get_or_insert_with(Default::default)).extend(new);
+            }
+        }
+        true
     }
 
     /// The column a derived column `j` reads by `name`: an earlier derived
@@ -569,6 +655,11 @@ impl Buffer {
     }
 }
 
+/// The cell a regex group makes.
+fn group_text(c: &fancy_regex::Captures<str>, group: usize) -> String {
+    c.get(group).map(|m| m.as_str().replace('\t', "  ")).unwrap_or_default()
+}
+
 fn derive_with<'a>(der: &Derive, n: usize, cell: &dyn Fn(usize) -> Option<Cow<'a, str>>) -> String {
         match der {
             Derive::Expr(e) => {
@@ -584,12 +675,7 @@ fn derive_with<'a>(der: &Derive, n: usize, cell: &dyn Fn(usize) -> Option<Cow<'a
             Derive::Regex { re, group, .. } => {
                 let Some(s) = cell(0) else { return String::new() };
                 match re.captures(s.as_ref()) {
-                    Ok(Some(c)) => c
-                        .get(*group)
-                        .map(|m| m.as_str())
-                        .filter(|m| !m.is_empty())
-                        .map(|m| m.replace('\t', "  "))
-                        .unwrap_or_default(),
+                    Ok(Some(c)) => group_text(&c, *group),
                     _ => String::new(),
                 }
             }
@@ -1413,6 +1499,60 @@ impl Buffer {
         }
         self.view.order = order;
         self.view.keys = Some(out_keys);
+    }
+
+    /// Shown rows `from..to` as a buffer over a copy of just their lines,
+    /// for a preview.  It stays as it is: `rebuild` would apply the query
+    /// to these rows alone.
+    pub fn excerpt(&self, d: &Data, from: usize, to: usize) -> Option<(Buffer, Data)> {
+        let t = &d.tables[self.table];
+        let mut lines = Lines::default();
+        lines.sources = d.lines.sources.clone();
+        for i in from..to {
+            let l = t.row_line[self.row_of(i) as usize] as usize;
+            lines.push(d.lines.get(l), d.lines.arrival[l], d.lines.source[l]);
+        }
+        let n = to - from;
+        let plan = (0..n as u32).collect();
+        let mut copy = Data { tables: vec![Table::with_plan(t.splitter.clone(), t.width, plan, n)], lines, ..Default::default() };
+        copy.catch_up();
+        if copy.tables[0].rows() != n {
+            return None;
+        }
+        let mut b = Buffer {
+            table: 0,
+            columns: self.columns.iter().map(Column::without_cells).collect(),
+            filters: self.filters.clone(),
+            unique: self.unique.clone(),
+            sort: self.sort.clone(),
+            window: self.window.clone(),
+            pivot_hidden: self.pivot_hidden.clone(),
+            view: View { order: (0..n as u32).collect(), groups: None, keys: None, fresh_from: n as u32 },
+            seen: n,
+            ..Default::default()
+        };
+        if let Some(g) = &self.view.groups {
+            let mut few = b.new_groups();
+            few.list = (from..to)
+                .enumerate()
+                .map(|(k, i)| Group { last: k as u32, ..g.list[self.view.order[i] as usize].clone() })
+                .collect();
+            b.view.groups = Some(few);
+        }
+        b.columns_added(&copy);
+        Some((b, copy))
+    }
+
+    /// Work out the cells and types of columns added to an `excerpt`.
+    pub fn columns_added(&mut self, d: &Data) {
+        self.version += 1;
+        self.extend_caches(d);
+        // aggregates are found by their place among the columns
+        let g = self.new_groups();
+        if let Some(old) = &mut self.view.groups {
+            (old.key_cols, old.plan, old.targets) = (g.key_cols, g.plan, g.targets);
+        }
+        self.infer_types(d);
     }
 
     /// A copy for a derived tab: same columns and query, its own view.

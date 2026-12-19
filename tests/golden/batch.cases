@@ -25,7 +25,7 @@ dates_fmt_unique2: dates300.csv -F "ts -> %d/%m %H" -u level -u host
 applog: app.log
 just_json: log_with_just_json.txt
 json_and_fields: log_with_json_and_other_fields.txt
-numeric_sort: test_numeric_sort -s 1=asc
+numeric_sort: test_numeric_sort -s col2=asc
 api_json: api-response.json
 api_json_tsv: api-response.json -o tsv
 web: web.csv

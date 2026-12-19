@@ -1,5 +1,6 @@
-Jan 12 06:25:01 host1 CRON[1234]: (root) CMD (command -v debian-sa1)
-Jan 12 06:25:02 host1 sshd[999]: Accepted publickey for user from 1.2.3.4 port 22
-Jan 12 06:26:11 host2 kernel: [12345.678] eth0 link up
---- stderr: 
+timestamp,host,process,pid,message
+Jan 12 06:25:01,host1,CRON,1234,(root) CMD (command -v debian-sa1)
+Jan 12 06:25:02,host1,sshd,999,Accepted publickey for user from 1.2.3.4 port 22
+Jan 12 06:26:11,host2,kernel,,[12345.678] eth0 link up
+--- stderr: nless: detected log format: Syslog (RFC 3164)
 --- exit: 0

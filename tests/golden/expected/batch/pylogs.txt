@@ -1,5 +1,6 @@
-2024-01-15 10:00:01,123 - myapp.module - INFO - Started
-2024-01-15 10:00:02,456 - myapp.db - ERROR - Failed to connect
-2024-01-15 10:00:03,789 - myapp.module - WARNING - Retrying in 5s
---- stderr: 
+timestamp,logger,level,message
+"2024-01-15 10:00:01,123",myapp.module,INFO,Started
+"2024-01-15 10:00:02,456",myapp.db,ERROR,Failed to connect
+"2024-01-15 10:00:03,789",myapp.module,WARNING,Retrying in 5s
+--- stderr: nless: detected log format: Python Logging Dash
 --- exit: 0

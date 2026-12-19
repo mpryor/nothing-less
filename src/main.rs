@@ -15,16 +15,21 @@ mod expr;
 mod help;
 mod ingest;
 mod input;
+mod jsonrow;
+mod joined;
 mod keymap;
+mod layout;
 mod logformats;
 mod markup;
 mod output;
+mod pattern;
 mod prompt;
 mod procutil;
 mod pyfmt;
 mod screens;
 mod pyjson;
 mod recipe;
+mod scan;
 mod sessions;
 mod stats;
 mod statusbar;
@@ -35,6 +40,9 @@ mod timebucket;
 mod timefmt;
 mod types;
 mod ui;
+mod wrappers;
+#[cfg(test)]
+mod detect_tests;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]

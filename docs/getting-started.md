@@ -71,6 +71,9 @@ Once data is loaded, press `?` to view all keybindings.
 | `--format-timestamp` | `-F` | Convert a timestamp column's format: `colname -> format` (e.g. `timestamp -> relative`, `ts -> epoch`, `ts -> UTC>US/Eastern %H:%M:%S`) |
 | `--columns` | `-c` | Regex to filter visible columns on startup (e.g. `name\|status`) |
 | `--raw` | | Start in raw pager mode (no delimiter parsing) |
+| `--header` | | The first line names the columns, whatever it looks like |
+| `--no-header` | | The first line is a row: the columns are numbered `col1`, `col2`, … |
+| `--table` | | Of an output that holds several tables (`kubectl get all`), the one to read: the buffer shown first, or with `--no-tui` the table written. Counted from `1` |
 | `--no-tui` | | Skip the TUI — apply transforms and write to stdout |
 | `--tui` | | Force TUI mode even when stdout is piped with transforms |
 | `--output-format` | `-o` | Output format for pipe/batch output: `csv` (default), `tsv`, `json`, `raw` |

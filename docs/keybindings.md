@@ -32,6 +32,8 @@ nless uses vi-like keybindings. Press `?` inside the app to view this reference.
 |-----|--------|
 | `h` | Move cursor left |
 | `l` | Move cursor right |
+| `←` / `→` | Move cursor left or right; along a cell wider than the screen, or a raw line, scroll half a screen at a time |
+| `PageUp` / `PageDown`, `shift` + arrows | While `d`, `D` or `P` shows a preview: scroll it |
 | `j` | Move cursor down |
 | `k` | Move cursor up |
 | `0` | Jump to first column |
@@ -312,6 +314,7 @@ A recipe describes one view built from one input. `:recipe` refuses, and lists w
 | `D` | Swap the delimiter on the fly (common delimiters, regex with named capture groups, `raw`, `json`, or `  ` for double-space aligned output like kubectl) |
 | `d` | Split a column into more columns using a columnar delimiter (`json`, `kv` for key=value pairs, regex with named capture groups, or any string). After splitting, a naming wizard prompts you to rename each new column. |
 | `P` | Auto-detect a known log format (syslog, Apache, Spring Boot, etc.) and apply it as a regex delimiter |
+| `^` | Read the first line the other way: as a row, with the columns numbered `col1`, `col2`, …, or as the header. The choice stays when the delimiter changes |
 
 ## JSON
 
@@ -353,6 +356,8 @@ A recipe describes one view built from one input. `:recipe` refuses, and lists w
 | `?` | Show the help screen with all keybindings |
 | `#` | Show the caption overlay — displays action descriptions inline as you press keys |
 
+In the help screen, `/` searches the keybindings or the ex-mode commands. The words can come in any order and form (`columns splitting` finds `Split column`), and an action is also found by what other tools call it: `cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`.
+
 ## Ex Mode
 
 Press `:` to open the ex-mode command prompt. Ex mode supports the following commands:
@@ -376,6 +381,8 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `set theme <name>` | | Switch theme |
 | `set keymap <name>` | | Switch keymap |
 | `delim <d>` | `delimiter` | Change delimiter |
+| `header` | | Read the first line as the header |
+| `noheader` | | Read the first line as a row, with the columns numbered |
 | `:<number>` | | Jump to line number |
 | `:<number>%` | | Jump to percentage of file (e.g. `:50%` jumps to the middle) |
 | `mark <a-z>` | | Set a mark at the current row |
@@ -539,7 +546,8 @@ The menu bar provides mouse-driven access to all major actions. Click a menu lab
 | Split column |
 | Undo column split |
 | Extract JSON key |
-| Auto-detect log format |
+| Choose format or delimiter |
+| First line: header or row |
 | Time window |
 
 ### Search

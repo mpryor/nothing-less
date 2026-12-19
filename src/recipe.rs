@@ -34,6 +34,8 @@ pub struct Capture {
     pub view: String,
     pub spec: J,
     pub delimiter: J,
+    /// Whether the first line names the columns; null where no line does.
+    pub header: J,
     pub source_path: Option<String>,
     pub source_lines: Vec<String>,
     pub columns: Vec<String>,
@@ -284,6 +286,7 @@ pub fn capture(app: &App, gi: usize, ti: usize, view: &str) -> Capture {
             view: view.into(),
             spec: J::Object(Map::new()),
             delimiter: J::Null,
+            header: J::Null,
             source_path: None,
             source_lines: vec![],
             columns: vec![],
@@ -300,10 +303,15 @@ pub fn capture(app: &App, gi: usize, ti: usize, view: &str) -> Capture {
     } else {
         vec![]
     };
+    let header = match &t.parse.splitter {
+        Some(sp) if !t.raw() && !crate::ingest::headerless(&sp.delim) => J::Bool(!sp.headless),
+        _ => J::Null,
+    };
     Capture {
         view: view.into(),
         spec,
         delimiter,
+        header,
         source_path: app.stream_path(t.stream).map(|p| abspath(&p)),
         source_lines,
         columns,
@@ -387,6 +395,7 @@ pub fn build_recipe(cap: &Capture, accounting: &J) -> Result<J, String> {
             "sha256": hash_lines(cap.source_lines.iter().map(String::as_str)),
         },
         "delimiter": cap.delimiter,
+        "header": cap.header,
         "spec": cap.spec,
         "steps": describe_spec(&spec),
         "output": {
@@ -537,6 +546,10 @@ pub fn replay(recipe: &J, source: Option<&str>) -> Replay {
     let delimiter = recipe["delimiter"].as_str().unwrap_or_default().to_string();
     let mut args = crate::cli::Args::parse_from(["nless"]);
     args.filename = source.map(|s| vec![s.to_string()]).unwrap_or_default();
+    // the first line as the recipe read it; one from before a table could
+    // be found to have no header read it as the header
+    args.header = recipe.get("header").and_then(J::as_bool).unwrap_or(true);
+    args.no_header = !args.header;
     if delimiter == "raw" {
         args.raw = true;
     } else {
@@ -921,7 +934,9 @@ fn source_words(app: &App, t: &Tab, kind: &str, inputs: usize, lines: usize) -> 
             None => "not parsed yet".into(),
             Some(d) => {
                 let v = control::delimiter_value(d);
-                delimiter_words(&v).map(str::to_string).unwrap_or_else(|| format!("split on {}", py_repr(&v)))
+                let split = delimiter_words(&v).map(str::to_string).unwrap_or_else(|| format!("split on {}", py_repr(&v)));
+                let numbered = t.parse.splitter.as_ref().is_some_and(|s| s.headless);
+                if numbered { format!("{split}, no header line (the columns are numbered)") } else { split }
             }
         }
     };
@@ -1197,6 +1212,50 @@ mod tests {
         }
     }
 
+    /// A recipe says how the first line was read, and its replay reads it so.
+    #[test]
+    fn the_first_line_is_replayed_as_it_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, text).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let named = file("named.csv", "name,age\nAlice,30\nBob,25\nCy,41\n");
+        let bare = file("bare.csv", "3,c\n1,a\n2,b\n1,a\n");
+        // (file, what is said of the first line, the header in the recipe, columns, rows)
+        let cases = [
+            (&named, None, true, ["name", "age"], 3),
+            (&named, Some(false), false, ["col1", "col2"], 4),
+            (&bare, None, false, ["col1", "col2"], 4),
+            (&bare, Some(true), true, ["3", "c"], 3),
+        ];
+        for (path, said, header, columns, rows) in cases {
+            let mut app = loaded(path);
+            if let Some(h) = said {
+                crate::actions::set_header(&mut app, h);
+            }
+            let recipe = export_tab(&app, 0, 0, "v").unwrap();
+            assert_eq!(recipe["header"], header, "{path} {said:?}");
+            let out = replay(&recipe, Some(path));
+            assert_eq!(out.error, None);
+            assert!(out.source_matches && out.output_matches, "{path} {said:?}");
+            assert_eq!((out.columns, out.rows.len()), (columns.map(String::from).to_vec(), rows), "{path} {said:?}");
+        }
+        // a recipe from before a table could have no header read a header
+        let mut app = loaded(&bare);
+        crate::actions::set_header(&mut app, true);
+        let mut old = export_tab(&app, 0, 0, "v").unwrap();
+        old.as_object_mut().unwrap().remove("header");
+        let out = replay(&old, Some(&bare));
+        assert!(out.output_matches);
+        assert_eq!(out.columns, ["3", "c"]);
+        // raw lines have none to speak of
+        let mut app = loaded(&named);
+        crate::actions::do_switch(&mut app, "raw");
+        assert_eq!(export_tab(&app, 0, 0, "v").unwrap()["header"], J::Null);
+    }
+
     #[test]
     fn hashes_match_python() {
         // python: hash_lines(["a,b", "1,2\r\n"]), hash_table(["a"], [["é"]])
@@ -1231,7 +1290,7 @@ mod tests {
         let keys: Vec<&String> = recipe.as_object().unwrap().keys().collect();
         assert_eq!(
             keys,
-            ["kind", "format", "nless_version", "exported_at", "view", "source", "delimiter", "spec", "steps", "output", "accounting"]
+            ["kind", "format", "nless_version", "exported_at", "view", "source", "delimiter", "header", "spec", "steps", "output", "accounting"]
         );
 
         let dir = std::env::temp_dir().join(format!("nless-recipe-{}", std::process::id()));

@@ -181,7 +181,38 @@ impl Provider for StaticProvider {
 // ColumnDelimiterSuggestionProvider
 // ---------------------------------------------------------------------------
 
-/// Delimiter options for the `D` prompt (`_DELIMITER_OPTIONS` in Python).
+/// The `D` (delimiter) prompt: delimiters as `(typed, description)`, likeliest
+/// first, or history and the fixed options while there are no lines to rate.
+#[derive(Clone, Debug)]
+pub struct RatedProvider {
+    items: Vec<(String, String)>,
+}
+
+impl RatedProvider {
+    pub fn new(rated: Vec<(String, String)>, history: &[String]) -> Self {
+        if !rated.is_empty() {
+            return RatedProvider { items: rated };
+        }
+        let p = StaticProvider::new(DELIMITER_OPTIONS.map(String::from).to_vec(), history);
+        RatedProvider { items: p.history.into_iter().chain(p.options).map(|o| (o, String::new())).collect() }
+    }
+}
+
+impl Provider for RatedProvider {
+    fn suggestions(&self, value: &str) -> Vec<String> {
+        let all = self.items.iter().map(|(v, _)| v);
+        if value.is_empty() {
+            return all.take(MAX_RESULTS).cloned().collect();
+        }
+        capped(prefix_then_substring(all, &py_lower(value)), MAX_RESULTS)
+    }
+
+    fn description(&self, item: &str) -> Option<String> {
+        self.items.iter().find(|(v, _)| v == item).map(|(_, d)| d.clone())
+    }
+}
+
+/// Delimiter options for the `d` prompt (`_DELIMITER_OPTIONS` in Python).
 pub const DELIMITER_OPTIONS: [&str; 8] = [",", "\\t", "space", "space+", "|", ";", ":", "raw"];
 
 /// The `d` (column delimiter) prompt: delimiters detected in the cell under
@@ -191,6 +222,10 @@ pub struct ColumnDelimiterProvider {
     history: Vec<String>,
     /// `(display, parts)`; display is `json`, `kv`, or the delimiter (`\t` as `\\t`).
     pub detected: Vec<(String, Vec<String>)>,
+    /// Log formats as `(name, description)`, likeliest first.
+    formats: Vec<(String, String)>,
+    /// How many of them match the column; the rest show once typed.
+    matching: usize,
 }
 
 const PROBE_DELIMITERS: [&str; 6] = ["|", ";", ",", ":", ".", "\t"];
@@ -212,7 +247,14 @@ impl ColumnDelimiterProvider {
         ColumnDelimiterProvider {
             history: dedupe_recent_first(history),
             detected: Self::detect(cell_value),
+            formats: vec![],
+            matching: 0,
         }
+    }
+
+    pub fn with_formats(mut self, formats: Vec<(String, String)>, matching: usize) -> Self {
+        (self.formats, self.matching) = (formats, matching);
+        self
     }
 
     fn detect(cell: &str) -> Vec<(String, Vec<String>)> {
@@ -260,11 +302,14 @@ impl ColumnDelimiterProvider {
 
 impl Provider for ColumnDelimiterProvider {
     fn suggestions(&self, value: &str) -> Vec<String> {
-        let mut items: Vec<String> = Vec::new();
-        for (d, _) in &self.detected {
-            if items.len() < MAX_RESULTS {
-                items.push(d.clone());
-            }
+        // a JSON cell is surely JSON; a log format says more than a delimiter
+        let json = self.detected.iter().take_while(|(d, _)| d == "json").count();
+        let shown = if value.is_empty() { self.matching } else { self.formats.len() };
+        let mut items: Vec<String> = self.detected[..json].iter().map(|(d, _)| d.clone()).collect();
+        items.extend(self.formats[..self.matching].iter().map(|(n, _)| n.clone()));
+        items.extend(self.detected[json..].iter().map(|(d, _)| d.clone()));
+        if value.is_empty() {
+            items.truncate(MAX_RESULTS);
         }
         let mut seen: HashSet<String> = items.iter().cloned().collect();
         for h in &self.history {
@@ -279,6 +324,7 @@ impl Provider for ColumnDelimiterProvider {
                 seen.insert(opt.to_string());
             }
         }
+        items.extend(self.formats[self.matching..shown].iter().map(|(n, _)| n.clone()).filter(|n| !seen.contains(n)));
         if value.is_empty() {
             return capped(items, MAX_RESULTS);
         }
@@ -286,6 +332,9 @@ impl Provider for ColumnDelimiterProvider {
     }
 
     fn description(&self, item: &str) -> Option<String> {
+        if let Some((_, d)) = self.formats.iter().find(|(n, _)| n == item) {
+            return Some(d.clone());
+        }
         let (d, parts) = self.detected.iter().find(|(d, _)| d == item)?;
         let keys = |label: &str| {
             let mut s = parts.iter().take(5).cloned().collect::<Vec<_>>().join(", ");

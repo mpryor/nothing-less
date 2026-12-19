@@ -1,5 +1,6 @@
-time=2024-01-15T10:00:01Z level=info msg="started server" port=8080
-time=2024-01-15T10:00:02Z level=error msg="db down" err="timeout"
-time=2024-01-15T10:00:03Z level=info msg="ok" port=8081
---- stderr: 
+time,level,message
+2024-01-15T10:00:01Z,info,"msg=""started server"" port=8080"
+2024-01-15T10:00:02Z,error,"msg=""db down"" err=""timeout"""
+2024-01-15T10:00:03Z,info,"msg=""ok"" port=8081"
+--- stderr: nless: detected log format: auto-detected
 --- exit: 0

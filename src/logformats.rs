@@ -10,54 +10,184 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::delimiter::Delimiter;
 use crate::pyfmt::py_strip;
 
 /// A named log format.  `pattern` is the Python regex source (what gets
-/// saved, shown and handed to `Delimiter::regex`); `regex` is it compiled.
+/// saved, shown and handed to `Delimiter::regex`).
 #[derive(Clone, Debug)]
 pub struct LogFormat {
     pub name: String,
     pub pattern: String,
-    pub regex: fancy_regex::Regex,
     /// Python's priority is an int for built-ins but is taken unchecked from
     /// JSON for custom formats, so a float is possible.
     pub priority: f64,
-    anchored: fancy_regex::Regex,
+    compiled: std::sync::Arc<Compiled>,
+}
+
+/// A pattern that matches at the start of a line, compiled when a line
+/// first needs it, in one of two forms.  Telling the format of a file tries
+/// every format on its first lines, and compiling them all was most of the
+/// time before the first rows were shown: `\w` and `\d` hold the letters and
+/// digits of every script.  Nearly every line is ASCII, and for those a form
+/// that knows only the ASCII letters and digits matches the same and
+/// compiles in a fifth of the time.
+#[derive(Debug)]
+struct Compiled {
+    src: String,
+    full: OnceLock<Option<fancy_regex::Regex>>,
+    ascii: OnceLock<Option<fancy_regex::Regex>>,
+}
+
+impl Compiled {
+    fn new(pattern: &str) -> Compiled {
+        let src = format!(r"\A(?:{})", crate::delimiter::to_rust_regex(pattern));
+        Compiled { src, full: OnceLock::new(), ascii: OnceLock::new() }
+    }
+
+    /// The form for any line.
+    fn full(&self) -> Option<&fancy_regex::Regex> {
+        self.full.get_or_init(|| fancy_regex::Regex::new(&self.src).ok()).as_ref()
+    }
+
+    /// The form that knows only ASCII, when the pattern can be written so.
+    fn ascii_form(&self) -> Option<&fancy_regex::Regex> {
+        let form = || match is_verbose(&self.src) {
+            // a `[` in a comment is not the start of a class
+            true => None,
+            false => fancy_regex::Regex::new(&ascii_classes(&self.src)).ok(),
+        };
+        self.ascii.get_or_init(form).as_ref()
+    }
+
+    /// The form for a line of ASCII.
+    fn ascii(&self) -> Option<&fancy_regex::Regex> {
+        self.ascii_form().or_else(|| self.full())
+    }
+
+    fn for_line(&self, line: &str) -> Option<&fancy_regex::Regex> {
+        if line.is_ascii() { self.ascii() } else { self.full() }
+    }
+
+    /// Either form: the groups are the same.
+    fn groups(&self) -> Option<&fancy_regex::Regex> {
+        self.full.get().and_then(Option::as_ref).or_else(|| self.ascii())
+    }
 }
 
 impl LogFormat {
-    /// Compile a Python-syntax pattern; None if it does not compile.
+    /// A format of a Python-syntax pattern; None if it does not compile.
     pub fn new(name: &str, pattern: &str, priority: f64) -> Option<LogFormat> {
-        let src = crate::delimiter::to_rust_regex(pattern);
-        let regex = fancy_regex::Regex::new(&src).ok()?;
-        let anchored = fancy_regex::Regex::new(&format!(r"\A(?:{src})")).ok()?;
-        Some(LogFormat { name: name.to_string(), pattern: pattern.to_string(), regex, priority, anchored })
+        // on its own: `a)|(b` compiles once it stands in a group
+        fancy_regex::Regex::new(&crate::delimiter::to_rust_regex(pattern)).ok()?;
+        Some(LogFormat::known(name, pattern, priority))
+    }
+
+    /// A format of a pattern known to compile.
+    fn known(name: &str, pattern: &str, priority: f64) -> LogFormat {
+        let compiled = std::sync::Arc::new(Compiled::new(pattern));
+        LogFormat { name: name.to_string(), pattern: pattern.to_string(), priority, compiled }
+    }
+
+    /// The groups of `line`, when the pattern matches at its start.
+    pub fn captures<'a>(&self, line: &'a str) -> Option<fancy_regex::Captures<'a, str>> {
+        self.compiled.for_line(line)?.captures(line).ok().flatten()
     }
 
     /// `pattern.match(line)` — anchored at the start only.
     pub fn is_match(&self, line: &str) -> bool {
-        matches!(self.anchored.is_match(line), Ok(true))
+        self.compiled.for_line(line).is_some_and(|r| matches!(r.is_match(line), Ok(true)))
     }
 
     /// Named groups in group order (`pattern.groupindex` keys) — the columns.
     pub fn column_names(&self) -> Vec<String> {
-        self.regex.capture_names().flatten().map(str::to_string).collect()
+        let Some(r) = self.compiled.groups() else { return vec![] };
+        r.capture_names().flatten().map(str::to_string).collect()
+    }
+
+    /// Every group of the pattern, named or not.
+    pub fn group_total(&self) -> usize {
+        self.compiled.groups().map_or(0, |r| r.captures_len() - 1)
     }
 
     /// `len(pattern.groupindex)`.
     pub fn group_count(&self) -> usize {
-        self.regex.capture_names().flatten().count()
+        self.compiled.groups().map_or(0, |r| r.capture_names().flatten().count())
     }
+}
+/// Whether `src` turns on the mode in which spaces are left out and a `#`
+/// starts a comment (`(?x)`, or with other flags).
+fn is_verbose(src: &str) -> bool {
+    src.match_indices("(?").any(|(i, _)| {
+        let rest = &src[i + 2..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphabetic() || c == '-')).unwrap_or(rest.len());
+        rest[..end].contains('x') && matches!(rest[end..].chars().next(), Some(')' | ':'))
+    })
+}
+
+/// `src` with `\w`, `\d` and `\s` written as the ASCII characters they
+/// match.  It matches an ASCII line just as `src` does, and compiles in a
+/// fraction of the time: the tables of every letter and digit of every
+/// script are most of a compiled pattern.
+fn ascii_classes(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut in_class = false;
+    let mut chars = src.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let Some(e) = chars.next() else {
+                    out.push(c);
+                    break;
+                };
+                let set = match e {
+                    'w' => Some("0-9A-Za-z_"),
+                    'd' => Some("0-9"),
+                    's' => Some(r"\t\n\x0B\x0C\r\x20"),
+                    _ => None,
+                };
+                match set {
+                    Some(set) if in_class => out.push_str(set),
+                    Some(set) => {
+                        out.push('[');
+                        out.push_str(set);
+                        out.push(']');
+                    }
+                    None => {
+                        out.push(c);
+                        out.push(e);
+                    }
+                }
+            }
+            '[' if !in_class => {
+                in_class = true;
+                out.push(c);
+                // `[]a]` and `[^]a]`: a `]` first is itself
+                if chars.peek() == Some(&'^') {
+                    out.push(chars.next().unwrap());
+                }
+                if chars.peek() == Some(&']') {
+                    out.push(chars.next().unwrap());
+                }
+            }
+            ']' if in_class => {
+                in_class = false;
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn builtin(name: &str, pattern: &str, priority: i32) -> LogFormat {
-    LogFormat::new(name, pattern, priority as f64).expect("built-in log format compiles")
+    LogFormat::known(name, pattern, priority as f64)
 }
 
 /// `LOG_FORMATS`, verbatim and in order.
@@ -229,8 +359,41 @@ pub static LOG_FORMATS: LazyLock<Vec<LogFormat>> = LazyLock::new(|| {
             ),
             2,
         ),
+        // After the Python version's formats: HAProxy's httplog, httpslog and tcplog.
+        builtin("HAProxy HTTP", &format!("{HAPROXY_START}{HAPROXY_HTTP}"), 10),
+        builtin("HAProxy HTTPS", &format!("{HAPROXY_START}{HAPROXY_HTTP}{HAPROXY_TLS}"), 10),
+        builtin("HAProxy TCP", &format!("{HAPROXY_START}{HAPROXY_TCP}"), 10),
     ]
 });
+
+/// An optional syslog prefix (only its host is kept: the line has its own
+/// time), then the client, accept time, frontend, backend and server.
+const HAPROXY_START: &str = concat!(
+    r"(?:<\d+>)?(?:(?:1 )?(?:[A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\S+) ",
+    r"(?:(?P<host>\S+) )??[^\s\[:]+(?:\[\d+\]:| \S+ \S+ -) +)?",
+    r"(?P<client_ip>\S+):(?P<client_port>\d+) \[(?P<timestamp>[^\]]+)\] ",
+    r"(?P<frontend>\S+) (?P<backend>[^\s/]+)/(?P<server>\S+) ",
+);
+
+/// Times are in ms, -1 when that stage was never reached. `+` marks a value
+/// logged before the end (`option logasap`).
+const HAPROXY_HTTP: &str = concat!(
+    r"(?P<request_ms>-?\d+)/(?P<queue_ms>-?\d+)/(?P<connect_ms>-?\d+)/(?P<response_ms>-?\d+)/(?P<total_ms>[+-]?\d+) ",
+    r"(?P<status>-?\d+) (?P<bytes>\+?\d+) (?P<request_cookie>\S+) (?P<response_cookie>\S+) ",
+    r"(?P<term_state>\S{4}) (?P<conns>\d+/\d+/\d+/\d+/\+?\d+) (?P<queues>\d+/\d+) ",
+    r"(?:(?P<captured_headers>\{.*\}) )?",
+    r#""(?P<method>[^" ]+)(?: (?P<path>[^"]*?)(?: (?P<protocol>HTTP/[^" ]+))?)?(?:"|$)"#,
+);
+
+const HAPROXY_TLS: &str = concat!(
+    r" (?P<tls_errors>[^\s/]+/[^\s/]+/[^\s/]+/[^\s/]+/[^\s/]+) ",
+    r"(?P<sni>[^\s/]+)/(?P<tls_version>[^\s/]+)/(?P<tls_cipher>\S+)",
+);
+
+const HAPROXY_TCP: &str = concat!(
+    r"(?P<queue_ms>-?\d+)/(?P<connect_ms>-?\d+)/(?P<total_ms>[+-]?\d+) (?P<bytes>\+?\d+) ",
+    r"(?P<term_state>\S{2}) (?P<conns>\d+/\d+/\d+/\d+/\+?\d+) (?P<queues>\d+/\d+)",
+);
 
 pub const AUTO_DETECTED: &str = "Auto-detected";
 
@@ -416,12 +579,157 @@ pub fn detect_with_inferred<S: AsRef<str>>(sample: &[S], inferred_min_ratio: f64
     detect_with_inferred_from(&load_custom_formats(), sample, inferred_min_ratio)
 }
 
+/// What the `d` prompt reads as a delimiter, even if a format has that name.
+pub fn is_delimiter_word(s: &str) -> bool {
+    matches!(s, "json" | "kv") || crate::suggest::DELIMITER_OPTIONS.contains(&s)
+}
+
+/// The saved or built-in format called `name`.
+pub fn by_name(name: &str) -> Option<LogFormat> {
+    if is_delimiter_word(name) {
+        return None;
+    }
+    load_custom_formats().iter().chain(LOG_FORMATS.iter()).find(|f| f.name.eq_ignore_ascii_case(name)).cloned()
+}
+
+/// The share of the non-blank lines that `fmt` matches.
+pub fn matched<S: AsRef<str>>(fmt: &LogFormat, sample: &[S]) -> f64 {
+    let lines: Vec<&str> = sample.iter().map(|s| s.as_ref()).filter(|l| !py_strip(l).is_empty()).collect();
+    if lines.is_empty() { 0.0 } else { match_ratio(fmt, &lines) }
+}
+
+/// Whether the lines read better as the table `inferred` makes of them than
+/// as `fmt`.  A broad pattern such as `(\S+) (\S+) (.*)` matches nearly any
+/// line with two spaces in it, rows of a CSV included.  The table wins when
+/// the pattern's groups run across its fields, or when it has a header row
+/// and more columns than the pattern has.
+pub fn table_fits_better(fmt: &LogFormat, sample: &[&str], inferred: &Delimiter) -> bool {
+    let comma = matches!(inferred, Delimiter::Str(s) if s == ",");
+    if comma && runs_across_fields(fmt, sample) {
+        return true;
+    }
+    // the guessed pattern splits on spaces, so it leaves `a, b, c` its commas
+    if comma && fmt.name == AUTO_DETECTED && keeps_commas(fmt, sample) {
+        let (share, columns) = even_columns(sample, inferred);
+        if share >= 0.8 && columns > 2 {
+            return true;
+        }
+    }
+    (comma || inferred.is_space())
+        && header_columns(sample, inferred).is_some_and(|n| n > fmt.group_count())
+}
+
+/// Whether, in most lines `fmt` matches, a group before the last one holds a
+/// comma that separates fields.  The last group is usually the message, where
+/// commas (in JSON, say) mean nothing; `10:00:00,123` and `KHTML, like Gecko`
+/// hold no separators either.
+fn runs_across_fields(fmt: &LogFormat, sample: &[&str]) -> bool {
+    static SEPARATOR: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
+        fancy_regex::Regex::new(r"(?<!\d),(?!\s|$)|,(?!\s|$|\d{3}(?!\d))").unwrap()
+    });
+    let (mut matched, mut across) = (0, 0);
+    for line in sample.iter().filter(|l| !py_strip(l).is_empty()) {
+        let Some(c) = fmt.captures(line) else { continue };
+        matched += 1;
+        let groups: Vec<_> = c.iter().skip(1).flatten().collect();
+        let end = groups.iter().map(|m| m.end()).max().unwrap_or(0);
+        across += groups.iter().any(|m| m.end() < end && SEPARATOR.is_match(m.as_str()).unwrap_or(false)) as usize;
+    }
+    across * 2 > matched
+}
+
+/// Whether, in most lines `fmt` matches, a group before the last one ends in a comma.
+fn keeps_commas(fmt: &LogFormat, sample: &[&str]) -> bool {
+    let (mut matched, mut kept) = (0, 0);
+    for line in sample.iter().filter(|l| !py_strip(l).is_empty()) {
+        let Some(c) = fmt.captures(line) else { continue };
+        matched += 1;
+        let groups: Vec<_> = c.iter().skip(1).flatten().collect();
+        kept += groups.iter().rev().skip(1).any(|m| m.as_str().ends_with(',')) as usize;
+    }
+    kept * 2 > matched
+}
+
+/// The usual number of columns `d` splits the lines into, when more than one,
+/// and the share of the lines that have it.
+pub fn even_columns(sample: &[&str], d: &Delimiter) -> (f64, usize) {
+    let mut sp = crate::delimiter::Splitter::new(d.clone());
+    (sp.column_positions, sp.max_fields) = crate::delimiter::detect_space_splitting_strategy(sample, d);
+    sp.bordered = crate::delimiter::bordered(sample, d);
+    if sp.max_fields > 0 && sp.column_positions.is_none() {
+        // under a header the last column takes the rest: as many columns as
+        // it names.  A first line of words is none, or any log would do.
+        let first = sample.iter().find(|l| !py_strip(l).is_empty()).and_then(|l| sp.split(l));
+        if let Some(h) = first.filter(|h| h.iter().enumerate().all(|(i, c)| is_column_name(c, i == 0))) {
+            let distinct = h.iter().collect::<std::collections::HashSet<_>>().len() == h.len();
+            if distinct {
+                sp.max_fields = h.len();
+            }
+        }
+    }
+    let mut lines = 0;
+    let mut widths = std::collections::BTreeMap::<usize, usize>::new();
+    // the lines drawn in a table are no rows of it, whatever splits them
+    for l in sample.iter().filter(|l| !py_strip(l).is_empty() && !crate::delimiter::border_rule(l)) {
+        lines += 1;
+        let n = match d {
+            Delimiter::Json => matches!(crate::pyfmt::json_loads(l), Ok(Value::Object(_))) as usize * 2,
+            _ => sp.split(l).map_or(0, |c| c.len()),
+        };
+        if n > 1 {
+            *widths.entry(n).or_default() += 1;
+        }
+    }
+    widths.iter().max_by_key(|(_, k)| **k).map_or((0.0, 0), |(&n, &k)| (k as f64 / lines as f64, n))
+}
+
+/// The number of columns, if the lines are a table under a header row: rows
+/// of the same width, below distinct names that never come back as values.
+pub fn header_columns(sample: &[&str], d: &Delimiter) -> Option<usize> {
+    let rule = crate::delimiter::border_rule;
+    let lines: Vec<&str> = sample.iter().copied().filter(|l| !py_strip(l).is_empty() && !rule(l)).collect();
+    let first = crate::delimiter::find_header_index(&lines, d, 0);
+    let mut sp = crate::delimiter::Splitter::new(d.clone());
+    sp.bordered = crate::delimiter::bordered(sample, d);
+    let mut rows = lines[first..].iter().filter_map(|l| sp.split(l));
+    let header = rows.next()?;
+    let rows: Vec<_> = rows.collect();
+    let n = header.len();
+    let same = rows.iter().filter(|r| r.len() == n).count();
+    if n < 3 || rows.is_empty() || same * 5 < rows.len() * 4 {
+        return None;
+    }
+    let distinct = header.iter().collect::<std::collections::HashSet<_>>().len() == n;
+    let named = header.iter().enumerate().all(|(i, c)| is_column_name(c, i == 0));
+    let repeated = rows.iter().any(|r| r.iter().zip(&header).any(|(v, h)| !h.is_empty() && v == h));
+    (distinct && named && !repeated).then_some(n)
+}
+
+/// `id`, `First Name`, `Price (USD)`, a year, or the empty name pandas gives
+/// an index; not a timestamp, `[main]`, `key=value` or JSON.
+pub(crate) fn is_column_name(cell: &str, first: bool) -> bool {
+    let Some(c) = cell.chars().next() else { return true };
+    let number = cell.chars().all(|c| c.is_ascii_digit());
+    (c.is_alphabetic() || matches!(c, '_' | '#' | '%' | '$') || (number && !first))
+        && !cell.contains(['[', ']', '{', '}', '=', ':', '"'])
+}
+
 /// The on-load check (`_try_auto_detect_log_format`), as an
 /// [`crate::ingest::LogDetector`]: apply the top named format, or the
 /// inferred one when it is the only candidate; otherwise hint at `P`.
-pub fn on_load_detector(sample: &[&str]) -> crate::ingest::LogDetection {
+pub fn on_load_detector(sample: &[&str], inferred: &Delimiter) -> crate::ingest::LogDetection {
     use crate::ingest::LogDetection;
-    let c = detect_with_inferred(sample, 0.8);
+    let mut c = if matches!(inferred, Delimiter::Space) {
+        // Logs with the same number of words in every line (access logs, say)
+        // look space-separated.  Only formats strict enough not to match
+        // plain columns may take them.
+        let mut c = detect_log_formats_with(&[], sample, 0.6);
+        c.retain(|(f, _)| f.priority >= 5.0);
+        c
+    } else {
+        detect_with_inferred(sample, 0.8)
+    };
+    c.retain(|(f, _)| !table_fits_better(f, sample, inferred));
     let Some((best, _)) = c.first() else { return LogDetection::None };
     if best.name != AUTO_DETECTED || c.len() == 1 {
         let name = (best.name != AUTO_DETECTED).then(|| best.name.clone());
@@ -851,7 +1159,7 @@ mod tests {
 
     #[test]
     fn builtins_compile_in_order() {
-        assert_eq!(LOG_FORMATS.len(), 19);
+        assert_eq!(LOG_FORMATS.len(), 22);
         assert_eq!(LOG_FORMATS[0].name, "Apache/nginx Combined");
         assert_eq!(LOG_FORMATS[18].name, "Python Logging Dash");
         assert_eq!(
@@ -860,12 +1168,130 @@ mod tests {
         );
     }
 
+    /// The patterns are compiled when a line needs them, so nothing else
+    /// says that each of them compiles, in the form for ASCII lines too.
+    #[test]
+    fn builtins_compile_in_both_forms() {
+        for f in LOG_FORMATS.iter() {
+            assert!(f.compiled.full().is_some(), "{}", f.name);
+            assert!(f.compiled.ascii_form().is_some(), "{}", f.name);
+            assert!(f.group_count() > 0, "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn ascii_classes_are_written_out() {
+        assert_eq!(ascii_classes(r"\w+ \d{3}\s"), r"[0-9A-Za-z_]+ [0-9]{3}[\t\n\x0B\x0C\r\x20]");
+        assert_eq!(ascii_classes(r"[\w.-]+ [^\s\]]"), r"[0-9A-Za-z_.-]+ [^\t\n\x0B\x0C\r\x20\]]");
+        // not these: a backslash and a letter, the other classes, a `]` first
+        assert_eq!(ascii_classes(r"\\w \W\D\S \[\d\] []\d]"), r"\\w \W\D\S \[[0-9]\] []0-9]");
+        assert_eq!(ascii_classes(r"[^]\w]\w"), r"[^]0-9A-Za-z_][0-9A-Za-z_]");
+    }
+
+    /// The form for ASCII lines reads every such line as the full form does:
+    /// each format on each line of the files here.
+    #[test]
+    fn an_ascii_line_is_read_the_same_by_both_forms() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let mut custom = vec![
+            LogFormat::new("words", r"(?P<a>\w+)\s+(?P<b>[\w.-]+)\s(?P<rest>.*)", 0.0).unwrap(),
+            LogFormat::new("fold", r"(?i)(?P<a>[a-f\d]+)\W+(?P<b>\D*)\b(?P<c>\S*)", 0.0).unwrap(),
+        ];
+        custom.extend(LOG_FORMATS.iter().cloned());
+        let (mut lines, mut matched) = (0, 0);
+        for dir in ["tests/golden/inputs", "example_data"] {
+            for e in std::fs::read_dir(format!("{root}/{dir}")).unwrap() {
+                let path = e.unwrap().path();
+                if path.metadata().unwrap().len() > 1 << 20 {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                for line in text.lines().filter(|l| l.is_ascii()).take(300) {
+                    lines += 1;
+                    for f in &custom {
+                        let cells = |r: &fancy_regex::Regex| {
+                            r.captures(line).unwrap().map(|c| {
+                                c.iter().map(|m| m.map(|m| (m.start(), m.end()))).collect::<Vec<_>>()
+                            })
+                        };
+                        let full = cells(f.compiled.full().unwrap());
+                        assert_eq!(cells(f.compiled.ascii_form().unwrap()), full, "{}: {line}", f.name);
+                        matched += full.is_some() as usize;
+                    }
+                }
+            }
+        }
+        // the files in git alone give some 1,700 lines
+        assert!(lines > 1000 && matched > 1000, "{lines} lines, {matched} matched");
+    }
+
+    /// A pattern with comments is not rewritten: a `[` in a comment would
+    /// be taken for the start of a class, and the `\d` after it for a part of it.
+    #[test]
+    fn a_pattern_with_comments_keeps_its_full_form() {
+        let f = LogFormat::new("verbose", "(?x) (?P<a>\\w+) # [ the word\n \\x20 (?P<n>\\d+)", 0.0).unwrap();
+        assert!(f.compiled.ascii_form().is_none());
+        assert_eq!(&f.captures("up 12").unwrap()["n"], "12");
+        assert!(!f.is_match("up -"));
+        for (src, verbose) in [("(?x)a", true), ("(?ix: a )", true), ("(?P<x>a)", false), ("(?i)x", false), ("(?:x)", false)] {
+            assert_eq!(is_verbose(src), verbose, "{src}");
+        }
+    }
+
+    /// A line with other letters is read by the full form.
+    #[test]
+    fn a_line_with_other_letters_is_read_by_the_full_form() {
+        let f = LogFormat::new("words", r"(?P<a>\w+) (?P<n>\d+)", 0.0).unwrap();
+        assert!(f.is_match("cafe 12") && f.is_match("café 12") && f.is_match("ناب ٣"));
+        assert!(!f.is_match("café -"));
+        let c = f.captures("München 80331").unwrap();
+        assert_eq!((&c["a"], &c["n"]), ("München", "80331"));
+        assert_eq!(f.column_names(), ["a", "n"]);
+    }
+
     #[test]
     fn detects_apache_combined() {
         let l = r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://x/" "Mozilla/4.08""#;
         let c = detect_log_formats_with(&[], &[l, l, ""], 0.6);
         assert_eq!(names(&c), ["Apache/nginx Combined", "Apache/nginx Common"]);
         assert_eq!(c[0].1, 100.0 + 20.0 + 10.0);
+    }
+
+    #[test]
+    fn haproxy() {
+        let cell = |line: &str, col: &str| {
+            let best = detect_log_formats_with(&[], &[line], 0.6)[0].0.clone();
+            let caps = best.captures(line).unwrap();
+            (best.name, caps.name(col).map_or(String::new(), |m| m.as_str().to_string()))
+        };
+        let http = r#"10.0.1.2:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 {1wt.eu} {} "GET /index.html HTTP/1.1""#;
+        let is = |n: &str, v: &str| (n.to_string(), v.to_string());
+        // straight from stdout, and behind each kind of syslog prefix
+        assert_eq!(cell(http, "host"), is("HAProxy HTTP", ""));
+        for (prefix, host) in [
+            ("Feb  6 12:14:14 lb1 haproxy[14389]: ", "lb1"),
+            ("2009-02-06T12:14:14+00:00 lb1 haproxy[14389]: ", "lb1"),
+            ("<134>1 2009-02-06T12:14:14Z lb1 haproxy 14389 - - ", "lb1"),
+            ("<134>Feb  6 12:14:14 haproxy[14389]: ", ""),
+        ] {
+            let line = format!("{prefix}{http}");
+            assert_eq!(cell(&line, "host"), is("HAProxy HTTP", host), "{prefix}");
+            assert_eq!(cell(&line, "client_ip").1, "10.0.1.2", "{prefix}");
+        }
+        for (col, want) in [
+            ("backend", "static"), ("server", "srv1"), ("total_ms", "109"), ("status", "200"),
+            ("captured_headers", "{1wt.eu} {}"), ("path", "/index.html"), ("protocol", "HTTP/1.1"),
+        ] {
+            assert_eq!(cell(http, col).1, want, "{col}");
+        }
+        let bad = r#"2001:db8::1:33317 [06/Feb/2009:12:14:14.655] https-in~ https-in/<NOSRV> -1/-1/-1/-1/+50001 408 +212 - - cR-- 2/2/0/0/+1 0/0 "<BADREQ>""#;
+        assert_eq!(cell(bad, "method"), is("HAProxy HTTP", "<BADREQ>"));
+        assert_eq!(cell(bad, "client_ip").1, "2001:db8::1");
+        assert_eq!(cell(bad, "server").1, "<NOSRV>");
+        let tls = format!("{http} 0/0000000000000000/0/0/0 1wt.eu/TLSv1.3/TLS_AES_256_GCM_SHA384");
+        assert_eq!(cell(&tls, "tls_version"), is("HAProxy HTTPS", "TLSv1.3"));
+        let tcp = "Feb  6 12:12:56 lb1 haproxy[14387]: 10.0.1.2:33313 [06/Feb/2009:12:12:51.443] fnt bck/srv1 0/0/5007 212 -- 0/0/0/0/3 0/0";
+        assert_eq!(cell(tcp, "total_ms"), is("HAProxy TCP", "5007"));
     }
 
     #[test]
@@ -882,6 +1308,57 @@ mod tests {
         let c2 = LogFormat::new("Mine2", r"(?P<x>\S+) (?P<y>.*)", 0.0).unwrap();
         let r = detect_log_formats_with(&[c, c2], &["foo bar"], 0.6);
         assert_eq!(names(&r), ["Mine", "Mine2"]);
+    }
+
+    /// What the on-load check would apply, given one saved format.
+    fn on_load(pattern: &str, lines: &[String]) -> bool {
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let d = crate::delimiter::infer_delimiter(&lines);
+        let f = LogFormat::new("mine", pattern, 100.0).unwrap();
+        assert!(matched(&f, &lines) >= 0.6, "the format must be a candidate");
+        !table_fits_better(&f, &lines, &d)
+    }
+
+    const BROAD: &str = r"(?P<pod>\S+)\s+(?P<container>\S+)\s+(?P<rest>.*)";
+
+    fn wide_csv(header: bool) -> Vec<String> {
+        let head = (0..21).map(|i| format!("col_{i}")).collect::<Vec<_>>().join(",");
+        let row = |r: usize| (0..21).map(|i| if i % 4 == 1 { format!("Ann Lee {r}") } else { format!("v{r}{i}") }).collect::<Vec<_>>().join(",");
+        header.then_some(head).into_iter().chain((0..9).map(row)).collect()
+    }
+
+    #[test]
+    fn a_broad_saved_format_does_not_take_a_csv() {
+        assert!(!on_load(BROAD, &wide_csv(true)));
+        assert!(!on_load(BROAD, &wide_csv(false)));
+        // spaces only inside the first field: just the header tells
+        let mut v = vec!["name,age,city,team".to_string()];
+        v.extend((0..9).map(|i| format!("Ann B C{i},{i},Oslo,red")));
+        assert!(!on_load(BROAD, &v));
+        let mut v = vec!["NAME         READY   STATUS    RESTARTS".to_string()];
+        v.extend((0..9).map(|i| format!("web-{i}        1/1     Running   {i}")));
+        assert!(!on_load(BROAD, &v));
+    }
+
+    #[test]
+    fn a_csv_full_of_words_is_a_csv() {
+        let mut v = vec!["full name,home address,job title".to_string()];
+        v.extend((0..9).map(|i| format!("Ann Lee,{i} Main St Oslo Norway,head of very many things")));
+        let lines: Vec<&str> = v.iter().map(String::as_str).collect();
+        assert_eq!(crate::delimiter::infer_delimiter(&lines).label(), ",");
+        assert_eq!(crate::delimiter::infer_delimiter(&lines[1..]).label(), "' '");
+    }
+
+    #[test]
+    fn a_saved_format_still_takes_its_logs() {
+        let json = |i| format!(r#"web-{i} nginx {{"level":"info","status":20{i},"path":"/a","ms":{i}}}"#);
+        assert!(on_load(BROAD, &(0..9).map(json).collect::<Vec<_>>()));
+        assert!(on_load(BROAD, &(0..9).map(|i| format!("web-{i} nginx started a{i},b,c,d")).collect::<Vec<_>>()));
+        let dash = r"(?P<time>\S+ \S+) - (?P<logger>\S+) - (?P<message>.*)";
+        assert!(on_load(dash, &(0..9).map(|i| format!("2026-01-01 10:00:0{i},123 - app - a, b, c, d")).collect::<Vec<_>>()));
+        // a pattern written for the CSV itself
+        let own = r"(?P<a>[^,]*),(?P<b>[^,]*),(?P<c>[^,]*)";
+        assert!(on_load(own, &["id,name,team".into(), "1,Ann,red".into(), "2,Bo,blue".into()]));
     }
 
     #[test]
@@ -933,6 +1410,445 @@ mod tests {
         let f = infer_log_pattern(&s).unwrap();
         assert!(f.pattern.contains(r"(?:(?!\ \-\ ).)+?"), "{}", f.pattern);
         assert!(f.is_match(s[1]));
+    }
+
+    /// What a built-in format reads from a line of its kind.
+    #[test]
+    fn each_builtin_reads_its_own_lines() {
+        let cases: &[(&str, &str, &[(&str, &str)])] = &[
+            (
+                "Apache/nginx Common",
+                r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326"#,
+                &[("ip", "127.0.0.1"), ("user", "frank"), ("method", "GET"), ("status", "200"), ("size", "2326")],
+            ),
+            (
+                "Syslog (RFC 5424)",
+                "<165>1 2023-08-24T05:14:15.000003-07:00 myhost myapp 1234 ID47 - This is a message",
+                &[("priority", "165"), ("version", "1"), ("host", "myhost"), ("app", "myapp"), ("message", "This is a message")],
+            ),
+            (
+                "NGINX Error",
+                "2024/01/15 14:23:01 [error] 12345#0: *67890 upstream timed out",
+                &[("level", "error"), ("pid", "12345"), ("tid", "0")],
+            ),
+            (
+                "AWS CloudWatch/Lambda",
+                "2024-01-15T14:23:01.123Z\td4c3b2a1-e5f6-7890-abcd-ef1234567890\tINFO\tProcessing request",
+                &[("level", "INFO"), ("request_id", "d4c3b2a1-e5f6-7890-abcd-ef1234567890"), ("message", "Processing request")],
+            ),
+            (
+                "Syslog (RFC 3164)",
+                "Jan  5 14:23:01 myhost sshd[12345]: Accepted publickey for user",
+                &[("host", "myhost"), ("process", "sshd"), ("pid", "12345"), ("message", "Accepted publickey for user")],
+            ),
+            (
+                "Syslog (RFC 3164)",
+                "Jan  5 14:23:01 myhost kernel: some kernel message",
+                &[("process", "kernel"), ("pid", ""), ("message", "some kernel message")],
+            ),
+            (
+                "ISO 8601 + Level + Logger",
+                "2024-01-15 14:23:01,123 INFO com.example.Main Starting application",
+                &[("level", "INFO"), ("logger", "com.example.Main"), ("message", "Starting application")],
+            ),
+            (
+                "ISO 8601 + Level",
+                "2024-01-15T14:23:01 INFO Server started on port 8080",
+                &[("level", "INFO"), ("message", "Server started on port 8080")],
+            ),
+            (
+                "Bracket Timestamp + Level",
+                "[2024-01-15 14:23:01] [INFO] Application started",
+                &[("level", "INFO"), ("message", "Application started")],
+            ),
+            (
+                "Spring Boot / Logback",
+                "2024-01-15T14:23:01.123+00:00  INFO 12345 --- [main] c.e.demo.MyApp                : Starting MyApp",
+                &[("level", "INFO"), ("pid", "12345"), ("thread", "main"), ("logger", "c.e.demo.MyApp"), ("message", "Starting MyApp")],
+            ),
+            (
+                "Spring Boot / Logback",
+                "2024-01-15T14:23:01.123+00:00  INFO 12345 --- [           main] c.e.demo.MyApp : Starting MyApp",
+                &[("thread", "main"), ("message", "Starting MyApp")],
+            ),
+            (
+                "Go Log",
+                "2024/01/15 14:23:01 Starting server on :8080",
+                &[("timestamp", "2024/01/15 14:23:01"), ("message", "Starting server on :8080")],
+            ),
+            (
+                "Logrus / slog Text",
+                r#"time="2024-01-15T14:23:01Z" level=info msg="Server started" port=8080"#,
+                &[("level", "info"), ("message", "Server started")],
+            ),
+            ("Elixir Logger", "14:23:01.123 [info] Running MyApp.Endpoint", &[("level", "info"), ("message", "Running MyApp.Endpoint")]),
+            ("Elixir Logger", "2024-01-15 14:23:01.123 [warning] Something happened", &[("level", "warning"), ("message", "Something happened")]),
+            (
+                "Ruby/Rails Logger",
+                "I, [2024-01-15T14:23:01.123456 #12345]  INFO -- app: Started GET /users",
+                &[("severity_char", "I"), ("pid", "12345"), ("level", "INFO"), ("progname", "app"), ("message", "Started GET /users")],
+            ),
+            (
+                "Laravel / Monolog",
+                r#"[2024-01-15 14:23:01] production.ERROR: Something failed {"exception":"RuntimeException"} []"#,
+                &[("channel", "production"), ("level", "ERROR")],
+            ),
+            (
+                "Rust env_logger",
+                "[2024-01-15T14:23:01Z INFO  myapp::server] Listening on 0.0.0.0:8080",
+                &[("level", "INFO"), ("target", "myapp::server"), ("message", "Listening on 0.0.0.0:8080")],
+            ),
+            (
+                ".NET Core Logger",
+                "info: Microsoft.Hosting.Lifetime[14] Now listening on: https://localhost:5001",
+                &[("level", "info"), ("category", "Microsoft.Hosting.Lifetime"), ("event_id", "14")],
+            ),
+            (
+                "Python Logging Default",
+                "WARNING:root:some warning message",
+                &[("level", "WARNING"), ("logger", "root"), ("message", "some warning message")],
+            ),
+            (
+                "Python Logging Dash",
+                "2024-01-15 14:23:01,123 - myapp.module - INFO - Processing request",
+                &[("level", "INFO"), ("logger", "myapp.module"), ("message", "Processing request")],
+            ),
+        ];
+        for (name, line, want) in cases {
+            let f = LOG_FORMATS.iter().find(|f| f.name == *name).unwrap_or_else(|| panic!("no format {name}"));
+            let caps = f.captures(line).unwrap_or_else(|| panic!("{name} does not match {line}"));
+            for (group, value) in *want {
+                let got = caps.name(group).map_or("", |m| m.as_str().trim());
+                assert_eq!(got, *value, "{name}: {group} of {line}");
+            }
+        }
+        // every format has a line here, but the ones of the tests above
+        let covered: std::collections::HashSet<&str> = cases.iter().map(|c| c.0).collect();
+        let left: Vec<&str> =
+            LOG_FORMATS.iter().map(|f| f.name.as_str()).filter(|n| !covered.contains(n) && !n.starts_with("HAProxy")).collect();
+        assert_eq!(left, ["Apache/nginx Combined"]);
+    }
+
+    /// Which format a few lines of each kind are taken for.
+    #[test]
+    fn a_sample_is_taken_for_its_format() {
+        let top = |lines: &[&str]| detect_log_formats_with(&[], lines, 0.6).first().map(|(f, _)| f.name.clone()).unwrap_or_default();
+        let samples: &[(&str, &[&str])] = &[
+            (
+                "Syslog (RFC 3164)",
+                &[
+                    "Jan  5 14:23:01 myhost sshd[12345]: Accepted publickey",
+                    "Jan  5 14:23:02 myhost sshd[12345]: pam_unix session opened",
+                    "Jan  5 14:23:03 myhost cron[999]: (root) CMD (/usr/bin/foo)",
+                    "Jan  5 14:24:00 myhost kernel: some kernel message",
+                ],
+            ),
+            (
+                "Syslog (RFC 5424)",
+                &[
+                    "<165>1 2023-08-24T05:14:15.000003-07:00 myhost myapp 1234 ID47 - one",
+                    "<165>1 2023-08-24T05:14:16.000003-07:00 myhost myapp 1234 ID48 - two",
+                    "<34>1 2023-08-24T05:14:17.000003-07:00 myhost su - ID49 - three",
+                ],
+            ),
+            (
+                "Apache/nginx Combined",
+                &[
+                    r#"93.180.71.3 - - [17/May/2015:08:05:32 +0000] "GET /downloads/product_1 HTTP/1.1" 304 0 "-" "Debian APT-HTTP/1.3""#,
+                    r#"93.180.71.3 - - [17/May/2015:08:05:23 +0000] "GET /downloads/product_2 HTTP/1.1" 200 490 "-" "Debian APT-HTTP/1.3""#,
+                    r#"80.91.33.133 - - [17/May/2015:08:05:24 +0000] "GET /downloads/product_1 HTTP/1.1" 304 0 "-" "Debian APT-HTTP/1.3""#,
+                ],
+            ),
+            (
+                "Apache/nginx Common",
+                &[
+                    r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" 200 2326"#,
+                    r#"127.0.0.1 - - [10/Oct/2000:13:55:37 -0700] "GET /b.gif HTTP/1.0" 404 0"#,
+                    r#"127.0.0.2 - - [10/Oct/2000:13:55:38 -0700] "POST /c HTTP/1.0" 500 12"#,
+                ],
+            ),
+            (
+                "NGINX Error",
+                &[
+                    "2024/01/15 14:23:01 [error] 12345#0: *67890 upstream timed out",
+                    "2024/01/15 14:23:02 [warn] 12345#0: *67891 buffered to a temporary file",
+                    "2024/01/15 14:23:03 [error] 12346#1: *67892 connect() failed",
+                ],
+            ),
+            (
+                "AWS CloudWatch/Lambda",
+                &[
+                    "2024-01-15T14:23:01.123Z\td4c3b2a1-e5f6-7890-abcd-ef1234567890\tINFO\tProcessing request",
+                    "2024-01-15T14:23:02.456Z\ta1b2c3d4-e5f6-7890-abcd-ef1234567890\tDEBUG\tLoading config",
+                    "2024-01-15T14:23:03.789Z\tb2c3d4e5-f6a7-8901-bcde-f12345678901\tWARN\tSlow query detected",
+                ],
+            ),
+            (
+                "ISO 8601 + Level",
+                &["2024-01-15T14:23:01 INFO Server started", "2024-01-15T14:23:02 DEBUG Loading config", "2024-01-15T14:23:03 WARN Low memory"],
+            ),
+            (
+                "ISO 8601 + Level + Logger",
+                &[
+                    "2024-01-15 14:23:01,123 INFO com.example.Main Starting application",
+                    "2024-01-15 14:23:02,456 DEBUG com.example.DB Loading config",
+                    "2024-01-15 14:23:03,789 WARN com.example.Cache Memory low",
+                ],
+            ),
+            (
+                "Bracket Timestamp + Level",
+                &[
+                    "[2024-01-15 14:23:01] [INFO] Application started",
+                    "[2024-01-15 14:23:02] [DEBUG] Loading modules",
+                    "[2024-01-15 14:23:03] [ERROR] Worker died",
+                ],
+            ),
+            (
+                "Go Log",
+                &["2024/01/15 14:23:01 Starting server on :8080", "2024/01/15 14:23:02 Listening", "2024/01/15 14:23:03 Shutting down"],
+            ),
+            (
+                "Logrus / slog Text",
+                &[
+                    r#"time="2024-01-15T14:23:01Z" level=info msg="Server started" port=8080"#,
+                    r#"time="2024-01-15T14:23:02Z" level=warning msg="Slow request" ms=900"#,
+                    r#"time="2024-01-15T14:23:03Z" level=error msg="Request failed""#,
+                ],
+            ),
+            (
+                "Elixir Logger",
+                &["14:23:01.123 [info] Running MyApp.Endpoint", "14:23:01.456 [debug] Processing with PageController", "14:23:02.001 [error] Timed out"],
+            ),
+            (
+                "Ruby/Rails Logger",
+                &[
+                    "I, [2024-01-15T14:23:01.123456 #12345]  INFO -- app: Started GET /users",
+                    "I, [2024-01-15T14:23:01.234567 #12345]  INFO -- app: Processing by UsersController#index",
+                    "I, [2024-01-15T14:23:01.345678 #12345]  INFO -- app: Completed 200 OK in 15ms",
+                ],
+            ),
+            (
+                "Laravel / Monolog",
+                &[
+                    "[2024-01-15 14:23:01] production.ERROR: Something failed {} []",
+                    "[2024-01-15 14:23:02] production.INFO: Request processed {} []",
+                    "[2024-01-15 14:23:03] production.WARNING: Slow query {} []",
+                ],
+            ),
+            (
+                "Rust env_logger",
+                &[
+                    "[2024-01-15T14:23:01Z INFO  myapp::server] Listening on 0.0.0.0:8080",
+                    "[2024-01-15T14:23:01Z DEBUG myapp::db] Connected to database",
+                    "[2024-01-15T14:23:02Z WARN  myapp::cache] Cache miss for key=abc",
+                ],
+            ),
+            (
+                ".NET Core Logger",
+                &[
+                    "info: Microsoft.Hosting.Lifetime[14] Now listening on: https://localhost:5001",
+                    "info: Microsoft.Hosting.Lifetime[0] Application started",
+                    "warn: Microsoft.EntityFrameworkCore[20503] Query took too long",
+                ],
+            ),
+            (
+                "Spring Boot / Logback",
+                &[
+                    "2024-01-15T14:23:01.123+00:00  INFO 12345 --- [main] c.e.demo.MyApp                : Starting",
+                    "2024-01-15T14:23:01.456+00:00  INFO 12345 --- [main] c.e.demo.MyApp                : Started",
+                    "2024-01-15T14:23:02.789+00:00 DEBUG 12345 --- [http-nio-8080-exec-1] c.e.demo.Controller : Request received",
+                ],
+            ),
+            ("Python Logging Default", &["WARNING:root:something happened", "INFO:myapp:started", "ERROR:myapp.db:connection failed"]),
+            (
+                "Python Logging Dash",
+                &[
+                    "2024-01-15 14:23:01,123 - myapp.module - INFO - Processing request",
+                    "2024-01-15 14:23:02,456 - myapp.module - DEBUG - Cache hit",
+                    "2024-01-15 14:23:03,789 - myapp.db - ERROR - Connection failed",
+                ],
+            ),
+            // no logs
+            ("", &["name,age,city", "Alice,30,NYC", "Bob,25,LA"]),
+            ("", &[]),
+            ("", &["", "  ", ""]),
+        ];
+        for (want, lines) in samples {
+            assert_eq!(top(lines), *want, "{lines:?}");
+        }
+    }
+
+    /// Lines that are no logs may stand among the logs: up to four in ten.
+    #[test]
+    fn some_noise_is_allowed() {
+        let sample = |logs: usize, noise: usize| -> Vec<String> {
+            let logs = (0..logs).map(|i| format!("2024-01-15T14:23:0{i} INFO msg{i}"));
+            logs.chain((0..noise).map(|i| format!("random noise {i}"))).collect()
+        };
+        let top = |s: &[String]| detect_log_formats_with(&[], s, 0.6).first().map(|(f, r)| (f.name.clone(), *r));
+        let clean = top(&sample(7, 0)).unwrap();
+        let noisy = top(&sample(7, 3)).unwrap();
+        assert_eq!(noisy.0, "ISO 8601 + Level");
+        // 7 of 10 lines: 30 less than all of them
+        assert!((clean.1 - noisy.1 - 30.0).abs() < 1e-9, "{clean:?} {noisy:?}");
+        assert_eq!(top(&sample(6, 4)).unwrap().0, "ISO 8601 + Level");
+        assert_eq!(top(&sample(5, 4)), None);
+        assert_eq!(top(&sample(2, 5)), None);
+        // blank lines are not counted
+        let mut blanks = sample(2, 0);
+        blanks.extend(["".to_string(), "   ".to_string(), "".to_string()]);
+        assert_eq!(top(&blanks).unwrap(), top(&sample(2, 0)).unwrap());
+    }
+
+    #[test]
+    fn candidates_are_listed_best_first() {
+        let lines = [
+            "2024-01-15 14:23:01,123 INFO com.example.Main Starting application",
+            "2024-01-15 14:23:02,456 DEBUG com.example.DB Loading config",
+            "2024-01-15 14:23:03,789 WARN com.example.Cache Memory low",
+        ];
+        let c = detect_log_formats_with(&[], &lines, 0.6);
+        assert_eq!(names(&c), ["ISO 8601 + Level + Logger", "ISO 8601 + Level"]);
+        assert!(c.is_sorted_by(|a, b| a.1 >= b.1));
+    }
+
+    /// The group `name` of `line` under the pattern inferred from `lines`.
+    fn inferred(lines: &[&str], line: &str, name: &str) -> String {
+        let f = infer_log_pattern(lines).unwrap_or_else(|| panic!("nothing inferred from {lines:?}"));
+        let caps = f.captures(line).unwrap_or_else(|| panic!("{} does not match {line}", f.pattern));
+        caps.name(name).unwrap_or_else(|| panic!("no group {name} in {}", f.pattern)).as_str().to_string()
+    }
+
+    #[test]
+    fn infer_tab_separated() {
+        let s = [
+            "2024-01-15T14:23:01.123Z\td4c3b2a1-e5f6-7890-abcd-ef1234567890\tINFO\tProcessing request",
+            "2024-01-15T14:23:02.456Z\ta1b2c3d4-e5f6-7890-abcd-ef1234567890\tDEBUG\tLoading config",
+            "2024-01-15T14:23:03.789Z\tb2c3d4e5-f6a7-8901-bcde-f12345678901\tWARN\tSlow query detected",
+        ];
+        assert_eq!(detect_separator(&s), "\t");
+        assert_eq!(infer_log_pattern(&s).unwrap().column_names(), ["timestamp", "request_id", "level", "message"]);
+        assert_eq!(inferred(&s, s[0], "timestamp"), "2024-01-15T14:23:01.123Z");
+        assert_eq!(inferred(&s, s[0], "request_id"), "d4c3b2a1-e5f6-7890-abcd-ef1234567890");
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        assert_eq!(inferred(&s, s[2], "message"), "Slow query detected");
+    }
+
+    /// A message before the fields: the fields are read from the right.
+    #[test]
+    fn infer_pipes_with_the_message_first() {
+        let s = [
+            "Processing request | INFO | com.app.Server | 2026-03-15 18:14:00,950 | 10.0.0.5",
+            "User logged in | DEBUG | com.app.Auth | 2026-03-15 18:14:01,123 | 10.0.0.6",
+            "Database query slow | WARN | com.app.DB | 2026-03-15 18:14:02,456 | 10.0.0.7",
+            "Connection refused | ERROR | com.app.Net | 2026-03-15 18:14:03,789 | 10.0.0.8",
+            "Cache miss detected | INFO | com.app.Cache | 2026-03-15 18:14:04,012 | 10.0.0.9",
+        ];
+        assert_eq!(detect_separator(&s[..3]), " | ");
+        assert_eq!(infer_log_pattern(&s).unwrap().column_names(), ["message", "level", "logger", "timestamp", "ip"]);
+        assert_eq!(inferred(&s, s[0], "message"), "Processing request");
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        assert_eq!(inferred(&s, s[0], "logger"), "com.app.Server");
+        assert_eq!(inferred(&s, s[0], "timestamp"), "2026-03-15 18:14:00,950");
+        assert_eq!(inferred(&s, s[4], "ip"), "10.0.0.9");
+    }
+
+    /// The usual order is read from the left, with the message last.
+    #[test]
+    fn infer_keeps_the_message_last() {
+        let s = [
+            "2024-01-15 14:23:01 INFO Starting server on port 8080",
+            "2024-01-15 14:23:02 DEBUG Loading configuration from /etc/app.conf",
+            "2024-01-15 14:23:03 WARN Memory usage above threshold",
+            "2024-01-15 14:23:04 ERROR Connection refused to database",
+        ];
+        assert_eq!(detect_separator(&s), " ");
+        assert_eq!(inferred(&s, s[0], "message"), "Starting server on port 8080");
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        assert_eq!(inferred(&s, s[0], "timestamp"), "2024-01-15 14:23:01");
+    }
+
+    #[test]
+    fn infer_names_brackets_by_what_is_in_them() {
+        let s = [
+            "[2024-01-15 14:23:01] INFO Application started successfully",
+            "[2024-01-15 14:23:02] DEBUG Loading module configuration",
+            "[2024-01-15 14:23:03] WARN Deprecated API call detected",
+            "[2024-01-15 14:23:04] ERROR Unhandled exception in worker",
+        ];
+        assert_eq!(inferred(&s, s[0], "timestamp"), "2024-01-15 14:23:01");
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        let s = [
+            "2024-01-15 14:23:01 INFO [main-thread-1] Starting application",
+            "2024-01-15 14:23:02 DEBUG [pool-worker-3] Processing task",
+            "2024-01-15 14:23:03 WARN [main-thread-1] High memory usage",
+            "2024-01-15 14:23:04 ERROR [pool-worker-5] Task failed",
+        ];
+        assert_eq!(inferred(&s, s[0], "level"), "INFO");
+        assert_eq!(inferred(&s, s[1], "thread"), "pool-worker-3");
+        assert_eq!(inferred(&s, s[1], "message"), "Processing task");
+    }
+
+    #[test]
+    fn infer_names_addresses_and_requests() {
+        let s = [
+            "2024-01-15 14:23:01 192.168.1.1 INFO GET /api/users 200",
+            "2024-01-15 14:23:02 10.0.0.5 DEBUG GET /api/health 200",
+            "2024-01-15 14:23:03 172.16.0.1 WARN POST /api/data 429",
+            "2024-01-15 14:23:04 192.168.1.1 ERROR DELETE /api/old 500",
+        ];
+        assert_eq!(inferred(&s, s[0], "ip"), "192.168.1.1");
+        assert_eq!(inferred(&s, s[2], "level"), "WARN");
+        let s = [
+            r#"2024-01-15 14:23:01 INFO "GET /api/users HTTP/1.1" 200"#,
+            r#"2024-01-15 14:23:02 DEBUG "POST /api/data HTTP/1.1" 201"#,
+            r#"2024-01-15 14:23:03 WARN "GET /api/health HTTP/1.1" 429"#,
+            r#"2024-01-15 14:23:04 ERROR "DELETE /api/old HTTP/1.1" 500"#,
+        ];
+        assert_eq!(inferred(&s, s[0], "request"), "GET /api/users HTTP/1.1");
+    }
+
+    /// One line that is no log does not stand in the way, most of them do.
+    #[test]
+    fn infer_needs_most_lines_to_fit() {
+        let mut s = vec!["--- Application starting ---"];
+        s.extend([
+            "2024-01-15 14:23:01 INFO Server started on port 8080",
+            "2024-01-15 14:23:02 DEBUG Loading configuration",
+            "2024-01-15 14:23:03 WARN Memory above threshold",
+            "2024-01-15 14:23:04 ERROR Connection refused",
+            "2024-01-15 14:23:05 INFO Request handled OK",
+            "2024-01-15 14:23:06 DEBUG Processing complete",
+            "2024-01-15 14:23:07 INFO Shutdown initiated",
+        ]);
+        assert_eq!(infer_log_pattern(&s).unwrap().column_names(), ["timestamp", "level", "message"]);
+        assert_eq!(inferred(&s, s[1], "message"), "Server started on port 8080");
+        let noise = ["2024-01-15 14:23:01 INFO msg1", "random noise alpha", "random noise beta", "random noise gamma", "random noise delta"];
+        assert!(infer_log_pattern(&noise).is_none());
+    }
+
+    /// What `infer_log_pattern` calls each kind of token.
+    #[test]
+    fn infer_names_each_kind_of_token() {
+        let names = |lines: &[&str]| infer_log_pattern(lines).map(|f| f.column_names()).unwrap_or_default();
+        let a = [
+            "<34> 2024-01-15 #101 GET /api/users 12ms user=bob 200 done here",
+            "<35> 2024-01-16 #102 POST /api/data 7ms user=amy 201 made it",
+            "<36> 2024-01-17 #103 GET /api/x 150ms user=cy 404 not there",
+        ];
+        assert_eq!(names(&a), ["priority", "date", "pid", "method", "path", "duration", "user", "status", "message"]);
+        assert_eq!(inferred(&a, a[2], "duration"), "150ms");
+        assert_eq!(inferred(&a, a[2], "user"), "cy");
+        let b = [
+            "14:23:01 [web] [INFO] [worker-1] com.app.Main started up fine",
+            "14:23:02 [db] [WARN] [worker-2] com.app.Db slow query seen",
+            "14:23:03 [web] [ERROR] [worker-1] com.app.Net gave up now",
+        ];
+        assert_eq!(names(&b), ["time", "tag", "level", "thread", "logger", "message"]);
+        assert_eq!(inferred(&b, b[1], "tag"), "db");
+        let c = ["I 12345 7 started the job", "W 12346 12 job is slow", "E 12347 3 job failed"];
+        assert_eq!(names(&c), ["severity", "number1", "number2", "message"]);
+        assert_eq!(inferred(&c, c[1], "number2"), "12");
     }
 
     #[test]

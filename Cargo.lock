@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "nless"
-version = "2.0.0-rc.1"
+version = "2.0.0-rc.2"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1011,6 +1011,7 @@ dependencies = [
  "ratatui",
  "rayon",
  "regex",
+ "regex-syntax",
  "rusqlite",
  "serde",
  "serde_json",

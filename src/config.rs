@@ -36,6 +36,15 @@ pub fn config_dir() -> PathBuf {
     if let Some(d) = TEST_CONFIG_DIR.with(|d| d.borrow().clone()) {
         return d;
     }
+    // never the settings and formats of whoever runs the tests
+    #[cfg(test)]
+    return PathBuf::from("/nonexistent/nless-tests");
+    #[cfg(not(test))]
+    home_config_dir()
+}
+
+#[cfg(not(test))]
+fn home_config_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     home.join(".config").join("nless")
 }
