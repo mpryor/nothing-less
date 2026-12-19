@@ -503,6 +503,15 @@ When the first line is a row like the ones under it, nless keeps it as a row and
 
 nless only does this when the first line gives it away: it holds a value that could not name a column (a size, a path, a timestamp) in a column of such values, or a word that nearly every line has in the same place. A first line of plain words over plain words is taken as the header, as before.
 
+When nless reads the first line wrongly, say which it is. On the command line, `--no-header` makes the first line a row and `--header` makes it the header, in the TUI and with `--no-tui`:
+
+```bash
+nless --no-header names.csv
+cut -d, -f1,3 names.csv | nless --no-tui --no-header -s col1=asc
+```
+
+In the TUI, press `^` to read the first line the other way, and again to go back (`:header` and `:noheader` say which). The choice stays when you change the delimiter, and a saved session or recipe keeps it.
+
 ---
 
 ## 9. Live Streaming

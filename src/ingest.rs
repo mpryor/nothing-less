@@ -50,6 +50,9 @@ pub struct Parse {
     pub mismatch_warned: bool,
     /// The line the column names came from.
     pub header: Option<u32>,
+    /// What the user said of that line: a header (`true`) or a row; `None`
+    /// leaves it to be found ([`without_header`]).
+    pub header_given: Option<bool>,
     /// Lines before the header that were left out.
     pub preamble: Vec<u32>,
     /// The first stream line this tab reads.
@@ -216,6 +219,27 @@ pub fn without_header<'a>(sp: &Splitter, line: &str, below: impl Iterator<Item =
     crate::delimiter::first_is_a_row(&data_splitter(named, first.len()), &first, below)
 }
 
+/// Whether the line is a row: as the user said of it, or as found.  Says so
+/// when it was found.
+fn first_line_is_a_row<'a>(
+    given: Option<bool>,
+    sp: &Splitter,
+    line: &str,
+    below: impl Iterator<Item = &'a str>,
+    notes: &mut Notes,
+) -> bool {
+    match given {
+        Some(header) => !header && !headerless(&sp.delim),
+        None => {
+            let row = without_header(sp, line, below);
+            if row {
+                notes.info.push(NO_HEADER.into());
+            }
+            row
+        }
+    }
+}
+
 /// What the tab says when its table has no header.
 pub const NO_HEADER: &str = "No header found: the first line is a row, the columns are numbered";
 
@@ -251,6 +275,7 @@ pub fn setup(
     let batch: Vec<&str> = (p.start..lines.len()).map(|i| lines.get(i)).collect();
     let mut sample = sample_lines(&batch, FIRST_BATCH_LINES);
     let mut title = 0;
+    p.header_given = p.header_given.or(opts.and_then(|o| o.header));
 
     // 1. delimiter
     let mut sp = match forced {
@@ -323,10 +348,8 @@ pub fn setup(
 
     // 4. the first row
     let header_line = data.lines.get(first).to_string();
-    sp.headless = without_header(&sp, &header_line, batch.iter().skip(first - p.start + 1).copied());
-    if sp.headless {
-        notes.info.push(NO_HEADER.into());
-    }
+    let below = batch.iter().skip(first - p.start + 1).copied();
+    sp.headless = first_line_is_a_row(p.header_given, &sp, &header_line, below, notes);
     let names = first_line_columns(&sp, &header_line);
     p.header = Some(first as u32);
     let data_from = if no_header(&sp) { first } else { first + 1 };
@@ -733,10 +756,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
             p.preamble.extend_from_slice(&cands[..k]);
             header = cands[k];
             let under = cands[k + 1..].iter().map(|&i| lines.get(i as usize));
-            sp.headless = without_header(&sp, lines.get(header as usize), under);
-            if sp.headless {
-                notes.info.push(NO_HEADER.into());
-            }
+            sp.headless = first_line_is_a_row(p.header_given, &sp, lines.get(header as usize), under, notes);
             names = first_line_columns(&sp, lines.get(header as usize));
             plan = cands.split_off(if sp.headless { k } else { k + 1 });
         }

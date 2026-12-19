@@ -189,7 +189,11 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
             };
             sp.measure(&sample);
             // a first line that is a row like the rest: the columns are numbered
-            if header_idx.is_some() && crate::delimiter::first_is_a_row(&sp, &header, lines[start..].iter().copied()) {
+            let row = |sp: &Splitter| match opts.header {
+                Some(header) => !header,
+                None => crate::delimiter::first_is_a_row(sp, &header, lines[start..].iter().copied()),
+            };
+            if header_idx.is_some() && row(&sp) {
                 sp.headless = true;
                 names = (1..=names.len()).map(|i| format!("col{i}")).collect();
                 start -= 1;

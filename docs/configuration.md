@@ -224,6 +224,7 @@ mkdir -p ~/.config/nless/keymaps
 | `app.delimiter` | `D` | Change delimiter |
 | `app.column_delimiter` | `d` | Split column |
 | `app.detect_log_format` | `P` | Choose format or delimiter |
+| `app.toggle_header` | `^` | First line: header or row |
 | `app.json_header` | `J` | Extract JSON key |
 
 #### Buffers & Groups

@@ -314,6 +314,7 @@ A recipe describes one view built from one input. `:recipe` refuses, and lists w
 | `D` | Swap the delimiter on the fly (common delimiters, regex with named capture groups, `raw`, `json`, or `  ` for double-space aligned output like kubectl) |
 | `d` | Split a column into more columns using a columnar delimiter (`json`, `kv` for key=value pairs, regex with named capture groups, or any string). After splitting, a naming wizard prompts you to rename each new column. |
 | `P` | Auto-detect a known log format (syslog, Apache, Spring Boot, etc.) and apply it as a regex delimiter |
+| `^` | Read the first line the other way: as a row, with the columns numbered `col1`, `col2`, …, or as the header. The choice stays when the delimiter changes |
 
 ## JSON
 
@@ -378,6 +379,8 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `set theme <name>` | | Switch theme |
 | `set keymap <name>` | | Switch keymap |
 | `delim <d>` | `delimiter` | Change delimiter |
+| `header` | | Read the first line as the header |
+| `noheader` | | Read the first line as a row, with the columns numbered |
 | `:<number>` | | Jump to line number |
 | `:<number>%` | | Jump to percentage of file (e.g. `:50%` jumps to the middle) |
 | `mark <a-z>` | | Set a mark at the current row |
@@ -542,6 +545,7 @@ The menu bar provides mouse-driven access to all major actions. Click a menu lab
 | Undo column split |
 | Extract JSON key |
 | Choose format or delimiter |
+| First line: header or row |
 | Time window |
 
 ### Search

@@ -68,6 +68,7 @@ pub const DEFAULTS: &[(&str, &str, &str)] = &[
     ("app.time_window", "@", "Time window / timestamp conversion"),
     ("app.toggle_arrival", "A", "Toggle arrival timestamp column"),
     ("app.detect_log_format", "P", "Choose format or delimiter"),
+    ("app.toggle_header", "^", "First line: header or row"),
     ("app.add_highlight", "plus", "Add regex highlight"),
     ("app.navigate_highlight", "minus", "Navigate highlight"),
     ("app.session_menu", "S", "Sessions"),

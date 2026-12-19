@@ -355,6 +355,7 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
             (Some("app.delimiter"), "D", "Change delimiter"),
             (Some("app.column_delimiter"), "d", "Split column"),
             (Some("app.detect_log_format"), "P", "Choose format or delimiter"),
+            (Some("app.toggle_header"), "^", "First line: header or row (columns numbered)"),
         ],
     ),
     ("JSON", &[(Some("app.json_header"), "J", "Extract JSON key")]),

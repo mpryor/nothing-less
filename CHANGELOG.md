@@ -22,6 +22,7 @@ sessions, views and recipes are the same as before.
 - detect HAProxy HTTP, HTTPS and TCP logs
 - list the delimiters for `D` sorted by confidence, as `P` does, with those typed before and `json`
 - keep the first line as a row when a table has no header (`mount`, `du -sh *`, `wc -l *`, `ls -l`, `/proc/meminfo`, a file of numbers): the columns are named `col1`, `col2`, … and a notice says so, where the first row used to be taken for the header. A first line of plain words over plain words is still the header
+- say what the first line is when nless reads it wrongly: `--header` and `--no-header` on the command line (in the TUI and with `--no-tui`), `^` in the TUI to read it the other way, and `:header` / `:noheader`. The choice stays when the delimiter changes; sessions and recipes record how the first line was read, and those saved before read it as the header it was then
 
 ### Fix
 

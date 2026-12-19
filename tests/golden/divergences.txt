@@ -36,7 +36,7 @@ preview_format: the highlighted format in the P list is shown on the data; Pytho
 preview_csv: the highlighted delimiter in the P list is shown on the data; Python had no preview
 load_apache: access logs with the same number of words in every line are now detected, not split on spaces
 load_nginx: access logs with the same number of words in every line are now detected, not split on spaces
-help: lists the left and right arrow keys, which Python does not bind
+help: lists the left and right arrow keys, which Python does not bind, and `^` (first line: header or row), further down: the scrollbar is shorter
 load_preamble: a table under title lines is detected; Python showed the file raw
 preamble: a table under title lines is detected; Python printed the file as it was
 load_ps: Python reads plain ps output as two columns and skips most rows, as it counts an indent as a split

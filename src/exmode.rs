@@ -39,6 +39,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("quit!", "quit!"),
     ("delim", "delim"),
     ("delimiter", "delim"),
+    ("header", "header"),
+    ("noheader", "noheader"),
     ("set", "set"),
     ("help", "help"),
     ("clear", "clear"),
@@ -215,6 +217,10 @@ fn dispatch(app: &mut App, text: &str) -> bool {
             } else {
                 actions::do_switch(app, args);
             }
+            true
+        }
+        "header" | "noheader" => {
+            actions::set_header(app, cmd == "header");
             true
         }
         "set" => {

@@ -75,6 +75,8 @@ pub struct BufferState {
     pub delimiter: Option<String>,
     pub delimiter_regex: Option<String>,
     pub delimiter_name: Option<String>,
+    /// The first line is a row, not the header (found so, or said so).
+    pub no_header: bool,
     pub raw_mode: bool,
     pub sort_column: Option<String>,
     pub sort_reverse: bool,
@@ -223,7 +225,7 @@ pub(crate) fn state_to_value(s: &BufferState) -> Value {
     for (k, v) in &s.marks {
         marks.insert(k.clone(), Value::from(*v));
     }
-    json!({
+    let mut v = json!({
         "delimiter": opt(&s.delimiter),
         "delimiter_regex": opt(&s.delimiter_regex),
         "delimiter_name": opt(&s.delimiter_name),
@@ -245,7 +247,12 @@ pub(crate) fn state_to_value(s: &BufferState) -> Value {
         "source_labels": s.source_labels,
         "marks": Value::Object(marks),
         "aggregates": s.aggregates,
-    })
+    });
+    // written only when so: a table with a header is saved as Python saves it
+    if s.no_header {
+        v["no_header"] = Value::Bool(true);
+    }
+    v
 }
 
 pub fn session_to_value(s: &Session) -> Value {
@@ -427,6 +434,7 @@ pub fn state_from_value(v: &Value) -> Result<BufferState, String> {
         delimiter: get_str(b, "delimiter"),
         delimiter_regex: get_str(b, "delimiter_regex"),
         delimiter_name: get_str(b, "delimiter_name"),
+        no_header: get_bool(b, "no_header", false),
         raw_mode: get_bool(b, "raw_mode", false),
         sort_column: get_str(b, "sort_column"),
         sort_reverse: get_bool(b, "sort_reverse", false),
@@ -702,6 +710,7 @@ pub fn capture_tab(t: &Tab, d: &Data, merged: bool) -> BufferState {
         cursor_row: t.row as i64,
         cursor_column: t.col as i64,
         delimiter_name: t.parse.name.clone(),
+        no_header: t.parse.splitter.as_ref().is_some_and(|sp| sp.headless),
         raw_mode: t.parse.raw_mode(),
         ..Default::default()
     };
@@ -920,8 +929,16 @@ fn exact_resolver(names: &HashSet<String>) -> impl Fn(&str) -> Option<String> + 
 pub fn apply_state(t: &mut Tab, d: &mut Data, s: &BufferState, notes: &mut Notes) -> Vec<String> {
     let mut skipped = vec![];
 
-    // 1. delimiter
-    if !delimiters_match(t, s) {
+    // 1. delimiter, and the first line as it was read: a session from
+    // before a table could be found to have no header had one
+    let header_line = s.delimiter.as_deref().is_some_and(|d| !matches!(d, "" | "raw" | "json"))
+        && s.delimiter_regex.as_deref().is_none_or(str::is_empty)
+        && !s.raw_mode;
+    let header_differs = header_line && t.parse.splitter.as_ref().is_some_and(|sp| sp.headless != s.no_header);
+    if !delimiters_match(t, s) || header_differs {
+        if header_line {
+            t.parse.header_given = Some(!s.no_header);
+        }
         let input = s
             .delimiter_regex
             .clone()

@@ -1505,6 +1505,142 @@ fn the_first_row_of_a_table_without_a_header_is_data() {
     assert_eq!(String::from_utf8(out).unwrap().lines().collect::<Vec<_>>(), ["col1,col2", "1,a", "2,b", "3,c"]);
 }
 
+const NAMED: &str = "name,age\nAlice,30\nBob,25\nCy,41";
+const BARE: &str = "3,c\n1,a\n2,b\n1,a";
+
+/// `--header` and `--no-header` are taken at their word, whatever the lines
+/// look like, in the TUI and in `--no-tui`; and nothing is said of what
+/// was not found but given.
+#[test]
+fn the_first_line_is_what_it_is_said_to_be() {
+    // (lines, flag, columns, rows, first row)
+    let said: [(&str, &str, [&str; 2], usize, [&str; 2]); 4] = [
+        (NAMED, "--no-header", ["col1", "col2"], 4, ["name", "age"]),
+        (NAMED, "--header", ["name", "age"], 3, ["Alice", "30"]),
+        (BARE, "--no-header", ["col1", "col2"], 4, ["3", "c"]),
+        (BARE, "--header", ["3", "c"], 3, ["1", "a"]),
+    ];
+    for (text, flag, columns, rows, first) in said {
+        let text = lines(text);
+        let l = open(&[flag], &[&text]);
+        let s = seen(&l);
+        assert_eq!((s.columns.clone(), s.rows.len(), s.rows[0].clone()), (row(&columns), rows, row(&first)), "{flag}");
+        assert!(!notices(&l).iter().any(|n| n == crate::ingest::NO_HEADER), "{flag}: {:?}", notices(&l));
+        // in pieces, and with the delimiter given too
+        for args in [&[flag][..], &[flag, "-d", ","]] {
+            let l = open(args, &[&text[..2], &text[2..]]);
+            assert_eq!(seen(&l), s, "{args:?}");
+        }
+        let mut out = vec![];
+        assert!(crate::batch::run_inner(&options(&["--no-tui", flag]), &text, &mut out).is_ok());
+        let out = String::from_utf8(out).unwrap();
+        let mut expected = vec![columns.join(",")];
+        expected.extend(s.rows.iter().map(|r| r.join(",")));
+        assert_eq!(out.lines().collect::<Vec<_>>(), expected, "--no-tui {flag}");
+    }
+    // a table read by its header, with the header as a row
+    let ps = lines("PID  NAME      STATE\n1    systemd   running\n22   sshd      running\n333  cron      sleeping");
+    let headed = seen(&open(&[], &[&ps]));
+    let l = open(&["--no-header"], &[&ps]);
+    let s = seen(&l);
+    assert_eq!(s.columns, ["col1", "col2", "col3"]);
+    assert_eq!(s.rows[0], ["PID", "NAME", "STATE"]);
+    assert_eq!(s.rows[1..], headed.rows);
+    // lines with no header line are read as they are
+    for flag in ["--header", "--no-header"] {
+        let json = lines("{\"a\": 1}\n{\"a\": 2}");
+        assert_eq!(seen(&open(&[flag], &[&json])), seen(&open(&[], &[&json])), "{flag}");
+        assert_eq!(seen(&open(&[flag, "--raw"], &[&json])).rows.len(), 2, "{flag}");
+    }
+    use clap::Parser;
+    assert!(crate::cli::Args::try_parse_from(["nless", "--header", "--no-header"]).is_err());
+}
+
+/// `^` reads the first line the other way, and back; the choice stays when
+/// the delimiter is changed, and every line is in the table or its header.
+#[test]
+fn the_first_line_can_be_read_the_other_way() {
+    for (text, found) in [(NAMED, true), (BARE, false)] {
+        let text = lines(text);
+        let mut l = open(&[], &[&text]);
+        let before = seen(&l);
+        assert_eq!(before.columns[0] != "col1", found);
+        keys(&mut l, "^");
+        let other = seen(&l);
+        assert_eq!(other.columns[0] != "col1", !found, "{other:?}");
+        assert_eq!(other.rows.len() + usize::from(!found), text.len());
+        assert_eq!(other, seen(&open(&[if found { "--no-header" } else { "--header" }], &[&text])));
+        // it stays through other delimiters
+        for d in ["raw", ","] {
+            do_switch(&mut l.app, d);
+        }
+        assert_eq!(seen(&l), other);
+        keys(&mut l, "^");
+        assert_eq!(seen(&l), before);
+        do_switch(&mut l.app, "raw");
+        do_switch(&mut l.app, ",");
+        assert_eq!(seen(&l), before);
+    }
+    // the ex commands say which; saying what it is already changes nothing
+    let mut l = open(&[], &[&lines(NAMED)]);
+    keys(&mut l, "| A l i c e enter");
+    crate::exmode::submit(&mut l.app, "header");
+    assert_eq!((seen(&l).columns, seen(&l).rows.len()), (row(&["name", "age"]), 1), "the filter is kept");
+    crate::exmode::submit(&mut l.app, "noheader");
+    assert_eq!((seen(&l).columns, seen(&l).rows.len()), (row(&["col1", "col2"]), 4));
+    crate::exmode::submit(&mut l.app, "header");
+    assert_eq!(seen(&l), seen(&open(&[], &[&lines(NAMED)])));
+    // lines with no header line say so and stay as they are
+    let mut l = open(&["--raw"], &[&lines(NAMED)]);
+    let before = seen(&l);
+    keys(&mut l, "^");
+    assert_eq!(seen(&l), before);
+    assert!(notices(&l).iter().any(|n| n.contains("no header line")), "{:?}", notices(&l));
+}
+
+/// A session saved before a table could be found to have no header reads
+/// the first line as the header it was then; one saved since reads it as
+/// it was read, found or said.
+#[test]
+fn a_saved_tab_keeps_its_reading_of_the_first_line() {
+    let apply = |l: &mut Live, state: &crate::sessions::BufferState| {
+        let g = l.app.cur_group;
+        let ti = l.app.groups[g].cur;
+        crate::sessions::apply_to(&mut l.app, g, ti, state)
+    };
+    let saved = |l: &Live| {
+        let t = l.app.cur_tab().unwrap();
+        let v = crate::sessions::state_to_value(&crate::sessions::capture_tab(t, l.app.data_of(t), false));
+        crate::sessions::state_from_value(&v).unwrap()
+    };
+    let bare = lines(BARE);
+    // an old session: no word of the header, and a sort on a column named by the first row
+    let mut old = saved(&open(&["--header"], &[&bare]));
+    assert!(!old.no_header);
+    old.sort_column = Some("3".into());
+    let v = crate::sessions::state_to_value(&old);
+    assert!(v.get("no_header").is_none(), "a table with a header is saved as it always was");
+    let old = crate::sessions::state_from_value(&v).unwrap();
+    let mut l = open(&[], &[&bare]);
+    assert_eq!(seen(&l).columns, ["col1", "col2"]);
+    assert_eq!(apply(&mut l, &old), Vec::<String>::new());
+    assert_eq!(seen(&l).columns, ["3", "c"]);
+    assert_eq!(seen(&l).rows, [row(&["1", "a"]), row(&["1", "a"]), row(&["2", "b"])]);
+    // a header said to be a row, saved and opened again
+    let named = lines(NAMED);
+    let was = open(&["--no-header"], &[&named]);
+    let state = saved(&was);
+    assert!(state.no_header);
+    for from in ["", "raw", ";"] {
+        let mut l = open(&[], &[&named]);
+        if !from.is_empty() {
+            do_switch(&mut l.app, from);
+        }
+        assert_eq!(apply(&mut l, &state), Vec::<String>::new(), "from {from:?}");
+        assert_eq!(seen(&l), seen(&was), "from {from:?}");
+    }
+}
+
 /// What was asked of the old columns means nothing for the new ones.
 #[test]
 fn a_switch_clears_the_sort_the_search_and_the_filters() {

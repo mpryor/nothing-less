@@ -211,6 +211,7 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         }
         "json_header" => json_header(app),
         "detect_log_format" => crate::layout::choose(app),
+        "toggle_header" => toggle_header(app),
 
         // ---- output
         "write_to_file" => app.open_prompt_with(
@@ -1216,6 +1217,34 @@ pub fn do_switch(app: &mut App, value: &str) {
         }
     }
     app_notes(app, notes);
+}
+
+/// Read the first line as the header, or as a row with the columns
+/// numbered, whatever was found of it.  The choice stays through a change
+/// of delimiter.
+pub fn set_header(app: &mut App, header: bool) {
+    let Some(sp) = app.cur_tab().and_then(|t| t.parse.splitter.clone()) else { return };
+    if ingest::headerless(&sp.delim) {
+        let what = match sp.delim {
+            Delimiter::Raw => "Raw lines have",
+            Delimiter::Json => "JSON lines have",
+            _ => "A log format or regex has",
+        };
+        app.notify(format!("{what} no header line: every line is a row"), Severity::Warning);
+        return;
+    }
+    with_tab(app, |t| t.parse.header_given = Some(header));
+    if sp.headless == header {
+        do_switch(app, &crate::control::delimiter_value(&sp.delim));
+    }
+    let said = if header { "The first line is the header" } else { "The first line is a row: the columns are numbered" };
+    app.notify(said, Severity::Info);
+}
+
+/// The other reading of the first line from the one it has now.
+fn toggle_header(app: &mut App) {
+    let Some(row) = app.cur_tab().and_then(|t| t.parse.splitter.as_ref()).map(|sp| sp.headless) else { return };
+    set_header(app, row);
 }
 
 fn app_notes(app: &mut App, n: ingest::Notes) {
