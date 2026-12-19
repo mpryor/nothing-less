@@ -838,6 +838,29 @@ mod streaming {
         assert!(p.input.description(0).unwrap().contains('%'));
     }
 
+    #[test]
+    fn a_table_under_title_lines_is_detected() {
+        let open = |lines: &[&str]| {
+            let mut l = live(&[]);
+            l.feed(lines);
+            let t = l.app.cur_tab().unwrap();
+            let b = t.buf.as_ref().unwrap();
+            (t.parse.delimiter().unwrap().display().to_string(), b.len(), t.parse.preamble.len())
+        };
+        let space2 = |n| [vec!["Title"; n], vec!["jas  hia  hii"; 37]].concat();
+        let plus = Delimiter::DoubleSpace.display().to_string();
+        assert_eq!(open(&space2(5)), (plus.clone(), 36, 5));
+        assert_eq!(open(&space2(40)), (plus, 36, 40));
+        assert_eq!(open(&["Report", "", "a,b,c", "1,2,3", "4,5,6"]), ("csv".into(), 2, 2));
+        // text and code are not tables
+        for text in [
+            &["Title", "one two three", "four five", "six seven eight nine", "ten"][..],
+            &["fn main() {", "let a = 1;", "let b = 2;", "let c = 3;", "}"],
+        ] {
+            assert_eq!(open(text).0, "raw", "{text:?}");
+        }
+    }
+
     /// Title lines do not name the columns when a raw tab is split, and none
     /// of the lines is lost on the way back.
     #[test]

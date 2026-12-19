@@ -53,6 +53,18 @@ fn sample(s: Source<'_>) -> Vec<&str> {
     (0..BLOCKS).flat_map(|b| { let s = b * (n - size) / (BLOCKS - 1); s..s + size }).map(at).collect()
 }
 
+/// The delimiter as a file is opened with it, and the lines to rate: without
+/// the title lines, if it is a table under some.
+fn infer(mut lines: Vec<&str>) -> (Vec<&str>, Delimiter) {
+    match delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15)) {
+        Delimiter::Raw => match ingest::table_below_title(&lines) {
+            Some((d, k)) => (lines.split_off(k), d),
+            None => (lines, Delimiter::Raw),
+        },
+        d => (lines, d),
+    }
+}
+
 /// How far a match of a format can be trusted, 0 to 1: less for the kinds
 /// that match by accident.
 fn format_kind(f: &lf::LogFormat, saved: bool) -> f64 {
@@ -119,8 +131,7 @@ fn rated_delimiters(src: Source, lines: &[&str], inferred: &Delimiter) -> Vec<(&
 /// description), sorted by confidence.
 pub fn line_delimiters(app: &App, history: &[String]) -> Vec<(String, String)> {
     let Some((t, src)) = app.cur_tab().and_then(|t| Some((t, crate::joined::source(app, t)?))) else { return vec![] };
-    let lines = sample(src);
-    let inferred = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
+    let (lines, inferred) = infer(sample(src));
     let rated = rated_delimiters(src, &lines, &inferred);
     let mut seen: std::collections::HashSet<String> = rated.iter().map(|(_, d, _)| d.label()).collect();
 
@@ -217,7 +228,7 @@ fn short_list(names: &[String]) -> String {
 pub fn choose(app: &mut App) {
     let Some(t) = app.cur_tab() else { return };
     let Some(src) = crate::joined::source(app, t) else { return };
-    let lines = sample(src);
+    let (lines, inferred) = infer(sample(src));
     if lines.is_empty() {
         app.notify("No data to analyze", Severity::Warning);
         return;
@@ -225,7 +236,6 @@ pub fn choose(app: &mut App) {
     let current = t.parse.delimiter().map(|d| d.label()).unwrap_or_default();
     let unsaved = format!("{}\u{0}{current}", lf::AUTO_DETECTED);
     let unnamed = t.parse.name.is_none();
-    let inferred = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
 
     // (confidence, columns, label, pattern, value)
     let mut all: Vec<(f64, usize, String, String, String)> = vec![];

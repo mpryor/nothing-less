@@ -222,7 +222,8 @@ pub fn setup(
 ) -> Result<Buffer, String> {
     let lines = &data.lines;
     let batch: Vec<&str> = (p.start..lines.len()).map(|i| lines.get(i)).collect();
-    let sample = sample_lines(&batch, FIRST_BATCH_LINES);
+    let mut sample = sample_lines(&batch, FIRST_BATCH_LINES);
+    let mut title = 0;
 
     // 1. delimiter
     let mut sp = match forced {
@@ -232,7 +233,13 @@ pub fn setup(
         }
         None => {
             p.inferred = true;
-            let d = infer_delimiter(&sample);
+            let mut d = infer_delimiter(&sample);
+            if matches!(d, Delimiter::Raw) {
+                if let Some((below, k)) = table_below_title(&batch) {
+                    (d, title) = (below, k);
+                    sample = sample_lines(&batch[k..], FIRST_BATCH_LINES);
+                }
+            }
             let mut sp = Splitter::new(d);
             if sp.delim.is_space() {
                 let (pos, mf) = detect_space_splitting_strategy(&sample, &sp.delim);
@@ -275,13 +282,20 @@ pub fn setup(
     // 3. preamble
     let mut first = p.start;
     if p.inferred && !headerless(&sp.delim) {
-        let n = if sp.column_positions.is_some() {
-            find_preamble_end(&batch)
-        } else {
-            find_header_index(&batch, &sp.delim, sp.max_fields)
-        };
+        let n = title
+            + if sp.column_positions.is_some() {
+                find_preamble_end(&batch[title..])
+            } else {
+                find_header_index(&batch[title..], &sp.delim, sp.max_fields)
+            };
         p.preamble = (p.start..p.start + n).map(|i| i as u32).collect();
         first += n;
+    }
+
+    if title > 0 && !p.preamble.is_empty() {
+        let n = p.preamble.len();
+        let s = if n == 1 { "" } else { "s" };
+        notes.info.push(format!("{n} line{s} above the table left out (press ~ to view)"));
     }
 
     // 4. the first row
@@ -482,6 +496,30 @@ fn warn_mismatch_once(p: &mut Parse, count: usize, notes: &mut Notes) {
     ));
 }
 
+/// The delimiter of a table under title lines, and how many of those there
+/// are.  `infer_delimiter` takes lines for text when the first one does not
+/// split; here the rest must be a plain table: at least three rows looked at,
+/// all of the same three or more columns.
+pub fn table_below_title(lines: &[&str]) -> Option<(Delimiter, usize)> {
+    let delims = [",", "\t", "|", ";"].map(|d| Delimiter::Str(d.into()));
+    delims.into_iter().chain([Delimiter::DoubleSpace, Delimiter::Space]).find_map(|d| {
+        let sp = Splitter::new(d.clone());
+        let width = |l: &str| sp.split(l).map_or(0, |c| c.len());
+        let k = lines.iter().take(200).position(|l| width(l) > 1).filter(|&k| k > 0)?;
+        let below = &lines[k..];
+        let sample = sample_lines(below, FIRST_BATCH_LINES);
+        let rows: Vec<&str> = below[..below.len().min(FIRST_BATCH_LINES)]
+            .iter()
+            .chain(&sample)
+            .copied()
+            .filter(|l| !py_strip(l).is_empty())
+            .collect();
+        let n = width(rows[0]);
+        let plain = n >= 3 && below.len() >= 3 && rows.iter().all(|l| width(l) == n);
+        (plain && infer_delimiter(&sample).label() == d.label()).then_some((d, k))
+    })
+}
+
 /// How many lines stand above a table: those `d` does not split, when it
 /// splits most of the lines below them alike.
 fn title_lines(ids: &[u32], lines: &crate::store::Lines, d: &Delimiter) -> usize {
@@ -517,6 +555,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
     let repeat = t.repeat_header.clone();
     let prev_headerless = headerless(&old.delim);
     let mut header = p.header?;
+    let above = p.preamble.clone();
 
     // restore the preamble to the front
     if !p.preamble.is_empty() {
@@ -564,6 +603,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
             });
             let Some(k) = found else {
                 notes.errors.push("Failed to parse JSON logs: no valid JSON found".into());
+                p.preamble = above;
                 return None;
             };
             p.preamble.extend_from_slice(&cands[..k]);

@@ -101,10 +101,19 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
     };
     let lines: Vec<&str> = raw_lines.iter().map(|l| crate::pyfmt::py_rstrip_chars(l, &['\n', '\r'])).collect();
     let lines = &lines[..];
-    let sample: Vec<&str> = lines.iter().take(20).copied().collect();
+    let mut sample: Vec<&str> = lines.iter().take(20).copied().collect();
+    let mut title = 0;
     let delim = match &opts.delimiter {
         Some(d) => Delimiter::from_name(d).map_err(|e| Fatal(format!("nless: bad delimiter {d:?}: {e}")))?,
-        None => infer_delimiter(&sample),
+        None => match (infer_delimiter(&sample), crate::ingest::table_below_title(lines)) {
+            (Delimiter::Raw, Some((d, k))) => {
+                title = k;
+                eprintln!("nless: {k} line{} above the table left out", if k == 1 { "" } else { "s" });
+                sample = lines[k..].iter().take(20).copied().collect();
+                d
+            }
+            (d, _) => d,
+        },
     };
     if matches!(delim, Delimiter::Raw) {
         return echo(raw_lines, w);
@@ -134,7 +143,7 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
                 (None, n)
             } else {
                 let (positions, max_fields) = detect_space_splitting_strategy(&sample, &delim);
-                let idx = if positions.is_some() {
+                let idx = title + if positions.is_some() {
                     find_preamble_end(&sample)
                 } else {
                     find_header_index(&sample, &delim, max_fields)
