@@ -26,6 +26,9 @@ sessions, views and recipes are the same as before.
 
 - detect columns separated by two or more spaces as such (`space+`) also when a single space would split the first lines alike, so a value with a space further down stays in one cell
 - detect a table under title lines that do not split, instead of opening it as `raw`
+- read a table under a title of several words (`Active Internet connections (only servers)`) with its own header, instead of taking the title for the header
+- read a `space` table the same when the delimiter is given with `-d` or chosen with `D` as when it is inferred: going to another delimiter and back no longer loses rows or splits `Mounted on` in two
+- rate `space` in the `D` list by the columns the table is read with
 - read plain `ps` output with all its rows and columns, and other indented tables without skipping their rows
 - split `a | b | c` at the pipes, not at the spaces around them
 - keep the title lines above a table when switching to `json` finds no JSON

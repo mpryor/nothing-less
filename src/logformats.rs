@@ -526,6 +526,17 @@ fn keeps_commas(fmt: &LogFormat, sample: &[&str]) -> bool {
 pub fn even_columns(sample: &[&str], d: &Delimiter) -> (f64, usize) {
     let mut sp = crate::delimiter::Splitter::new(d.clone());
     (sp.column_positions, sp.max_fields) = crate::delimiter::detect_space_splitting_strategy(sample, d);
+    if sp.max_fields > 0 && sp.column_positions.is_none() {
+        // under a header the last column takes the rest: as many columns as
+        // it names.  A first line of words is none, or any log would do.
+        let first = sample.iter().find(|l| !py_strip(l).is_empty()).and_then(|l| sp.split(l));
+        if let Some(h) = first.filter(|h| h.iter().enumerate().all(|(i, c)| is_column_name(c, i == 0))) {
+            let distinct = h.iter().collect::<std::collections::HashSet<_>>().len() == h.len();
+            if distinct {
+                sp.max_fields = h.len();
+            }
+        }
+    }
     let mut lines = 0;
     let mut widths = std::collections::BTreeMap::<usize, usize>::new();
     for l in sample.iter().filter(|l| !py_strip(l).is_empty()) {

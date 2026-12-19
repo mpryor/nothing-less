@@ -56,12 +56,10 @@ fn sample(s: Source<'_>) -> Vec<&str> {
 /// The delimiter as a file is opened with it, and the lines to rate: without
 /// the title lines, if it is a table under some.
 fn infer(mut lines: Vec<&str>) -> (Vec<&str>, Delimiter) {
-    match delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15)) {
-        Delimiter::Raw => match ingest::table_below_title(&lines) {
-            Some((d, k)) => (lines.split_off(k), d),
-            None => (lines, Delimiter::Raw),
-        },
-        d => (lines, d),
+    let d = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
+    match ingest::table_below_title(&d, &lines) {
+        Some((below, k)) => (lines.split_off(k), below),
+        None => (lines, d),
     }
 }
 

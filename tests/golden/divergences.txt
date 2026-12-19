@@ -32,7 +32,7 @@ ex_goto_pct: :N scrolls in Python while the prompt still covers 3 rows, so the c
 ex_cols: Python lists type marks as part of the column names
 detect_format: P opens a list of every format and delimiter; Python applied the only match, or listed just the matches
 detect_haproxy: the Python version has no HAProxy format
-preview_format: the highlighted format in the P list is shown on the data; Python had no preview
+preview_format: the highlighted format in the P list is shown on the data; Python had no preview; `space` is previewed as the file would open with it (the notice line above the table, 15 columns)
 preview_csv: the highlighted delimiter in the P list is shown on the data; Python had no preview
 load_apache: access logs with the same number of words in every line are now detected, not split on spaces
 load_nginx: access logs with the same number of words in every line are now detected, not split on spaces
@@ -43,3 +43,4 @@ load_ps: Python reads plain ps output as two columns and skips most rows, as it 
 delim_space: as load_ps: Python starts with two rows skipped
 ps_cols: as load_ps
 ps_sort_cpu: as load_ps: the columns in the message
+preamble2: Python takes the title line for the header (Some, tool, v1.2 output) and leaves the ==== line out as a bad row

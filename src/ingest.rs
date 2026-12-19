@@ -234,21 +234,16 @@ pub fn setup(
         None => {
             p.inferred = true;
             let mut d = infer_delimiter(&sample);
-            if matches!(d, Delimiter::Raw) {
-                if let Some((below, k)) = table_below_title(&batch) {
-                    (d, title) = (below, k);
-                    sample = sample_lines(&batch[k..], FIRST_BATCH_LINES);
-                }
+            if let Some((below, k)) = table_below_title(&d, &batch) {
+                (d, title) = (below, k);
+                sample = sample_lines(&batch[k..], FIRST_BATCH_LINES);
             }
-            let mut sp = Splitter::new(d);
-            if sp.delim.is_space() {
-                let (pos, mf) = detect_space_splitting_strategy(&sample, &sp.delim);
-                sp.column_positions = pos;
-                sp.max_fields = mf;
-            }
-            sp
+            Splitter::new(d)
         }
     };
+    // columns by where they start, or a last one that takes the rest: for
+    // spaces that were asked for too, as `--no-tui` reads them
+    (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &sp.delim);
 
     // 2. log formats
     if p.inferred
@@ -500,24 +495,48 @@ fn warn_mismatch_once(p: &mut Parse, count: usize, notes: &mut Notes) {
 /// are.  `infer_delimiter` takes lines for text when the first one does not
 /// split; here the rest must be a plain table: at least three rows looked at,
 /// all of the same three or more columns.
-pub fn table_below_title(lines: &[&str]) -> Option<(Delimiter, usize)> {
-    let delims = [",", "\t", "|", ";"].map(|d| Delimiter::Str(d.into()));
-    delims.into_iter().chain([Delimiter::DoubleSpace, Delimiter::Space]).find_map(|d| {
-        let sp = Splitter::new(d.clone());
-        let width = |l: &str| sp.split(l).map_or(0, |c| c.len());
-        let k = lines.iter().take(200).position(|l| width(l) > 1).filter(|&k| k > 0)?;
-        let below = &lines[k..];
-        let sample = sample_lines(below, FIRST_BATCH_LINES);
-        let rows: Vec<&str> = below[..below.len().min(FIRST_BATCH_LINES)]
-            .iter()
-            .chain(&sample)
-            .copied()
-            .filter(|l| !py_strip(l).is_empty())
-            .collect();
-        let n = width(rows[0]);
-        let plain = n >= 3 && below.len() >= 3 && rows.iter().all(|l| width(l) == n);
-        (plain && infer_delimiter(&sample).label() == d.label()).then_some((d, k))
-    })
+///
+/// A title of several words is no text to `infer_delimiter`: its words split
+/// on spaces, as columns do, and it is taken for the header of a table read
+/// as `space`.  It is a title when the line below it names columns two
+/// spaces apart, and not as many of them as it has words.
+pub fn table_below_title(inferred: &Delimiter, lines: &[&str]) -> Option<(Delimiter, usize)> {
+    match inferred {
+        Delimiter::Raw => {
+            let delims = [",", "\t", "|", ";"].map(|d| Delimiter::Str(d.into()));
+            let mut all = delims.into_iter().chain([Delimiter::DoubleSpace, Delimiter::Space]);
+            all.find_map(|d| plain_table(&d, lines).map(|(k, _)| (d, k)))
+        }
+        Delimiter::Space => {
+            let d = Delimiter::DoubleSpace;
+            let (k, n) = plain_table(&d, lines)?;
+            let below = sample_lines(&lines[k..], FIRST_BATCH_LINES);
+            let named = crate::logformats::header_columns(&below, &d) == Some(n);
+            let words = |l: &&str| crate::delimiter::split_aligned_row(l, 0).len();
+            (named && lines[..k].iter().all(|l| words(l) != n)).then_some((d, k))
+        }
+        _ => None,
+    }
+}
+
+/// Where the lines `d` splits start, if lines it does not split stand above
+/// them, and how many columns they have: at least three rows looked at, all
+/// of the same three or more columns, and `d` what is inferred from them.
+fn plain_table(d: &Delimiter, lines: &[&str]) -> Option<(usize, usize)> {
+    let sp = Splitter::new(d.clone());
+    let width = |l: &str| sp.split(l).map_or(0, |c| c.len());
+    let k = lines.iter().take(200).position(|l| width(l) > 1).filter(|&k| k > 0)?;
+    let below = &lines[k..];
+    let sample = sample_lines(below, FIRST_BATCH_LINES);
+    let rows: Vec<&str> = below[..below.len().min(FIRST_BATCH_LINES)]
+        .iter()
+        .chain(&sample)
+        .copied()
+        .filter(|l| !py_strip(l).is_empty())
+        .collect();
+    let n = width(rows[0]);
+    let plain = n >= 3 && below.len() >= 3 && rows.iter().all(|l| width(l) == n);
+    (plain && infer_delimiter(&sample).label() == d.label()).then_some((k, n))
 }
 
 /// How many lines stand above a table: those `d` does not split, when it
@@ -618,7 +637,19 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
                 cands.insert(0, header);
             }
             // the first line is the header, below any title lines
-            let k = title_lines(&cands, lines, &new);
+            let mut k = title_lines(&cands, lines, &new);
+            if new.is_space() {
+                // spaces are read as they are when a file opens with them,
+                // or going to another delimiter and back would lose rows
+                let below: Vec<&str> = cands[k..].iter().take(200).map(|&i| lines.get(i as usize)).collect();
+                let sample = sample_lines(&below, FIRST_BATCH_LINES);
+                (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &new);
+                k += if sp.column_positions.is_some() {
+                    find_preamble_end(&below)
+                } else {
+                    find_header_index(&below, &new, sp.max_fields)
+                };
+            }
             p.preamble.extend_from_slice(&cands[..k]);
             header = cands[k];
             names = first_line_columns(&sp, lines.get(header as usize));

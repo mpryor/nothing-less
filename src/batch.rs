@@ -105,15 +105,18 @@ pub fn run_inner(opts: &Options, lines: &[String], w: &mut impl Write) -> Result
     let mut title = 0;
     let delim = match &opts.delimiter {
         Some(d) => Delimiter::from_name(d).map_err(|e| Fatal(format!("nless: bad delimiter {d:?}: {e}")))?,
-        None => match (infer_delimiter(&sample), crate::ingest::table_below_title(lines)) {
-            (Delimiter::Raw, Some((d, k))) => {
-                title = k;
-                eprintln!("nless: {k} line{} above the table left out", if k == 1 { "" } else { "s" });
-                sample = lines[k..].iter().take(20).copied().collect();
-                d
+        None => {
+            let inferred = infer_delimiter(&sample);
+            match crate::ingest::table_below_title(&inferred, lines) {
+                Some((d, k)) => {
+                    title = k;
+                    eprintln!("nless: {k} line{} above the table left out", if k == 1 { "" } else { "s" });
+                    sample = lines[k..].iter().take(20).copied().collect();
+                    d
+                }
+                None => inferred,
             }
-            (d, _) => d,
-        },
+        }
     };
     if matches!(delim, Delimiter::Raw) {
         return echo(raw_lines, w);
