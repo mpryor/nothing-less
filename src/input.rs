@@ -88,6 +88,9 @@ impl LineOut for Block {
 pub enum Event {
     Lines { source: usize, lines: Block, at: f64 },
     Done { source: usize, error: Option<String> },
+    /// The source pauses between its writes (see `Pace`): it is being
+    /// followed as it writes, not read through as fast as it can be.
+    Paced { source: usize },
     /// A request line from the control socket; the reply goes back on
     /// `reply` (control_server.rs).
     Control { line: Vec<u8>, reply: std::sync::mpsc::Sender<String> },
@@ -289,11 +292,24 @@ pub(crate) fn looks_like_json<'a>(lines: impl IntoIterator<Item = &'a str>) -> b
     };
     // "{" alone opens a pretty-printed object: flatten_json_lines (spec
     // §2) turns it into one line, as the pipe's regrouping does here
-    if first.starts_with('[') || first == "{" {
+    if first == "{" {
         return true;
+    }
+    // "[" opens an array, on this line or over the next ones, but also
+    // many log lines (`[08:00:00.000] <worker-1> ...`, `[INFO] ...`): those
+    // are wrong as JSON before the line ends, and no later line can mend it
+    if first.starts_with('[') {
+        return crate::pyfmt::json_loads(first).is_ok() || !broken_json(first);
     }
     first.starts_with('{')
         && crate::pyfmt::json_loads(first.trim_end_matches(',')).is_ok()
+}
+
+/// `text` starts with something that is not JSON, however it goes on
+/// (text that only stops short is not broken).
+fn broken_json(text: &str) -> bool {
+    let mut it = serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>();
+    matches!(it.next(), Some(Err(e)) if !e.is_eof())
 }
 
 /// `handle_input`'s JSON step: lines that are one JSON document become a
@@ -333,7 +349,9 @@ pub(crate) fn json_batch(lines: &mut Vec<String>, eof: bool) -> Option<Vec<Strin
                     tail = None;
                     break;
                 }
-                return if eof { Some(std::mem::take(lines)) } else { None };
+                // wrong from its start, which more lines will not change:
+                // holding it would only keep a live source off the screen
+                return Some(std::mem::take(lines));
             }
         }
     }
@@ -352,6 +370,53 @@ pub(crate) fn json_batch(lines: &mut Vec<String>, eof: bool) -> Option<Vec<Strin
 const BATCH_WINDOW: Duration = Duration::from_millis(20);
 /// How long an incomplete JSON document is held before giving up on it.
 const JSON_HOLD: Duration = Duration::from_secs(2);
+
+/// A read that waited this long found the source with nothing to write.
+const PAUSE: Duration = Duration::from_millis(2);
+/// The time over which a source's pauses are added up.
+const PACE_WINDOW: Duration = Duration::from_millis(250);
+
+/// Tells a source that is followed as it writes from one that is read
+/// through.  Something already written (`cat`, `zcat`, `grep`, `awk`, the
+/// history `kubectl logs -f` starts with) comes without a break, however
+/// slowly: measured, their reads wait a fraction of a millisecond.  A live
+/// source stops between its writes, and when those stops take up more
+/// than two thirds of a window it is live, whatever its rate: 500,000
+/// lines a second written every hundredth of a second are as live as 10.
+/// One stop, as when the writer loses the processor for a moment, is not
+/// enough, and the wait for the first byte (`sort`, a query) is no stop
+/// between writes.  A tool that hands on what it read in large blocks with
+/// work between them (`bzcat`) cannot be told from a live source this way.
+struct Pace {
+    /// When the window began; None until the source has written something.
+    since: Option<Instant>,
+    paused: Duration,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Pace { since: None, paused: Duration::ZERO }
+    }
+
+    /// A read came back after `waited`; true when a window ends in which
+    /// the source was paused more than two thirds of the time.
+    fn read_took(&mut self, waited: Duration) -> bool {
+        let Some(since) = self.since else {
+            self.since = Some(Instant::now());
+            return false;
+        };
+        if waited >= PAUSE {
+            self.paused += waited;
+        }
+        let window = since.elapsed();
+        if window < PACE_WINDOW {
+            return false;
+        }
+        let paced = self.paused * 3 > window * 2;
+        *self = Pace { since: Some(Instant::now()), paused: Duration::ZERO };
+        paced
+    }
+}
 
 struct Batcher<'a> {
     source: usize,
@@ -403,8 +468,15 @@ fn pump_inner(mut reader: impl Read, source: usize, json: Option<bool>, tx: &Sen
     let mut held_since: Option<Instant> = None;
     let mut first = true;
     let mut out = Batcher { source, json, json_like: None, held: Vec::new(), tx };
+    let mut pace = Pace::new();
     loop {
-        let n = match reader.read(&mut buf) {
+        let asked = Instant::now();
+        let read = reader.read(&mut buf);
+        // a file is all there when it is opened: a slow disk is not a pause
+        if !follow && pace.read_took(asked.elapsed()) {
+            let _ = tx.send(Event::Paced { source });
+        }
+        let n = match read {
             Ok(0) if follow => {
                 split.finish(&mut batch);
                 out.send(&mut batch, true);
@@ -632,6 +704,7 @@ mod tests {
         assert_eq!(pump(Slow(chunks.iter().copied().collect(), Duration::from_millis(gap_ms)), 3, json, &tx), None);
         drop(tx);
         rx.iter()
+            .filter(|e| !matches!(e, Event::Paced { .. }))
             .map(|e| match e {
                 Event::Lines { source: 3, lines, at } => (lines.to_vec(), at),
                 _ => panic!("not lines from source 3"),
@@ -649,6 +722,38 @@ mod tests {
         let b = batches(&["a,b\n", "1,2\n"], 60, None);
         assert_eq!(b.iter().map(|b| b.0.join("")).collect::<Vec<_>>(), ["a,b", "1,2"]);
         assert!(b[0].1 >= before + 0.05 && b[1].1 >= b[0].1 + 0.05, "{b:?}");
+    }
+
+    fn paced(chunks: usize, gap_ms: u64) -> usize {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let chunks = std::iter::repeat_n("a,b\n", chunks).collect();
+        assert_eq!(pump(Slow(chunks, Duration::from_millis(gap_ms)), 3, None, &tx), None);
+        drop(tx);
+        rx.iter().filter(|e| matches!(e, Event::Paced { source: 3 })).count()
+    }
+
+    #[test]
+    fn a_source_that_stops_between_writes_is_paced() {
+        // 0.6 s of writes 5 ms apart: two windows, each nearly all pause
+        assert!(paced(120, 5) >= 1);
+        // the same writes with no break between them
+        assert_eq!(paced(120, 0), 0);
+        // too short to tell
+        assert_eq!(paced(10, 5), 0);
+    }
+
+    #[test]
+    fn one_stop_does_not_make_a_source_paced() {
+        let window_over = || Pace { since: Some(Instant::now() - PACE_WINDOW), paused: Duration::ZERO };
+        // 40 ms lost in a quarter of a second of steady reading
+        assert!(!window_over().read_took(Duration::from_millis(40)));
+        // paused for half of the time: a tool with work to do between blocks
+        assert!(!window_over().read_took(PACE_WINDOW / 2));
+        assert!(window_over().read_took(PACE_WINDOW * 4 / 5));
+        // the wait for the first byte, however long, is not a pause
+        let mut p = Pace::new();
+        assert!(!p.read_took(Duration::from_secs(5)));
+        assert!(!p.read_took(Duration::ZERO));
     }
 
     #[test]
@@ -670,6 +775,31 @@ mod tests {
         assert_eq!(all_lines(&[text], None), text.lines().collect::<Vec<_>>());
         // an array of numbers on each line is JSON, and is still taken apart
         assert_eq!(all_lines(&["[1, 2]\n[3]\n"], None), ["[1, 2]", "[3]"]);
+    }
+
+    /// A clock time or a level in brackets is wrong as JSON from the
+    /// start: the lines are not kept back for the end of a document.
+    #[test]
+    fn log_lines_that_start_with_a_bracket_are_not_held() {
+        for chunks in [
+            ["[08:00:00.000] <worker-1> order=1 :: ok\n", "[08:00:00.010] <worker-2> order=2 :: ok\n"],
+            ["[INFO] started\n", "[WARN] slow\n"],
+            ["[2026-01-05 10:00:00] started\n", "[2026-01-05 10:00:01] slow\n"],
+        ] {
+            let b = batches(&chunks, 30, None);
+            let want: Vec<Vec<String>> = chunks.iter().map(|c| vec![c.trim_end().to_string()]).collect();
+            assert_eq!(b.iter().map(|b| b.0.clone()).collect::<Vec<_>>(), want);
+            assert!(b[1].1 >= b[0].1 + 0.02, "{b:?}");
+            assert!(!looks_like_json(chunks.iter().copied()));
+        }
+        // an array that has only begun is still waited for
+        assert!(looks_like_json(["[", "{\"a\": 1},"]));
+        assert!(looks_like_json(["[{\"a\": 1},"]));
+        assert_eq!(json_batch(&mut vec!["[".into(), "{\"a\": 1},".into()], false), None);
+        assert_eq!(all_lines(&["[\n{\"a\": 1},\n", "{\"a\": 2}\n]\n"], None), [r#"{"a": 1}"#, r#"{"a": 2}"#]);
+        // a document that goes wrong after its first line is given up at once
+        let mut held = vec!["[".to_string(), "08:00 x".to_string()];
+        assert_eq!(json_batch(&mut held, false), Some(vec!["[".to_string(), "08:00 x".to_string()]));
     }
 
     #[test]

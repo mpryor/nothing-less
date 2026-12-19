@@ -28,6 +28,8 @@ sessions, views and recipes are the same as before.
 
 ### Fix
 
+- show the new rows of a fast stream in green: above about 100,000 lines a second no row was ever marked, because the stream never looked like it had finished loading. A source that stops between its writes is now taken as live at any rate
+- show log lines that start with a bracket (`[08:00:00.000] ...`, `[INFO] ...`) as they arrive: they were taken for the start of a JSON array and held back two seconds at a time
 - show a big file's columns at their full width as soon as it has loaded; they could stay as narrow as its first rows until a key was pressed
 - detect columns separated by two or more spaces as such (`space+`) also when a single space would split the first lines alike, so a value with a space further down stays in one cell
 - detect a table under title lines that do not split, instead of opening it as `raw`

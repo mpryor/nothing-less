@@ -1529,3 +1529,27 @@ fn a_plain_search_finds_the_same_cells_each_way() {
     assert!(count(&c, "h") > 0, "{c:?}");
     found(&l, "all rows again", 0);
 }
+
+#[test]
+fn a_fast_stream_shows_its_new_rows_once_it_is_seen_to_pause() {
+    let batch = |from: usize| -> Vec<String> { (from..from + 5000).map(|i| format!("{i},x")).collect() };
+    let mut l = live(&[]);
+    l.feed(&["id,name", "0,x"]);
+    l.app.streams[0].started -= std::time::Duration::from_secs(2);
+    // 5,000 lines in a frame, frame after frame: it could be a file
+    // being read through
+    l.feed_now(&batch(1));
+    l.feed_now(&batch(5001));
+    assert!(!l.tab(0).parse.initial_load_done);
+    assert!(!l.tab(0).is_fresh(l.rows(0).len() - 1));
+    // the reader found the source stopping between its writes
+    l.app.tx.send(Event::Paced { source: l.source }).unwrap();
+    l.feed_now(&batch(10_001));
+    assert!(l.tab(0).parse.initial_load_done);
+    let before = l.rows(0).len();
+    l.feed_now(&batch(15_001));
+    assert_eq!(l.rows(0).len(), before + 5000);
+    assert!(!l.tab(0).is_fresh(before - 1));
+    assert!(l.tab(0).is_fresh(before));
+    assert!(l.tab(0).is_fresh(before + 4999));
+}

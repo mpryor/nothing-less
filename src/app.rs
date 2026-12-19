@@ -51,6 +51,9 @@ pub struct Stream {
     pub merged: bool,
     /// Lines that came in during the last frame.
     pub arrived: usize,
+    /// The reader found the source pausing between its writes since the
+    /// last frame (`input::Event::Paced`).
+    pub paced: bool,
     pub started: Instant,
     /// Fed with the JSON objects of another stream's lines.
     pub joined: Option<crate::joined::Feed>,
@@ -625,6 +628,7 @@ impl App {
             child: None,
             merged,
             arrived: 0,
+            paced: false,
             started: Instant::now(),
             joined: None,
             input: None,
@@ -810,6 +814,9 @@ impl App {
                     st.data.lines.append(&lines, at, si);
                     n += lines.len();
                 }
+                Event::Paced { source } => {
+                    self.streams[self.inputs[source].0].paced = true;
+                }
                 Event::Done { source, error } => {
                     let (s, _) = self.inputs[source];
                     let st = &mut self.streams[s];
@@ -856,6 +863,7 @@ impl App {
         for si in 0..self.streams.len() {
             let st = &mut self.streams[si];
             let arrived = std::mem::take(&mut st.arrived);
+            let paced = std::mem::take(&mut st.paced);
             if arrived == 0 && !any {
                 continue;
             }
@@ -864,7 +872,10 @@ impl App {
             self.end_tables(si);
             self.feed_unparsed(si);
             let st = &mut self.streams[si];
-            let quiet = arrived < 4096 || st.done;
+            // What was there to begin with has been read when little comes
+            // in a frame, or when the source is writing at a pace of its
+            // own: a fast stream never has a frame with little in it.
+            let quiet = arrived < 4096 || st.done || paced;
             let old = st.started.elapsed().as_secs_f64() > 1.0;
             for gi in 0..self.groups.len() {
                 for ti in 0..self.groups[gi].tabs.len() {
