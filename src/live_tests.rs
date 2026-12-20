@@ -2656,6 +2656,10 @@ mod limits {
         assert!(rows.iter().any(|r| r.contains("800 MB of a 500 MB limit · 160%")), "{rows:#?}");
         ex(&mut l, "limit off");
         ex(&mut l, "prof");
+        // (what `:limit` said is put away: it lies over the right of a narrow
+        // screen, and how much of it there is depends on the memory this test
+        // run takes itself, which can be more than the 500 MB)
+        l.app.toasts.clear();
         // a narrow screen has the bars and the numbers
         let (rows, _) = drawn(&mut l, 70);
         assert!(rows.iter().any(|r| r == &format!(" Lines read     {}  50,000 /s · 7.00 MB/s", "█".repeat(13))), "{rows:#?}");
