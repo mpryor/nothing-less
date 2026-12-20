@@ -51,6 +51,10 @@ Within a group, buffers work as described above — filter, pivot, and create ne
 | **Pinned column** | A column frozen to the left side of the screen with `m`. Pinned columns stay visible during horizontal scrolling — useful for keeping identifiers (timestamp, name, ID) in view while exploring wide datasets. Shown with a `P` label in the header. |
 | **Tail mode** | Keeps the cursor pinned to the bottom so you always see the latest data as it streams in (`t`). |
 | **Highlights** | New rows from streaming sources appear highlighted in green. Press `x` to clear. |
+| **Limit** | A ceiling on the lines or the memory nless holds from a stream (`--max-lines`, `--max-memory`, `:limit`). At the limit the oldest lines go, or reading waits, or the input is closed. |
+| **Mark** | A letter given to a row so that you can jump back to it (`:mark a`, then `'a`). |
+| **Row accounting** | A recount of the view from its source lines, showing where every line went and whether the numbers on screen add up (`=`). |
+| **Recipe** | A file that says how a view is made from its input (`:recipe`). `nless --replay` rebuilds the view from it and checks the result. |
 
 ---
 
@@ -109,6 +113,9 @@ nless orders.csv
 2. Press `s` to sort ascending (indicated by `▲`)
 3. Press `s` again to sort descending (`▼`)
 4. Press `s` once more to clear the sort
+
+!!! tip "Numbers sort as numbers"
+    nless reads a column as numbers, dates or text and sorts it that way: `9` comes before `120`, and in a text column `web-2` comes before `web-10`. A cell that is not a number in a column of numbers, such as `n/a`, comes after the numbers. See [How a column is ordered](keybindings.md#how-a-column-is-ordered).
 
 **Column aggregations:**
 
@@ -307,9 +314,9 @@ The wizard also works with column delimiters (`d`), so you can use unnamed group
 
 ---
 
-## 6. Splitting Columns with Regex Capture Groups
+## 6. Splitting Columns
 
-Column delimiters (`d`) also support regex capture groups — useful for breaking apart a single column into structured sub-columns.
+A column delimiter (`d`) breaks one column into several. It can be a regex with capture groups, a string such as `&`, `kv` for key=value pairs, `json`, or a log format, and a split can be undone.
 
 Create a file called `requests.csv`:
 
@@ -344,7 +351,46 @@ The `request` column is now split into `method`, `path`, and `query` columns.
 
 1. Press `c` and select the new `query` column
 2. Press `d`, type `&`, press ++enter++
-3. Each query parameter is split into its own column
+3. The parameters are split into `query-1` and `query-2`, and nless asks what to call each of them:
+
+    ```
+    Column 1/2 — Enter: keep "query-1", or type new name (sample: "page=1"):
+    ```
+
+    Type a name and press ++enter++, or press ++enter++ alone to keep the one it suggests. A regex with named groups is not asked about, since its groups are the names.
+
+**Undo a split:**
+
+1. Press `u`. The last split is undone: the two columns made from `query` are gone
+2. Press `u` again. `method`, `path` and `query` go as well, and the table is as it was when the file was opened
+
+**Split key=value pairs:**
+
+Logs often carry their detail as `key=value` pairs. The `kv` delimiter makes a column of each key. Create a file called `audit.csv`:
+
+```csv
+time,service,detail
+08:00:01,api,user=alice action=login ms=42
+08:00:07,api,user=bob action=checkout ms=310
+08:00:09,worker,job=email-17 queue=mail ms=95
+08:00:15,api,user=carol action=login ms=38
+08:00:21,api,user=alice action=checkout ms=280
+08:00:30,worker,job=report-3 queue=batch ms=1200
+```
+
+```bash
+nless audit.csv
+```
+
+1. Press `c` and select `detail`
+2. Press `d`. The first suggestion is `kv`, with the keys nless found in the cell: `user, action, ms`
+3. Type `kv` and press ++enter++. The columns `user`, `action` and `ms` are added after `detail`
+
+The keys are those of the row the cursor is on. The two `worker` rows have `job` and `queue` where the others have `user` and `action`, so their `user` and `action` cells are empty. To have those keys too:
+
+1. Move the cursor down to a `worker` row
+2. Press `c`, select `detail`, press `d`, type `kv` and press ++enter++
+3. `job` and `queue` are added. `ms` is there already, and nless says so and leaves it alone
 
 **Split a column with a log format:**
 
@@ -641,7 +687,141 @@ If each log line is a JSON object, nless auto-detects the format and parses fiel
 
 ---
 
-## 10. Reshaping Data with Column Visibility
+## 10. Endless Streams and Memory
+
+A stream such as `kubectl get events -w` or `tail -f` never ends, and nless keeps every line it reads, so the longer it runs the more memory it takes. Nothing is dropped unless you say so. This tutorial goes through the ways of saying so.
+
+To have a stream that never ends, create a script called `requests.sh` that writes about 2,000 lines a second:
+
+```sh
+#!/bin/sh
+awk 'BEGIN {
+  print "n,path,status,ms"
+  while (1) {
+    n++
+    printf "%d,/api/%s,%d,%d\n", n, (n % 3 ? "orders" : "users"), (n % 10 ? 200 : 500), n % 977
+    if (n % 200 == 0) { fflush(); system("sleep 0.1") }
+  }
+}'
+```
+
+```bash
+chmod +x requests.sh
+```
+
+### Keep the newest lines
+
+```bash
+./requests.sh | nless --max-lines 10k
+```
+
+The row count climbs to 10,000 and stays there. From then on the oldest lines go as new ones come, and the status bar counts them:
+
+```
+Dropped: 29,400 oldest lines (limit 10,000, --max-lines)
+```
+
+The limit can be changed while the stream runs:
+
+1. Type `:limit 5k` and press ++enter++. Only the newest 5,000 lines are kept, and the older ones are dropped at once
+2. Type `:limit` alone to be told what limits there are
+3. Type `:limit off`. The row count grows again
+
+A number alone is a number of lines, and can be written `100000`, `100k` or `2m`.
+
+### Limit the memory instead
+
+How many lines are too many depends on how long they are. A limit on the memory leaves that sum to nless:
+
+1. Type `:limit 200mb`. nless keeps itself to about 200 MB: it works out how many lines fit, and the oldest go as new ones come
+2. Type `:limit` to see how many lines fit at the moment
+
+A size ends in `mb` or `gb`. On the command line it is `--max-memory 200mb`. Both kinds of limit can be set together, and the one that keeps fewer lines counts.
+
+### Keep the first lines and stop
+
+A limit that drops gives you the *last* lines of a stream. To keep the *first* ones, have nless stop reading at the limit:
+
+1. Type `:limit 10k pause`. Nothing is dropped. Reading stops once 10,000 lines are held (at once, when there are already more), and the status bar says `Full: reading waits`
+2. Type `:drop`. The rows read so far are cleared, the next 10,000 are read, and reading waits again
+3. Type `:limit 20k`. The limit is raised, and nless reads on until it is reached
+4. Type `:limit drop`. The limit goes back to letting the oldest lines go, and the stream runs again
+
+While reading waits, `requests.sh` is not stopped and loses nothing: it blocks in the middle of a write until nless reads again.
+
+To start that way, add `--at-limit pause`:
+
+```bash
+./requests.sh | nless --max-lines 10k --at-limit pause
+```
+
+Until the limit is reached the status bar shows `Limit: reading pauses at 10,000 lines`.
+
+### Pause, resume and disconnect
+
+1. Type `:pause`. Reading stops where it is, and the status bar shows `Paused (:resume)`. The script waits, as it does at a full limit
+2. Type `:resume`. Reading goes on, and no line was lost
+3. Type `:disconnect`. The input is closed for good, and the status bar shows `Disconnected (:disconnect)`
+
+A paused input keeps its writer waiting: the program on the other end of the pipe sits there holding whatever it holds, such as a connection to a cluster. `:disconnect` lets it go. The rows read so far stay to work with, the writer gets a broken pipe the next time it writes (as it does from `head`), and nothing more is read. It cannot be connected again: `:resume` answers `Reading is not paused`.
+
+A limit can do the same when it is reached:
+
+```bash
+./requests.sh | nless --max-lines 10k --at-limit disconnect
+```
+
+You get the first 10,000 lines, as from `head -n`, and the script ends. The status bar says `Disconnected at the limit`, with the number of lines that had been read past it and were not kept.
+
+| You want | Command line | While it runs |
+|----------|--------------|---------------|
+| The newest N lines, always | `--max-lines 100k` | `:limit 100k` |
+| As many of the newest lines as fit | `--max-memory 500mb` | `:limit 500mb` |
+| The first N lines, and more when you ask | `--max-lines 100k --at-limit pause` | `:limit 100k pause` |
+| The first N lines, and the writer let go | `--max-lines 100k --at-limit disconnect` | `:limit 100k disconnect` |
+
+### Make a limit the default
+
+A limit typed with `:limit` lasts for the run. To have one in every run, save it:
+
+1. Type `:set max-lines 100k`. nless answers `Saved max_lines: the newest 100,000 lines of each input are kept`, and the limit is in your config file
+2. `:set max-memory 500mb` and `:set at-limit pause` save the other two choices
+3. `:set max-lines off` takes the saved limit out again
+
+`--max-lines` on the command line goes before the saved limit, and `--max-lines 0` turns it off for one run.
+
+### See what nless holds
+
+1. Type `:memory`. A notice says how much memory nless holds and how much is left, what takes it (the lines, the columns split from them, the views), whether it is growing, the limits that are set and how many lines they have dropped
+2. Type `:prof`. A tab named `prof` opens with a bar for each reading, taken once a second: memory and what fills it, lines read, text waiting to be taken in, processor time, and how long the main loop worked and drew
+3. Type `:prof table` to see the same readings as rows, one a second, to sort, filter or write out like any other table. `:prof` shows the bars again
+4. Press `q` to close the tab
+
+Each bar is explained under [Memory](keybindings.md#memory).
+
+### When no limit is set
+
+nless watches its own memory against what the machine, or the container's memory limit, has left:
+
+- At about 75% it warns you and names the commands above
+- At about 90%, while an input is still being read, it asks what to do: keep the newest half, drop the rows, pause, or carry on
+- At about 97% it pauses reading and asks again. The input waits, nothing is lost, and `:resume` reads on
+
+!!! tip "Dropped lines are in no count"
+    Counts, sums and pivots cover the lines nless holds. When lines have been dropped, row accounting (`=`) says how many:
+
+    ```
+    5,001 lines read from the input
+      −1 header  → 5,000 left
+      note: 4,000 older lines were dropped (row limit or :drop) and are in no count here
+    ✓ reconciles: view shows 5,000 rows
+    ```
+
+    Batch mode (`--no-tui`) reads the whole input and takes no limit: `--max-lines` and `--max-memory` are errors there.
+
+---
+
+## 11. Reshaping Data with Column Visibility
 
 Create a file called `employees.csv`:
 
@@ -697,7 +877,7 @@ Pinned columns show a `P` label in the header so you can tell which columns are 
 
 ---
 
-## 11. Exporting Results
+## 12. Exporting Results
 
 After filtering, sorting, and reshaping data, you can export the current view.
 
@@ -717,9 +897,11 @@ The output format is inferred from the file extension:
 | `.tsv` | TSV (tab-separated) |
 | `.json`, `.jsonl` | JSON Lines (one object per row) |
 | `.txt`, `.log` | Raw (tab-separated, no header) |
+| `.md`, `.markdown` | Markdown table |
+| `.html` | HTML table |
 | anything else | CSV (default) |
 
-So `shipped-orders.json` would write JSON Lines, `shipped-orders.tsv` would write tab-separated, etc.
+So `shipped-orders.json` would write JSON Lines, `shipped-orders.tsv` would write tab-separated, and `shipped-orders.md` a Markdown table to paste into a pull request or a wiki.
 
 **Copy a single cell:**
 
@@ -735,7 +917,7 @@ nless data.csv  # filter/sort interactively, then W and -
 
 ---
 
-## 12. Live Debugging a Web Server
+## 13. Live Debugging a Web Server
 
 This tutorial combines live streaming, regex parsing, and interactive analysis. Start a log stream in one terminal:
 
@@ -770,7 +952,7 @@ tail -f /tmp/live-access.log | nless
 
 ---
 
-## 13. Time Windows and Arrival Timestamps
+## 14. Time Windows and Arrival Timestamps
 
 When working with streaming data, you often want to focus on recent activity. nless records an arrival timestamp for every row and lets you filter by time window.
 
@@ -901,7 +1083,7 @@ nless server.log -w 'timestamp 5m'
 
 ---
 
-## 14. Auto-Detecting Log Formats
+## 15. Auto-Detecting Log Formats
 
 nless detects common log formats when it opens your data, and applies the right regex delimiter. Press `P` to choose another. This saves you from manually writing regex patterns for well-known formats like syslog, Apache access logs, Spring Boot, and more.
 
@@ -974,7 +1156,7 @@ CSV files and other tables with a header row keep their own columns, even when a
 If your application uses a non-standard log format, you can save it, and nless will detect it from then on:
 
 1. Press `D` and enter a regex that matches your log format (named or unnamed capture groups both work — the regex wizard will help you name any unnamed groups)
-2. After the delimiter is applied, nless prompts: "Enter name to save format or press <ESC> to skip"
+2. After the delimiter is applied, nless prompts: `Enter name to save format or press <ESC> to skip`
 3. Type a name (e.g. "My App Log") and press ++enter++
 
 When nless has guessed a format (**Auto-detected**), you can save it without writing a regex:
@@ -989,7 +1171,7 @@ The format is saved to `~/.config/nless/log_formats.json` and will be checked fi
 
 ---
 
-## 15. Pipe Workflows
+## 16. Pipe Workflows
 
 nless can participate in Unix pipelines — not just as a data sink, but as a middle stage where you interactively explore, filter, and transform data before passing it downstream.
 
@@ -1085,10 +1267,26 @@ Control the output format with `--output-format` / `-o`:
 | `tsv` | Tab-separated values with header row |
 | `json` | One JSON object per line (JSON Lines) |
 | `raw` | Original lines as-is, no column parsing |
+| `markdown` | A Markdown table, with the columns padded to line up |
+| `html` | An HTML `<table>` |
+
+```bash
+nless --no-tui -f status=shipped -o markdown orders.csv
+```
+
+```
+| order_id | customer | product | quantity | price | status  |
+| -------- | -------- | ------- | -------- | ----- | ------- |
+| 1001     | alice    | widget  | 3        | 9.99  | shipped |
+| 1003     | alice    | widget  | 1        | 9.99  | shipped |
+| 1005     | bob      | widget  | 5        | 9.99  | shipped |
+| 1007     | alice    | gizmo   | 1        | 14.99 | shipped |
+| 1009     | dave     | gizmo   | 3        | 14.99 | shipped |
+```
 
 ---
 
-## 16. Multiple Regex Highlights
+## 17. Multiple Regex Highlights
 
 nless lets you pin multiple search patterns as persistent colored highlights, making it easy to visually distinguish different patterns in your data simultaneously.
 
@@ -1130,7 +1328,7 @@ Press `+` when no search is active to clear all pinned highlights at once.
 
 ---
 
-## 17. Sessions
+## 18. Sessions
 
 Sessions let you save and restore your **complete workspace** — all buffer groups, filters, sort order, column visibility, highlights, delimiter, search terms, cursor position, and more — tied to a specific data source. When you reopen the same file, nless can auto-restore the session so you pick up exactly where you left off.
 
@@ -1178,7 +1376,7 @@ This skips the prompt and loads the session directly.
 
 ---
 
-## 18. Views
+## 19. Views
 
 While sessions save your entire workspace tied to a specific file, **views** save a single buffer's analysis settings as a reusable template. Views are portable — you can save a view while analyzing one dataset and apply it to a completely different file.
 
@@ -1222,7 +1420,7 @@ nless app.log
 
 ---
 
-## 19. Merging Multiple Streams
+## 20. Merging Multiple Streams
 
 When investigating an issue across multiple log files, you can merge them into a single view ordered by arrival time with a `_source` column to identify where each row came from.
 
@@ -1279,7 +1477,7 @@ The `_source` column can be hidden/shown like any other column using `C` (column
 
 ---
 
-## 20. Ex Mode
+## 21. Ex Mode
 
 Ex mode gives you a command-line prompt inside nless for quick operations without remembering keybindings. Press `:` to open the prompt.
 
@@ -1315,15 +1513,356 @@ nless orders.csv
 2. Press `:` and type `set keymap emacs` — switches to emacs keybindings
 3. Press `:` and type `delim ,` — changes the delimiter to comma
 
-**Autocomplete:**
+**The prompt helps as you type:**
 
-Ex mode supports autocomplete — start typing a command and press ++tab++ to see suggestions. Column names, theme names, and keymap names are all suggested contextually.
+The prompt suggests commands, and once a command is typed it suggests what the command takes.
+
+1. Press `:` and type `so`. The list shows `sort — sort by column`
+2. Go on to `sort ` with a space after it. The list is now the columns, from `sort order_id` to `sort status`
+3. Go on to `sort price `. The list is `sort price asc — smallest first` and `sort price desc — largest first`
+4. Clear the line and type `set `. The list is the settings there are, with what each one does. `limit ` lists sizes and what to do at the limit in the same way
+
+A line above the list shows how the command is written and what the part you are typing is. After `:where price ` it reads:
+
+```
+where <condition>  a comparison: == != > >= < <= =~ !~; then && or || to add another
+```
+
+Press ++tab++ and ++shift+tab++ to go through the suggestions, and ++enter++ on a highlighted one to run it. ++esc++ puts the list away, and a second ++esc++ closes the prompt.
+
+**Filter with a condition:**
+
+`:filter` matches one column against a pattern. `:where` takes a condition over any of the columns, with numbers compared as numbers. Open the file again, so that the changes made above are out of the way:
+
+```bash
+nless orders.csv
+```
+
+1. Press `:` and type `where ` with a space after it. The list is the columns, and after them functions such as `contains(`
+2. Type `price `. The list is the comparisons, with what each one means, from `== — is equal to` to `!~ — does not match the regular expression`
+3. Type `> `. The list is the values in the `price` column: `14.99`, `24.99`, `9.99`. Type `10`
+4. Type ` && status != `. The list is the values of `status`, in quotes because they are text. Type `'cancelled'`, or press ++tab++ to choose it
+5. The line now reads `:where price > 10 && status != 'cancelled'`. Press ++enter++
+
+A new buffer opens with the four orders that cost more than 10 and were not cancelled (1002, 1006, 1007 and 1009). The status bar shows `Filter: where price > 10 && status != 'cancelled'`.
+
+**Add a column worked out from others:**
+
+1. In the same buffer, type `:let total = quantity * price` and press ++enter++
+2. A new buffer opens with a `total` column: `24.99`, `49.98`, `14.99` and `44.97`
+
+The arithmetic is exact decimal arithmetic, so `0.1 + 0.2` is `0.3`. The new column sorts, filters, groups and adds up like any other.
+
+**Mistakes are refused, not guessed at:**
+
+Type `:where price > '10'` and press ++enter++. nless refuses it and leaves the prompt open for you to correct: quoted text is compared as text, where `9.99` comes after `10`, and that is almost never what a price comparison means. Take the quotes off and it runs.
+
+The whole expression language, and how values are compared, is under [Expressions](keybindings.md#expressions).
+
+**Jump around a long file, and mark your place:**
+
+Make a file of 400 rows:
+
+```bash
+awk 'BEGIN { print "line,level,message"; for (i = 1; i <= 400; i++) print i "," (i % 23 ? "INFO" : "WARN") ",request " i " handled" }' > long.csv
+nless long.csv
+```
+
+1. Type `:50%` and press ++enter++. The cursor is in the middle of the file, and the status bar shows `Row: 201/400`
+2. Type `:mark a`. The row is marked as `a`
+3. Type `:320`. The cursor is on row 320. Type `:mark b`
+4. Press `'` and then `a`. The cursor is back on row 201
+5. Press `'` twice. The cursor goes back to where it was before the jump, row 320
+6. Type `:marks` to list the marks, `:delmark a` to delete one, and `:delmarks!` to delete them all
+
+A mark is a letter from `a` to `z`, and belongs to the buffer it was set in: a filtered buffer opened from this one starts with none.
 
 ---
 
-## 21. Putting It All Together
+## 22. Checking Your Numbers
 
-This tutorial ties together regex parsing, filtering, pivoting, excluded lines, and export into a single investigation workflow. Create a file called `app.log`:
+A total is only worth having when every row that should be in it is in it. nless can show where each line of the input went, which cells a sum left out and how a view was built, and it can write all of that down so that someone else gets the same answer from the same file.
+
+Create a file called `payments.csv`. It has the kinds of mess a real export has: an amount with a thousands separator, two amounts that are not numbers, and a trailer line.
+
+```csv
+id,region,customer,amount,status
+1,west,acme,120.50,paid
+2,east,globex,80.00,paid
+3,west,initech,"1,200.00",paid
+4,east,acme,45.25,refunded
+5,north,umbrella,n/a,paid
+6,west,globex,300.00,paid
+7,east,initech,99.90,paid
+8,north,acme,60.10,paid
+9,west,umbrella,0.10,paid
+10,east,globex,0.20,paid
+11,north,initech,$75,paid
+12,west,acme,210.00,refunded
+-- exported 2026-03-01 by billing --
+```
+
+```bash
+nless payments.csv
+```
+
+### Where every line went
+
+The file has 14 lines, and the status bar says `Row: 1/12` and `Skipped: 1`. Press `=`:
+
+```
+Row accounting
+14 lines read from the input
+  −1 header  → 13 left
+  −1 not parsed into columns  → 12 left
+      e.g. -- exported 2026-03-01 by billing --
+✓ reconciles: view shows 12 rows
+```
+
+nless has counted again from the source lines and compared the result with what is on screen. Every line is in exactly one place: the header, a line that did not parse (the trailer, which it shows you), or a row of the view. Press `~` to open the lines that were left out as a buffer of their own.
+
+### A total, and what it leaves out
+
+1. Type `:exclude status refunded` and press ++enter++. A new buffer opens with the 10 payments that were not refunded
+2. Press `c`, select `region`, and press `U`. There are 4 payments in `west`, 3 in `east` and 3 in `north`
+3. Type `:agg sum(amount), avg(amount)` and press ++enter++:
+
+    | count | region | sum(amount) | avg(amount) |
+    |-------|--------|-------------|-------------|
+    | 4     | west   | 1620.60     | 405.15      |
+    | 3     | east   | 180.10      | 60.033333   |
+    | 3     | north  | 60.10       | 60.1        |
+
+    A notice comes with the buffer:
+
+    ```
+    Aggregates
+    sum(amount), avg(amount): 2 cells are not numbers and are left out (in 1 group, e.g. 'n/a')
+    Press = for the full row accounting.
+    ```
+
+    `1,200.00` is written as a number and is counted as one. `n/a` and `$75` are not, and nless does not guess at them: `north` has three payments, and its sum and its average are those of the one that is a number.
+
+4. Press `=`:
+
+    ```
+    14 lines read from the input
+      −1 header  → 13 left
+      −1 not parsed into columns  → 12 left
+          e.g. -- exported 2026-03-01 by billing --
+      −2 filter status !~ /refunded/  → 10 left
+      10 rows → 3 groups by region
+      note: sum(amount), avg(amount): 2 cells are not numbers and are left out (in 1 group, e.g. 'n/a')
+    ✓ reconciles: view shows 3 groups, counts sum to 10
+    ```
+
+The filter is a step of its own with the rows it took, the counts of the groups add up to the rows that reached them, and the cells left out of the sums are counted. **✓ reconciles** means the recount agrees with the screen. See [Row accounting](keybindings.md#row-accounting) for the other two answers it can give.
+
+### How the view was built
+
+Press `V`. A panel says how the view in front of you is made from its input:
+
+```
+Steps
+  1. exclude status ~ /refunded/
+  2. group by region
+  3. aggregate sum(amount), avg(amount)
+  4. sort by count ▼
+```
+
+Above the steps is the source (the file, its 14 lines and how they are split), and below them the columns that are not in the file, the row accounting, and whether the view can be written as a recipe. `j` and `k` scroll, `y` copies the panel as text, and `q` closes it. nless reads the panel off the view itself, so it is the same for a view you built with keys, with `:` commands or with the mouse.
+
+### Write it down
+
+Type `:recipe paid-by-region.recipe.json` and press ++enter++:
+
+```
+Wrote recipe to paid-by-region.recipe.json: 3 rows from 14 lines, checked against the input.
+Rebuild it with: nless --replay paid-by-region.recipe.json
+```
+
+A recipe is a small JSON file that says how the view is made: the delimiter, the filters, the grouping, the aggregates and the sort. It holds none of your rows. It does record the line count and sha256 of the input, and of the table you were looking at.
+
+### Replay it
+
+Quit nless and rebuild the table from the recipe alone:
+
+```bash
+nless --replay paid-by-region.recipe.json
+```
+
+The table goes to stdout:
+
+```
+count,region,sum(amount),avg(amount)
+4,west,1620.60,405.15
+3,east,180.10,60.033333
+3,north,60.10,60.1
+```
+
+and three checks go to stderr:
+
+```
+nless: replayed '3+a:sum(amount),avg(amount)' against /home/you/payments.csv
+  ✓ input matches the recording: 14 lines, sha256 a5d7567cb32d…
+  ✓ reconciles: view shows 3 groups, counts sum to 10
+  ✓ result matches the recording: 3 rows, sha256 7e4443ae0b58…
+```
+
+The input is the file that was recorded, the rows add up, and the table is the one that was exported. Someone you send the recipe and the file to can run the same command and see the same three lines.
+
+**Run it on next month's file:**
+
+```bash
+cp payments.csv payments-april.csv
+echo '13,east,acme,500.00,paid' >> payments-april.csv
+nless --replay paid-by-region.recipe.json payments-april.csv
+```
+
+```
+  ⚠ input differs from the recording: 15 lines, sha256 … (recorded 14 lines, …)
+  ✓ reconciles: view shows 3 groups, counts sum to 11
+  · result differs from the recording, as the input does: 3 rows (recorded 3)
+```
+
+The table is written, with `east` now `4,east,680.10,170.025`, and replay says that it describes a different input. Had the input been the same and the result different, replay would have written no table and ended with an error.
+
+Add `-o markdown` to get the table ready to paste into a pull request or a report, or `-o json` for another program. What a recipe can and cannot describe is listed under [Recipes](keybindings.md#recipes).
+
+### Find the cells that are not numbers
+
+To see what a sum would leave out before you take it, sort the column. Open the file again:
+
+```bash
+nless payments.csv
+```
+
+1. Press `c`, select `amount`, and press `s`. The numbers come first, in order from `0.10` to `1,200.00`, and after them the cells that are not numbers: `$75` and `n/a`
+2. Press `a`. The summary of the column ends with `(2 non-numeric skipped)`
+
+A column is read as numbers, dates or text, and sorted that way. See [How a column is ordered](keybindings.md#how-a-column-is-ordered) for what counts as a number.
+
+---
+
+## 23. Help, Settings and the Mouse
+
+### Find a key
+
+Press `?` for help. It has four tabs: **Keybindings**, **Ex Mode**, **Config** and **What's New**. `h` and `l` switch tabs, `j` and `k` scroll, and `q` closes help.
+
+You do not have to know what nless calls a thing to find it:
+
+1. Press `/` and type `cut`. Only three entries are left: `C` Show/hide columns, `X` Hide column and `d` Split column. None of them has "cut" in its name: an action is also found by what other tools call it
+2. Press ++enter++. The search box closes, the list stays as it is, and `j` and `k` scroll through what was found
+3. Press ++esc++ to clear the search
+4. Press `/` and type `uniq`. The entry left is `U`, which marks a column as a key to group by
+5. Press `l` to go to the **Ex Mode** tab. `/` searches the `:` commands in the same way
+
+The words can come in any order and form, so `columns splitting` finds `Split column`.
+
+### Change a setting
+
+1. In help, press `l` until you are on the **Config** tab. Its first line gives the path of your config file, and says that changes apply and are saved right away
+2. The controls are, from the top: the theme, the keymap, `show_getting_started`, `status_format`, and a **Reset** button. `j` or ++tab++ goes to the next one, `k` or ++shift+tab++ to the one before
+3. On the theme, press ++enter++. A list of the themes opens. Press ++down++ to move through it and ++enter++ to choose one: the colors change at once, and the choice is saved
+4. Press `j` twice to reach `show_getting_started` and press ++enter++ to switch it
+5. Press `j` to reach `status_format`. This one is a text box: type a format for the status bar, such as `{position} | {filter}`, and press ++enter++ to apply it. ++esc++ puts the saved value back
+6. Letters typed in the box are text, so leave it with ++tab++ or ++down++, not `j`. **Reset**, next to it, puts the default format back
+
+The same settings can be typed at the `:` prompt (`:set theme dracula`, `:set keymap emacs`), and the [configuration page](configuration.md) describes the file itself.
+
+### Use the mouse
+
+Every action has a key, and the common ones can also be reached with the mouse. Open `orders.csv`:
+
+```bash
+nless orders.csv
+```
+
+1. Click the `price` header. The column is sorted (`▲`). Click it again to reverse the order (`▼`)
+2. Right-click a cell that says `pending`. A menu opens: **Copy cell**, **Search cursor word**, **Filter by value**, **Exclude value**, **Add highlight**, **Sort column**. Each entry shows its key beside it
+3. Click **Filter by value**. A buffer opens with the 3 pending orders
+4. Click the first tab to go back to all the orders
+5. Right-click the `status` header. This menu has the things done to a column: sort, pin, hide, move, split and pivot. Click **Pivot**
+6. Double-click the `shipped` row of the pivot. A buffer opens with the 5 shipped orders, as it does when you press ++enter++ on the row
+
+Right-click a tab to rename or close its buffer. The menu bar on the top line (**File**, **View**, **Data**, **Search**) holds the rest: **Data**, for instance, has the delimiter, column splits and their undo, JSON keys, the header line and time windows. ++esc++ closes a menu without choosing.
+
+!!! tip "Showing someone else"
+    `nless --demo file.csv` names each key on screen as you press it, and `#` shows a caption that you type. Both are meant for demos and recordings.
+
+---
+
+## 24. Working with an Agent
+
+An AI agent such as Claude Code can work in the nless you are looking at. You ask a question in words; the agent reads the columns and filters of your session and opens the answer as a new tab, with the steps it took. The tab is an ordinary buffer: you can check it, carry on from it, or close it.
+
+### Connect
+
+Start nless with `--listen`, here on `payments.csv` from [Checking Your Numbers](#22-checking-your-numbers):
+
+```bash
+nless --listen payments.csv
+```
+
+A notice says where it is listening, a socket such as `/run/user/1000/nless/12345.sock`.
+
+Then tell your agent about the bridge, once. For Claude Code:
+
+```bash
+claude mcp add nless -- nless-mcp
+```
+
+`nless-mcp` is installed along with nless.
+
+### Ask
+
+In the agent, ask about the data in words: *"In my nless session, what did each region pay? Leave out the refunds."*
+
+In nless, a notice says `An agent connected to this session` the first time, and then a tab opens and comes to the front. Tabs made by an agent are marked with `✦`:
+
+```
+ 1 📄 payments.csv  2 ✦ paid by region
+```
+
+Two notices come with it. The first is what the agent did, as steps:
+
+```
+Agent built ✦ paid by region
+1. filter status ~ /paid/
+2. group by region
+3. aggregate sum(amount)
+4. sort by count ▼
+```
+
+The second is the row accounting of the new view:
+
+```
+Row accounting
+✓ reconciles: view shows 3 groups, counts sum to 10
+```
+
+What the agent names the tab and how it builds the view will vary with how you ask. The steps and the accounting are there every time.
+
+### Check its work
+
+An agent's view is checked the way your own are:
+
+- `=` shows where every line went, and the cells its sums left out
+- `V` shows how the view was built. It is the same panel as for a view built by hand, read off the view and not off what the agent says it did
+- `:recipe` writes the view as a file that `nless --replay` rebuilds and checks
+
+The agent is given the same accounting with every view it reads, so it can tell you when the numbers do not add up.
+
+### What an agent can reach
+
+The agent talks to nless over a Unix socket that only your user can open. Nothing listens on the network. It can read the session you started with `--listen`, open tabs in it, highlight rows, and close the tabs it made; it cannot close yours. The tools and their limits are described in [Agent Control](agents.md).
+
+---
+
+## 25. Putting It All Together
+
+This tutorial ties together regex parsing, filtering, pivoting, row accounting, excluded lines, and export into a single investigation workflow. Create a file called `app.log`:
 
 ```
 2025-03-01 08:00:01 INFO  server started on port 8080
@@ -1352,6 +1891,8 @@ Press `D` and enter:
 (?P<date>\d{4}-\d{2}-\d{2}) (?P<time>\S+) (?P<level>\w+)\s+(?P<method>\w+) (?P<path>\S+) (?P<status>\d+) user=(?P<user>\w+) ip=(?P<ip>\S+)
 ```
 
+nless then asks for a name to save the regex under as a format. Press ++esc++ to skip that here.
+
 **Step 2 — Investigate errors:**
 
 1. Press `c` and select `level`, then press `f`, type `ERROR`, press ++enter++
@@ -1360,7 +1901,20 @@ Press `D` and enter:
 **Step 3 — Find repeat offenders:**
 
 1. Press `c` and select `user`, then press `U` to group by user
-2. Bob appears twice — press ++enter++ on his row to see his specific errors
+2. Press `=` to check the count before you rely on it:
+
+    ```
+    12 lines read from the input
+      −1 not parsed into columns  → 11 left
+          e.g. 2025-03-01 08:00:01 INFO  server started on port 8080
+      −7 filter level =~ /ERROR/  → 4 left
+      4 rows → 3 groups by user
+    ✓ reconciles: view shows 3 groups, counts sum to 4
+    ```
+
+    All 12 lines are accounted for: one did not match the regex, seven were not errors, and the four that are left are the ones counted.
+
+3. Bob appears twice — press ++enter++ on his row to see his specific errors
 
 **Step 4 — Check excluded lines:**
 

@@ -252,7 +252,7 @@ The recount shares nless's line parser, so it checks the pipeline (streaming, ca
 
 | Key | Action |
 |-----|--------|
-| `W` | Prompt for a file to write the current buffer to — format is inferred from extension (`.csv`, `.tsv`, `.json`, `.jsonl`, `.txt`, `.log`); `-` writes CSV to stdout |
+| `W` | Prompt for a file to write the current buffer to — format is inferred from extension (`.csv`, `.tsv`, `.json`, `.jsonl`, `.txt`, `.log`, `.md`, `.markdown`, `.html`); `-` writes CSV to stdout |
 | `y` | Copy the contents of the currently highlighted cell to the clipboard |
 | `:recipe [path]` | Export the view as a recipe: a file that rebuilds it from the input without the TUI |
 
@@ -446,9 +446,20 @@ The feed is nless's own and not an input: no limit drops or stops its rows, `:pa
 | Key | Action |
 |-----|--------|
 | `?` | Show the help screen with all keybindings |
-| `#` | Show the caption overlay — displays action descriptions inline as you press keys |
+| `#` | Type a caption and show it over the table for a few seconds, for demos and recordings. `nless --demo` names each key on screen as you press it |
 
-In the help screen, `/` searches the keybindings or the ex-mode commands. The words can come in any order and form (`columns splitting` finds `Split column`), and an action is also found by what other tools call it: `cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`.
+In the help screen, `/` searches the keybindings or the ex-mode commands. The words can come in any order and form (`columns splitting` finds `Split column`), and an action is also found by what other tools call it: `cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`. `Enter` leaves the search box and keeps the list filtered, and `Esc` clears the search.
+
+The **Config** tab changes the settings in place: the theme, the keymap, `show_getting_started` and `status_format`. A change applies and is saved to the config file right away.
+
+| Key | Action |
+|-----|--------|
+| `j` / `Tab`, `k` / `Shift+Tab` | Next and previous control |
+| `Enter` / `Space` | Open the list of themes or keymaps, choose from it, switch `show_getting_started`, or press **Reset** |
+| `Up` / `Down` | Move through an open list (`Esc` closes it without choosing) |
+| `Enter` in `status_format` | Apply the format typed. `Esc` puts the saved one back, and **Reset** the default |
+
+In the `status_format` box letters are text, so `j`, `k` and `q` are typed: leave it with `Tab` or `Down`.
 
 ## Ex Mode
 
