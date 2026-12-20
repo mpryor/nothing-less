@@ -313,7 +313,7 @@ A recipe describes one view built from one input. `:recipe` refuses, and lists w
 |-----|--------|
 | `D` | Swap the delimiter on the fly (common delimiters, regex with named capture groups, `raw`, `json`, or `  ` for double-space aligned output like kubectl) |
 | `d` | Split a column into more columns using a columnar delimiter (`json`, `kv` for key=value pairs, regex with named capture groups, or any string). After splitting, a naming wizard prompts you to rename each new column. |
-| `P` | Auto-detect a known log format (syslog, Apache, Spring Boot, etc.) and apply it as a regex delimiter |
+| `P` | Choose how the lines are split, from one list of the delimiters, your saved log formats and the built-in ones (syslog, Apache, HAProxy, Spring Boot, etc.), the likeliest first with its confidence. The table previews the highlighted one, and `Enter` applies it |
 | `^` | Read the first line the other way: as a row, with the columns numbered `col1`, `col2`, …, or as the header. The choice stays when the delimiter changes |
 
 ## JSON
