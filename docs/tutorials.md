@@ -1753,9 +1753,9 @@ Press `?` for help. It has four tabs: **Keybindings**, **Ex Mode**, **Config** a
 You do not have to know what nless calls a thing to find it:
 
 1. Press `/` and type `cut`. Only three entries are left: `C` Show/hide columns, `X` Hide column and `d` Split column. None of them has "cut" in its name: an action is also found by what other tools call it
-2. Press ++enter++. The search box closes, the list stays as it is, and `j` and `k` scroll through what was found
-3. Press ++esc++ to clear the search
-4. Press `/` and type `uniq`. The entry left is `U`, which marks a column as a key to group by
+2. Press ++enter++. The cursor leaves the search box, the list stays as it is, and `j` and `k` scroll through what was found
+3. Press `/` again and type `uniq`. The old search is selected, so what you type replaces it. The entry left is `U`, which marks a column as a key to group by
+4. Press ++esc++ while you are in the search box to clear the search and see every key again
 5. Press `l` to go to the **Ex Mode** tab. `/` searches the `:` commands in the same way
 
 The words can come in any order and form, so `columns splitting` finds `Split column`.
@@ -1766,7 +1766,7 @@ The words can come in any order and form, so `columns splitting` finds `Split co
 2. The controls are, from the top: the theme, the keymap, `show_getting_started`, `status_format`, and a **Reset** button. `j` or ++tab++ goes to the next one, `k` or ++shift+tab++ to the one before
 3. On the theme, press ++enter++. A list of the themes opens. Press ++down++ to move through it and ++enter++ to choose one: the colors change at once, and the choice is saved
 4. Press `j` twice to reach `show_getting_started` and press ++enter++ to switch it
-5. Press `j` to reach `status_format`. This one is a text box: type a format for the status bar, such as `{position} | {filter}`, and press ++enter++ to apply it. ++esc++ puts the saved value back
+5. Press `j` to reach `status_format`. This one is a text box that holds the format of the status bar, all of it selected, so what you type replaces it. Type `{position} | {filter}` and press ++enter++: the status bar now shows only where the cursor is and the filter. Before you press ++enter++, ++esc++ puts the saved format back
 6. Letters typed in the box are text, so leave it with ++tab++ or ++down++, not `j`. **Reset**, next to it, puts the default format back
 
 The same settings can be typed at the `:` prompt (`:set theme dracula`, `:set keymap emacs`), and the [configuration page](configuration.md) describes the file itself.

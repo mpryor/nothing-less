@@ -448,7 +448,7 @@ The feed is nless's own and not an input: no limit drops or stops its rows, `:pa
 | `?` | Show the help screen with all keybindings |
 | `#` | Type a caption and show it over the table for a few seconds, for demos and recordings. `nless --demo` names each key on screen as you press it |
 
-In the help screen, `/` searches the keybindings or the ex-mode commands. The words can come in any order and form (`columns splitting` finds `Split column`), and an action is also found by what other tools call it: `cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`. `Enter` leaves the search box and keeps the list filtered, and `Esc` clears the search.
+In the help screen, `/` searches the keybindings or the ex-mode commands. The words can come in any order and form (`columns splitting` finds `Split column`), and an action is also found by what other tools call it: `cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`. `Enter` leaves the search box and keeps the list filtered, `/` goes back to the box, and `Esc` in the box clears the search.
 
 The **Config** tab changes the settings in place: the theme, the keymap, `show_getting_started` and `status_format`. A change applies and is saved to the config file right away.
 
