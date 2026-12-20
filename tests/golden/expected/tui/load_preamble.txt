@@ -1,12 +1,10 @@
  nless   File  View  Data  Search                                                                                                     ? help
  1 📄 preamble.csv
 ╸━━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Report generated 2024-01-01
-Source: system
-id,name,value
-1,foo,10
-2,bar,20
-3,baz,-5
+id #   name   value #
+1      foo    10
+2      bar    20
+3      baz    -5
 
 
 
@@ -21,5 +19,8 @@ id,name,value
 
 
 
-Row: 1/6 Col: 1/1 | Delim: raw
+
+
+Row: 1/3 Col: 1/3 | Delim: csv
 --- toasts
+2 lines above the table left out (press ~ to view)

@@ -27,7 +27,7 @@ fn vars(app: &App) -> Vec<(String, String)> {
     put("session", app.session.as_ref().map(|s| format!("[bold]Session[/bold]: {s} ")).unwrap_or_default());
     let Some(t) = app.cur_tab() else {
         for k in ["sort", "filter", "search", "position", "delimiter", "unique", "time_window", "skipped", "behind",
-            "pipe", "tailing", "loading", "row", "rows", "col", "cols"]
+            "pipe", "tailing", "loading", "row", "rows", "col", "cols", "dropped", "memory", "paused"]
         {
             put(k, String::new());
         }
@@ -98,6 +98,71 @@ fn vars(app: &App) -> Vec<(String, String)> {
     put("skipped", if skipped > 0 { format!("[bold]Skipped[/bold]: {} ", commas(skipped)) } else { String::new() });
     let behind = b.is_some_and(|b| b.seen < stream.data.tables.get(b.table).map_or(0, |tb| tb.rows()));
     put("behind", if behind { "[yellow]⚠[/yellow] ".into() } else { String::new() });
+    // lines that are in no count on this screen are told of
+    let gone = stream.data.lines.gone;
+    let from = |from: crate::limit::LimitFrom, flag: &str| match from {
+        crate::limit::LimitFrom::Setting => ", setting".to_string(),
+        crate::limit::LimitFrom::Flag => format!(", {flag}"),
+        crate::limit::LimitFrom::Command => String::new(),
+    };
+    // (the limit when nothing has gone yet, and beside the count when it has)
+    let at = app.at_limit;
+    let pause = at.holds();
+    let lines = app.limit.map(|l| {
+        (format!("{}{} lines", if pause { "" } else { "newest " }, commas(l.lines)), commas(l.lines), from(l.from, "--max-lines"))
+    });
+    let memory = app.memory_limit.map(|m| {
+        let size = crate::memory::size(m.bytes);
+        (format!("{size} of memory"), size, from(m.from, "--max-memory"))
+    });
+    // (the limits are on the inputs: nless's own feed has none)
+    let limits: Vec<(String, String, String)> = lines.into_iter().chain(memory).filter(|_| !stream.own).collect();
+    let said = |long: bool| limits.iter().map(|(l, s, f)| format!("{}{f}", if long { l } else { s })).collect::<Vec<_>>().join("; ");
+    put(
+        "dropped",
+        match (gone, limits.is_empty()) {
+            // (reading stops at the limit: the lines that went, went for
+            // `:drop` or before it was said)
+            // (for a moment: under a limit on the memory, until what
+            // fits has been the same for a second)
+            (_, false) if app.full && at == crate::limit::AtLimit::Close => {
+                format!("[bold]Full[/bold]: closing the input (limit {}) ", said(false))
+            }
+            (0, false) if app.full => format!("[bold]Full[/bold]: reading waits (limit {}) ", said(false)),
+            (0, false) if !stream.done && at == crate::limit::AtLimit::Close => format!("[bold]Limit[/bold]: the input is closed at {} ", said(true)),
+            (n, false) if app.full => {
+                format!("[bold]Full[/bold]: reading waits (limit {}) [bold]Dropped[/bold]: {} oldest lines ", said(false), commas(n))
+            }
+            (0, false) if !stream.done && pause => format!("[bold]Limit[/bold]: reading pauses at {} ", said(true)),
+            (0, false) if !stream.done => format!("[bold]Limit[/bold]: {} ", said(true)),
+            (0, _) => String::new(),
+            (n, false) if pause => format!("[bold]Dropped[/bold]: {} oldest lines ", commas(n)),
+            (n, false) => format!("[bold]Dropped[/bold]: {} oldest lines (limit {}) ", commas(n), said(false)),
+            (n, true) => format!("[bold]Dropped[/bold]: {} oldest lines ", commas(n)),
+        },
+    );
+    put(
+        "memory",
+        match (app.memory.level, app.memory.last) {
+            (crate::memory::Level::Fine, _) | (_, None) => String::new(),
+            (level, Some(s)) => {
+                let color = if level >= crate::memory::Level::Critical { "red" } else { "yellow" };
+                format!(
+                    "[bold][{color}]Memory[/{color}][/bold]: {} held, {} left ",
+                    crate::memory::size(s.used),
+                    crate::memory::size(s.left)
+                )
+            }
+        },
+    );
+    // an input that nless closed did not end by itself: there may have
+    // been more to read, and lines read past a limit are in no count
+    let closed = app.streams[app.input_stream(t.stream)].closed.map_or(String::new(), |c| {
+        let why = if c.at_limit { format!(" at the limit ({})", said(false)) } else { " (:disconnect)".to_string() };
+        let past = if c.past > 0 { format!(", {} lines read after it not kept", commas(c.past)) } else { String::new() };
+        format!("[bold]{}[/bold]{why}{past} ", if c.files { "Not followed" } else { "Disconnected" })
+    });
+    put("paused", if app.is_paused() { format!("{closed}[bold]Paused[/bold] (:resume) ") } else { closed });
     put(
         "pipe",
         if app.pipe_out {
@@ -372,10 +437,33 @@ pub fn status_format_error(app: &App, fmt: &str) -> Option<String> {
     markup_error(&post_process(&text)).map(|e| format!("Invalid markup in status format: {e}"))
 }
 
+/// What must not go unseen: lines that were dropped, memory that is short,
+/// reading that is paused.  A format that does not name one of them (every
+/// format saved before they were there) has it at its end while there is
+/// something to say.
+const ALERTS: [&str; 3] = ["dropped", "memory", "paused"];
+
+fn with_alerts(fmt: &str, v: &[(String, String)]) -> String {
+    let named = format_fields(fmt).unwrap_or_default();
+    let mut out = fmt.to_string();
+    for k in ALERTS {
+        let said = v.iter().any(|(name, text)| name == k && !text.is_empty());
+        if said && !named.iter().any(|n| n == k) {
+            out.push_str(&format!(" [{{muted}}]|[/{{muted}}] [{{cursor_fg}}]{{{k}}}[/{{cursor_fg}}]"));
+        }
+    }
+    out
+}
+
 pub fn build(app: &App) -> String {
+    if app.prof_panel() {
+        // (the bars have no row or column to be at)
+        let m = app.theme.get("muted");
+        return format!("[bold]prof[/bold] a reading a second [{m}]|[/{m}] `:prof table` shows the readings as rows [{m}]|[/{m}] `q` closes ");
+    }
     let v = vars(app);
-    let text = fill(&app.config.status_format, &v)
-        .unwrap_or_else(|| fill(crate::config::DEFAULT_STATUS_FORMAT, &v).unwrap_or_default());
+    let text = fill(&with_alerts(&app.config.status_format, &v), &v)
+        .unwrap_or_else(|| fill(&with_alerts(crate::config::DEFAULT_STATUS_FORMAT, &v), &v).unwrap_or_default());
     // `[status_tailing]` style tags name theme slots
     let text = text.replace("[status_tailing]", &format!("[{}]", app.theme.get("status_tailing")));
     let text = text.replace("[status_loading]", &format!("[{}]", app.theme.get("status_loading")));
@@ -385,6 +473,19 @@ pub fn build(app: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_must_be_seen_is_added_to_a_format_that_does_not_name_it() {
+        let v: Vec<(String, String)> = [("rows", "5"), ("dropped", "Dropped: 3 oldest lines "), ("memory", ""), ("paused", "Paused ")]
+            .map(|(k, s)| (k.to_string(), s.to_string()))
+            .into();
+        let f = with_alerts("{rows}", &v);
+        assert!(f.starts_with("{rows} ") && f.contains("{dropped}") && f.contains("{paused}") && !f.contains("{memory}"), "{f}");
+        // a format that places them is left as it is
+        assert_eq!(with_alerts("{paused} {rows} {dropped:>30}", &v), "{paused} {rows} {dropped:>30}");
+        // and so is every format while there is nothing to say
+        assert_eq!(with_alerts("{rows}", &v[..1]), "{rows}");
+    }
 
     #[test]
     fn formats_like_python() {

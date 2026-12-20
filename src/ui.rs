@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -14,7 +14,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::{App, SPINNER, Severity, Tab};
 use crate::markup::{parse_color, to_line};
 
-const SEP: usize = 3;
+pub const SEP: usize = 3;
 
 pub fn color(app: &App, slot: &str) -> Color {
     parse_color(app.theme.get(slot)).unwrap_or(Color::Reset)
@@ -52,6 +52,10 @@ thread_local! {
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    crate::layout::with_preview(app, |app| draw_screen(f, app));
+}
+
+fn draw_screen(f: &mut Frame, app: &mut App) {
     let area = f.area();
     app.size = (area.width, area.height);
     let mut hits = Hits::default();
@@ -93,7 +97,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         return;
     }
     let raw = app.cur_tab().is_some_and(|t| t.pager());
-    if app.cur_tab().is_some_and(|t| t.buf.is_none() && app.streams[t.stream].done && app.streams[t.stream].data.lines.len() == 0) {
+    if app.prof_panel() {
+        crate::prof::draw(f, app, view);
+    } else if app.cur_tab().is_some_and(|t| t.buf.is_none() && app.streams[t.stream].done && app.streams[t.stream].data.lines.len() == 0) {
         // empty input: nothing to show
     } else if app.cur_tab().is_some_and(|t| t.buf.is_none()) {
         let frame = SPINNER[app.frame as usize % SPINNER.len()];
@@ -603,10 +609,20 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
         xs.push(acc);
         acc += width_of(c) + SEP;
     }
+    if let Some(cc) = cur_c.filter(|&c| c != t.into.0) {
+        t.into = (cc, 0);
+    }
     if let Some(cc) = cur_c.filter(|_| !t.free_scroll) {
         if let Some(k) = scroll.iter().position(|&c| c == cc) {
             let (x0, x1) = (xs[k], xs[k] + width_of(cc) + SEP);
-            if x0 < t.scroll_x {
+            if x1 - x0 > avail {
+                // wider than the view: the arrows move along it
+                t.into.1 = t.into.1.min(x1 - x0 - avail);
+                t.show_from_cursor = false;
+                t.scroll_x = x0 + t.into.1;
+            } else if std::mem::take(&mut t.show_from_cursor) {
+                t.scroll_x = x0.min(acc.saturating_sub(avail));
+            } else if x0 < t.scroll_x {
                 t.scroll_x = x0;
             } else if x1 > t.scroll_x + avail {
                 t.scroll_x = x1.saturating_sub(avail).min(x0);
@@ -615,6 +631,10 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
             // pinned
         }
     }
+    if t.free_scroll {
+        t.scroll_x = t.scroll_x.min(acc.saturating_sub(avail));
+    }
+    t.view_w = avail;
     let sx = t.scroll_x;
     // header
     let mut header: Vec<Span> = vec![];
@@ -746,7 +766,8 @@ fn virtual_width(app: &mut App, raw: bool) -> usize {
         let c = vis.first().copied().unwrap_or(0);
         let mut m = t.raw_w.1;
         for i in t.raw_w.0..n {
-            m = m.max(b.cell(d, i, c).chars().count());
+            let s = b.cell(d, i, c);
+            m = m.max(if s.is_ascii() { s.len() } else { s.width() });
         }
         t.raw_w = (n, m);
         return m;
@@ -779,6 +800,8 @@ fn draw_raw(f: &mut Frame, app: &mut App, r: Rect) {
         t.scroll_y = t.row + 1 - h;
     }
     t.scroll_y = t.scroll_y.min(n.saturating_sub(h));
+    t.view_w = r.width as usize;
+    t.scroll_x = t.scroll_x.min(t.raw_w.1.saturating_sub(t.view_w));
     let c = b.visible().first().copied().unwrap_or(0);
     let search = t.search.as_ref().map(|s| &s.re);
     let highlights = compile_highlights(t, b);
@@ -1016,6 +1039,98 @@ fn draw_recipe(f: &mut Frame, app: &App, area: Rect) {
 
 // ------------------------------------------------------------------ mouse
 
+/// Characters a step of a sideways wheel scrolls.
+const WHEEL_COLS: usize = 6;
+
+/// The wheel, and the scrollbars if `bars`.  Returns whether the event was for them.
+fn scroll_mouse(app: &mut App, m: &MouseEvent, hits: &Hits, bars: bool) -> bool {
+    let (x, y) = (m.column, m.row);
+    if let Some((vertical, at, pos0, size, virt)) = GRAB.with(|g| g.get()) {
+        match m.kind {
+            MouseEventKind::Drag(MouseButton::Left) => {
+                // Textual: grabbed position + mouse travel scaled by virtual / window size
+                let now = if vertical { y } else { x };
+                let moved = (f64::from(now) - f64::from(at)) * (virt as f64 / size as f64);
+                let to = (pos0 as f64 + moved).round().clamp(0.0, virt.saturating_sub(size) as f64) as usize;
+                if let Some(t) = app.cur_tab_mut() {
+                    if vertical {
+                        t.scroll_y = to;
+                    } else {
+                        t.scroll_x = to;
+                    }
+                    t.free_scroll = true;
+                }
+                return true;
+            }
+            MouseEventKind::Up(_) => {
+                GRAB.with(|g| g.set(None));
+                return true;
+            }
+            _ => {}
+        }
+    }
+    match m.kind {
+        MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight | MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+            if m.modifiers.contains(KeyModifiers::SHIFT) || matches!(m.kind, MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight) =>
+        {
+            let right = matches!(m.kind, MouseEventKind::ScrollRight | MouseEventKind::ScrollDown);
+            if let Some(t) = app.cur_tab_mut() {
+                // drawing stops it at the end
+                t.scroll_x = if right { t.scroll_x + WHEEL_COLS } else { t.scroll_x.saturating_sub(WHEEL_COLS) };
+                t.free_scroll |= !t.pager();
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            // the cursor moves 3 rows and, as Textual's ScrollView does, the view 2
+            if let Some(t) = app.cur_tab_mut() {
+                t.row = (t.row + 3).min(t.rows().saturating_sub(1));
+                t.scroll_y += 2;
+                t.free_scroll = false;
+            }
+        }
+        MouseEventKind::ScrollUp => {
+            if let Some(t) = app.cur_tab_mut() {
+                t.row = t.row.saturating_sub(3);
+                t.scroll_y = t.scroll_y.saturating_sub(2);
+                t.free_scroll = false;
+                t.tailing = false;
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) if bars => {
+            // Textual's scrollbar track pages the view and leaves the cursor where it is
+            if let Some((bx, by, size, virt, pos)) = hits.vbar {
+                if (x == bx || x == bx + 1) && y >= by && y < by + size as u16 {
+                    if let Some(dir) = crate::textual::track_click(size, virt, pos, (y - by) as usize) {
+                        if let Some(t) = app.cur_tab_mut() {
+                            t.scroll_y = if dir > 0 { (t.scroll_y + size).min(virt - size) } else { t.scroll_y.saturating_sub(size) };
+                            t.free_scroll = true;
+                        }
+                    } else {
+                        GRAB.with(|g| g.set(Some((true, y, pos, size, virt))));
+                    }
+                    return true;
+                }
+            }
+            if let Some((bx, by, size, virt, pos)) = hits.hbar {
+                if y == by && x >= bx && x < bx + size as u16 {
+                    if let Some(dir) = crate::textual::track_click(size, virt, pos, (x - bx) as usize) {
+                        if let Some(t) = app.cur_tab_mut() {
+                            t.scroll_x = if dir > 0 { (t.scroll_x + size).min(virt - size) } else { t.scroll_x.saturating_sub(size) };
+                            t.free_scroll = true;
+                        }
+                    } else {
+                        GRAB.with(|g| g.set(Some((false, x, pos, size, virt))));
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+        _ => return false,
+    }
+    true
+}
+
 pub fn on_mouse(app: &mut App, m: MouseEvent) {
     let hits = HITS.with(|h| h.borrow().clone());
     let (x, y) = (m.column, m.row);
@@ -1039,50 +1154,18 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
     if select_mouse(app, &m, &hits) || prompt_mouse(app, &m, &hits) {
         return;
     }
-    if let Some((vertical, at, pos0, size, virt)) = GRAB.with(|g| g.get()) {
-        match m.kind {
-            MouseEventKind::Drag(MouseButton::Left) => {
-                // Textual: grabbed position + mouse travel scaled by virtual / window size
-                let now = if vertical { y } else { x };
-                let moved = (f64::from(now) - f64::from(at)) * (virt as f64 / size as f64);
-                let to = (pos0 as f64 + moved).round().clamp(0.0, virt.saturating_sub(size) as f64) as usize;
-                if let Some(t) = app.cur_tab_mut() {
-                    if vertical {
-                        t.scroll_y = to;
-                    } else {
-                        t.scroll_x = to;
-                    }
-                    t.free_scroll = true;
-                }
-                return;
-            }
-            MouseEventKind::Up(_) => {
-                GRAB.with(|g| g.set(None));
-                return;
-            }
-            _ => {}
-        }
+    // the table on screen is the preview: it scrolls, and that is all
+    if crate::layout::on_preview(app, |app| { scroll_mouse(app, &m, &hits, true); }) {
+        return;
+    }
+    let bars = app.select.is_none() && app.prompt.is_none();
+    if scroll_mouse(app, &m, &hits, bars) {
+        return;
     }
     match m.kind {
         MouseEventKind::Down(MouseButton::Right) => {
             if app.select.is_none() && app.prompt.is_none() {
                 crate::screens::right_click(app, &hits, x, y);
-            }
-        }
-        MouseEventKind::ScrollDown => {
-            // the cursor moves 3 rows and, as Textual's ScrollView does, the view 2
-            if let Some(t) = app.cur_tab_mut() {
-                t.row = (t.row + 3).min(t.rows().saturating_sub(1));
-                t.scroll_y += 2;
-                t.free_scroll = false;
-            }
-        }
-        MouseEventKind::ScrollUp => {
-            if let Some(t) = app.cur_tab_mut() {
-                t.row = t.row.saturating_sub(3);
-                t.scroll_y = t.scroll_y.saturating_sub(2);
-                t.free_scroll = false;
-                t.tailing = false;
             }
         }
         MouseEventKind::Down(MouseButton::Left) => {
@@ -1109,33 +1192,6 @@ pub fn on_mouse(app: &mut App, m: MouseEvent) {
                     app.groups[app.cur_group].cur = i;
                 }
                 return;
-            }
-            // Textual's scrollbar track pages the view and leaves the cursor where it is
-            if let Some((bx, by, size, virt, pos)) = hits.vbar {
-                if (x == bx || x == bx + 1) && y >= by && y < by + size as u16 {
-                    if let Some(dir) = crate::textual::track_click(size, virt, pos, (y - by) as usize) {
-                        if let Some(t) = app.cur_tab_mut() {
-                            t.scroll_y = if dir > 0 { (t.scroll_y + size).min(virt - size) } else { t.scroll_y.saturating_sub(size) };
-                            t.free_scroll = true;
-                        }
-                    } else {
-                        GRAB.with(|g| g.set(Some((true, y, pos, size, virt))));
-                    }
-                    return;
-                }
-            }
-            if let Some((bx, by, size, virt, pos)) = hits.hbar {
-                if y == by && x >= bx && x < bx + size as u16 {
-                    if let Some(dir) = crate::textual::track_click(size, virt, pos, (x - bx) as usize) {
-                        if let Some(t) = app.cur_tab_mut() {
-                            t.scroll_x = if dir > 0 { (t.scroll_x + size).min(virt - size) } else { t.scroll_x.saturating_sub(size) };
-                            t.free_scroll = true;
-                        }
-                    } else {
-                        GRAB.with(|g| g.set(Some((false, x, pos, size, virt))));
-                    }
-                    return;
-                }
             }
             let v = hits.view;
             if !(y >= v.y && y < v.bottom()) {

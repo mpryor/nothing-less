@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use rayon::prelude::*;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{Ask, App, Search, Select, Severity, Tab};
 use crate::buffer::{self, Buffer, COUNT, Column, Data, Derive, FAR_RIGHT, Filter, Src, UNIQUE_LABEL};
@@ -43,13 +44,31 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         }
         "scroll_top" => with_tab(app, |t| t.row = 0),
         "scroll_bottom" => with_tab(app, |t| t.row = t.rows().saturating_sub(1)),
+        "scroll_left" => with_tab(app, |t| t.scroll_sideways(false)),
+        "scroll_right" => with_tab(app, |t| t.scroll_sideways(true)),
+        // a raw line has no columns to move between
+        "cursor_right" | "cursor_left" if app.cur_tab().is_some_and(|t| t.pager()) => {
+            with_tab(app, |t| t.scroll_sideways(name == "cursor_right"))
+        }
+        "scroll_to_end" if app.cur_tab().is_some_and(|t| t.pager()) => {
+            let t = app.cur_tab().unwrap();
+            let (d, b) = (app.data_of(t), t.buf.as_ref().unwrap());
+            let w = b.visible().first().filter(|_| t.row < b.len()).map_or(0, |&c| b.cell(d, t.row, c).width());
+            with_tab(app, |t| t.scroll_x = w.saturating_sub(t.view_w))
+        }
         "cursor_right" => with_tab(app, |t| {
             let n = t.visible().len();
             t.col = (t.col + 1).min(n.saturating_sub(1));
         }),
         "cursor_left" => with_tab(app, |t| t.col = t.col.saturating_sub(1)),
         "scroll_to_end" => with_tab(app, |t| t.col = t.visible().len().saturating_sub(1)),
-        "scroll_to_beginning" => with_tab(app, |t| t.col = 0),
+        "scroll_to_beginning" => with_tab(app, |t| {
+            t.col = 0;
+            t.into.1 = 0;
+            if t.pager() {
+                t.scroll_x = 0;
+            }
+        }),
         "jump_columns" => jump_columns(app),
 
         // ---- tabs and groups
@@ -171,26 +190,28 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         // ---- delimiters and columns from cells
         "delimiter" => {
             let h = history(app, "delimiter_input");
-            let opts = [",", "\\t", "space", "space+", "|", ";", ":", "raw"].map(String::from).to_vec();
+            let rated = crate::layout::line_delimiters(app, &h);
             app.open_prompt_with(
                 "delimiter_input",
                 "Type delimiter character (e.g. ',', '\\t', ' ', '|') or 'raw' for no parsing",
                 None,
-                Some(Box::new(suggest::StaticProvider::new(opts, &h))),
+                Some(Box::new(suggest::RatedProvider::new(rated, &h))),
             )
         }
         "column_delimiter" => {
             let h = history(app, "column_delimiter_input");
             let cell = app.cell_at_cursor().unwrap_or_default();
+            let (formats, matching) = crate::layout::column_formats(app);
             app.open_prompt_with(
                 "column_delimiter_input",
-                "Type column delimiter (e.g. , or \\t or 'space' or 'raw')",
+                "Type column delimiter (e.g. , or \\t or 'space' or 'raw') or a log format",
                 None,
-                Some(Box::new(suggest::ColumnDelimiterProvider::new(&cell, &h))),
+                Some(Box::new(suggest::ColumnDelimiterProvider::new(&cell, &h).with_formats(formats, matching))),
             )
         }
         "json_header" => json_header(app),
-        "detect_log_format" => detect_log_format(app),
+        "detect_log_format" => crate::layout::choose(app),
+        "toggle_header" => toggle_header(app),
 
         // ---- output
         "write_to_file" => app.open_prompt_with(
@@ -408,7 +429,7 @@ fn toggle_arrival(app: &mut App) {
 fn pin_column(app: &mut App) {
     let width = app.size.0 as usize;
     let Some(t) = app.cur_tab() else { return };
-    if t.raw() {
+    if t.pager() {
         return;
     }
     let Some(ci) = t.cursor_column() else { return };
@@ -448,7 +469,7 @@ fn pin_column(app: &mut App) {
 
 fn hide_column(app: &mut App) {
     let Some(t) = app.cur_tab() else { return };
-    if t.raw() {
+    if t.pager() {
         return;
     }
     let Some(ci) = t.cursor_column() else { return };
@@ -794,9 +815,66 @@ pub fn find_matches(b: &Buffer, d: &Data, re: &fancy_regex::Regex) -> Vec<(usize
     find_matches_from(b, d, re, 0)
 }
 
+/// Experiment: how a search for plain text finds its rows.  0: the pattern
+/// is tried on every cell.  1: on each line first, and on the cells of a
+/// line that has it.  2: on the whole text in one pass, then on the cells
+/// of the lines it was found in.
+pub static SEARCH_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// `re` as a pattern to look for in a line, when it is plain text: a cell
+/// that is a piece of its line then has it only if the line does.
+fn plain_text(re: &fancy_regex::Regex) -> Option<regex::Regex> {
+    let text = re.as_str().strip_prefix("(?i)")?;
+    if text.is_empty() || regex::escape(text) != text {
+        return None;
+    }
+    regex::Regex::new(re.as_str()).ok()
+}
+
 pub fn find_matches_from(b: &Buffer, d: &Data, re: &fancy_regex::Regex, from: usize) -> Vec<(usize, usize)> {
+    find_matches_by(b, d, re, from, SEARCH_MODE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// `find_matches_from`, looking in the way `mode` names (`SEARCH_MODE`).
+pub fn find_matches_by(b: &Buffer, d: &Data, re: &fancy_regex::Regex, from: usize, mode: u8) -> Vec<(usize, usize)> {
     let vis = b.visible();
     let fixed = vis.iter().take_while(|&&c| b.columns[c].pinned).count();
+    let from = from.min(b.len());
+    if mode > 0 && b.view.groups.is_none() && from < b.len()
+        && let Some(line_re) = plain_text(re)
+    {
+        let t = &d.tables[b.table];
+        // the table cell a column shows as it is in the line, if it does
+        let of_line: Vec<Option<usize>> = vis.iter().map(|&c| b.columns[c].of_table()).collect();
+        let pool = t.has_pool();
+        let bits = (mode == 2).then(|| {
+            let first = b.view.order[from..].iter().map(|&o| t.row_line[o as usize]).min().unwrap_or(0);
+            d.lines.lines_matching(&line_re, first as usize)
+        });
+        return (from..b.len())
+            .into_par_iter()
+            .with_min_len(4096)
+            .flat_map_iter(|i| {
+                let o = b.view.order[i] as usize;
+                let l = t.row_line[o] as usize;
+                let hit = match &bits {
+                    Some(bits) => bits[l / 64] >> (l % 64) & 1 == 1,
+                    None => line_re.is_match(d.lines.get(l)),
+                };
+                let mut out = vec![];
+                for (k, &c) in vis.iter().enumerate().skip(fixed) {
+                    let look = match of_line[k] {
+                        Some(tc) => hit || (pool && t.pooled(o, tc)),
+                        None => true,
+                    };
+                    if look && re.is_match(b.cell(d, i, c).as_ref()).unwrap_or(false) {
+                        out.push((i, k));
+                    }
+                }
+                out
+            })
+            .collect();
+    }
     (from.min(b.len())..b.len())
         .into_par_iter()
         .with_min_len(4096)
@@ -923,31 +1001,40 @@ fn add_derived_columns(app: &mut App, cols: Vec<(String, Derive)>) -> Result<Vec
         return Err("No column selected for delimiting".into());
     }
     let saved = t.buf.as_ref().unwrap().columns.clone();
+    let mut added = Ok(vec![]);
+    app.in_place(|t, _| {
+        t.column_history.push(saved);
+        added = insert_derived(t, cols);
+    });
+    added
+}
+
+/// Put derived columns after the others and the cursor on the first, up to
+/// one that cannot be added.  Their cells are left to be worked out.
+pub fn insert_derived(t: &mut Tab, cols: Vec<(String, Derive)>) -> Result<Vec<String>, String> {
     let mut names = vec![];
     let mut err = None;
     let mut first = None;
-    app.in_place(|t, _| {
-        t.column_history.push(saved);
-        let b = t.buf.as_mut().unwrap();
-        // new columns go at the end, before the arrival column (as Python does)
-        let mut at = b.columns.iter().map(|c| c.render).filter(|&r| r != FAR_RIGHT).max().map_or(0, |r| r + 1);
-        for (name, der) in cols {
-            match b.add_derived(&name, der, at) {
-                Ok(i) => {
-                    names.push(b.columns[i].name.clone());
-                    first.get_or_insert(at);
-                }
-                Err(e) => {
-                    err = Some(e);
-                    break;
-                }
+    let b = t.buf.as_mut().unwrap();
+    // new columns go at the end, before the arrival column (as Python does)
+    let mut at = b.columns.iter().map(|c| c.render).filter(|&r| r != FAR_RIGHT).max().map_or(0, |r| r + 1);
+    for (name, der) in cols {
+        match b.add_derived(&name, der, at) {
+            Ok(i) => {
+                names.push(b.columns[i].name.clone());
+                first.get_or_insert(at);
             }
-            at += 1;
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
         }
-        if let Some(f) = first {
-            t.col = b.visible().iter().position(|&c| b.columns[c].render == f).unwrap_or(t.col);
-        }
-    });
+        at += 1;
+    }
+    if let Some(f) = first {
+        t.col = b.visible().iter().position(|&c| b.columns[c].render == f).unwrap_or(t.col);
+        t.show_from_cursor = true;
+    }
     match err {
         Some(e) => Err(e),
         None => Ok(names),
@@ -969,11 +1056,62 @@ static KV_RE: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new
     fancy_regex::Regex::new(r#"(\w[\w.-]*)=([^,|;\s]+|"[^"]*"|'[^']*')"#).unwrap()
 });
 
-pub fn apply_column_delimiter(app: &mut App, v: &str) {
-    let Some(col) = cursor_name(app) else {
-        app.notify("No column selected for delimiting", Severity::Error);
-        return;
-    };
+/// The columns a split makes, and for a plain delimiter the parts of the
+/// cell under the cursor.
+type Split = (Vec<(String, Derive)>, Vec<String>);
+
+const NO_COLUMN: &str = "No column selected for delimiting";
+
+/// The columns `v`, as typed at the `d` prompt, would add.
+pub fn column_split(app: &App, v: &str) -> Result<Vec<(String, Derive)>, String> {
+    match crate::logformats::by_name(v.trim()) {
+        Some(f) => format_split(app, &f),
+        None => delimiter_split(app, v).map(|s| s.0),
+    }
+}
+
+/// The columns a log format makes of the cursor column. Values it does not
+/// match keep their own column and leave the new ones empty.
+fn format_split(app: &App, f: &crate::logformats::LogFormat) -> Result<Vec<(String, Derive)>, String> {
+    let col = cursor_name(app).ok_or(NO_COLUMN)?;
+    // a format matches from the start of the value, as it does for lines
+    let pattern = format!("^(?:{})", f.pattern);
+    let re = fancy_regex::Regex::new(&crate::delimiter::to_rust_regex(&pattern)).map_err(|e| format!("Regex error: {e}"))?;
+    let re = Arc::new(re);
+    let b = app.cur_tab().unwrap().buf.as_ref().unwrap();
+    let mut cols: Vec<(String, Derive)> = vec![];
+    for (i, n) in re.capture_names().enumerate().skip(1) {
+        let mut name = n.map_or_else(|| format!("{col}-{i}"), str::to_string);
+        let taken = |n: &str| b.col_index(n).is_some() || cols.iter().any(|c| c.0 == n);
+        if taken(&name) {
+            name = format!("{col}.{name}");
+        }
+        let (base, mut k) = (name.clone(), 2);
+        while taken(&name) {
+            name = format!("{base}_{k}");
+            k += 1;
+        }
+        cols.push((name, Derive::Regex { column: col.clone(), re: re.clone(), group: i, pattern: pattern.clone() }));
+    }
+    Ok(cols)
+}
+
+fn apply_column_format(app: &mut App, f: &crate::logformats::LogFormat) {
+    let col = cursor_name(app).unwrap_or_default();
+    let matches = crate::layout::matches_column(app, f);
+    let cols = format_split(app, f);
+    let n = cols.as_ref().map_or(0, |c| c.len());
+    match cols.and_then(|c| add_derived_columns(app, c)) {
+        Err(e) => app.notify(e, Severity::Error),
+        Ok(_) if !matches => {
+            app.notify(format!("\"{}\" matched none of the values looked at in \"{col}\"", f.name), Severity::Warning)
+        }
+        Ok(_) => app.notify(format!("Split \"{col}\" as {} → {n} columns", f.name), Severity::Info),
+    }
+}
+
+fn delimiter_split(app: &App, v: &str) -> Result<Split, String> {
+    let col = cursor_name(app).ok_or(NO_COLUMN)?;
     let cell = app.cell_at_cursor().unwrap_or_default();
     let mut literal: Vec<String> = vec![];
     let cols: Vec<(String, Derive)> = if v == "json" {
@@ -981,10 +1119,7 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
         let keys: Vec<String> = match &parsed {
             Some(serde_json::Value::Object(m)) => m.keys().cloned().collect(),
             Some(serde_json::Value::Array(a)) => (0..a.len()).map(|i| i.to_string()).collect(),
-            _ => {
-                app.notify("Selected cell does not contain a JSON object or array", Severity::Error);
-                return;
-            }
+            _ => return Err("Selected cell does not contain a JSON object or array".into()),
         };
         keys.into_iter()
             .map(|k| (format!("{col}.{k}"), Derive::Json { column: col.clone(), path: vec![k] }))
@@ -996,18 +1131,11 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
             .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
             .collect();
         if keys.len() < 2 {
-            app.notify("Cell does not contain key=value pairs", Severity::Error);
-            return;
+            return Err("Cell does not contain key=value pairs".into());
         }
         keys.into_iter().map(|k| (k.clone(), Derive::Kv { column: col.clone(), key: k })).collect()
     } else if let Some(re) = regex_with_groups(v) {
-        let re = match re {
-            Ok(r) => r,
-            Err(e) => {
-                app.notify(format!("Regex error: {e}"), Severity::Error);
-                return;
-            }
-        };
+        let re = re.map_err(|e| format!("Regex error: {e}"))?;
         let names: Vec<Option<String>> = re.capture_names().skip(1).map(|n| n.map(str::to_string)).collect();
         let re = Arc::new(re);
         names
@@ -1018,24 +1146,29 @@ pub fn apply_column_delimiter(app: &mut App, v: &str) {
             })
             .collect()
     } else {
-        let d = match crate::ingest::parse_delimiter_input(v) {
-            Ok(d) => d,
-            Err(e) => {
-                app.notify(format!("Error splitting cell: {e}"), Severity::Error);
-                return;
-            }
-        };
+        let d = crate::ingest::parse_delimiter_input(v).map_err(|e| format!("Error splitting cell: {e}"))?;
         let sp = Splitter::new(d);
         let parts = sp.split(&cell).map_or(0, |p| p.len());
         if parts < 2 {
-            app.notify("Delimiter did not split cell into multiple parts", Severity::Error);
-            return;
+            return Err("Delimiter did not split cell into multiple parts".into());
         }
         literal = sp.split(&cell).map(|p| p.into_iter().map(|c| c.to_string()).collect()).unwrap_or_default();
         let sp = Arc::new(sp);
         (0..parts)
             .map(|i| (format!("{col}-{}", i + 1), Derive::Split { column: col.clone(), splitter: sp.clone(), index: i }))
             .collect()
+    };
+    Ok((cols, literal))
+}
+
+pub fn apply_column_delimiter(app: &mut App, v: &str) {
+    let col = cursor_name(app).unwrap_or_default();
+    let (cols, literal) = match delimiter_split(app, v) {
+        Ok(s) => s,
+        Err(e) => {
+            app.notify(e, Severity::Error);
+            return;
+        }
     };
     match add_derived_columns(app, cols) {
         Err(e) => app.notify(e, Severity::Error),
@@ -1099,7 +1232,7 @@ pub fn switch_delimiter(app: &mut App, value: &str) {
                     with_tab(app, |t| t.parse.name = Some(f.name.clone()));
                 }
                 if saved.is_none() && named > 0 {
-                    app.open_prompt("save_log_format_input", "Save as log format? Enter name (Esc to skip)", Some(value.into()));
+                    app.open_prompt("save_log_format_input", "Enter name to save format or press <ESC> to skip", Some(value.into()));
                     if let Some(p) = app.prompt.as_mut() {
                         p.save_history = false;
                     }
@@ -1114,6 +1247,8 @@ pub fn switch_delimiter(app: &mut App, value: &str) {
 
 pub fn do_switch(app: &mut App, value: &str) {
     let mut notes = ingest::Notes::default();
+    let (gi, ti) = (app.cur_group, app.group().cur);
+    crate::joined::prepare(app, gi, ti, value);
     let App { groups, streams, cur_group, .. } = app;
     let g = &mut groups[*cur_group];
     let t = &mut g.tabs[g.cur];
@@ -1125,6 +1260,8 @@ pub fn do_switch(app: &mut App, value: &str) {
         nb.rebuild(d);
         t.buf = Some(nb);
         t.widths_valid = false;
+        // the choice stands, whatever the next lines look like
+        t.redetect = None;
         t.row = 0;
         t.col = 0;
         t.search = None;
@@ -1137,6 +1274,34 @@ pub fn do_switch(app: &mut App, value: &str) {
         }
     }
     app_notes(app, notes);
+}
+
+/// Read the first line as the header, or as a row with the columns
+/// numbered, whatever was found of it.  The choice stays through a change
+/// of delimiter.
+pub fn set_header(app: &mut App, header: bool) {
+    let Some(sp) = app.cur_tab().and_then(|t| t.parse.splitter.clone()) else { return };
+    if ingest::headerless(&sp.delim) {
+        let what = match sp.delim {
+            Delimiter::Raw => "Raw lines have",
+            Delimiter::Json => "JSON lines have",
+            _ => "A log format or regex has",
+        };
+        app.notify(format!("{what} no header line: every line is a row"), Severity::Warning);
+        return;
+    }
+    with_tab(app, |t| t.parse.header_given = Some(header));
+    if sp.headless == header {
+        do_switch(app, &crate::control::delimiter_value(&sp.delim));
+    }
+    let said = if header { "The first line is the header" } else { "The first line is a row: the columns are numbered" };
+    app.notify(said, Severity::Info);
+}
+
+/// The other reading of the first line from the one it has now.
+fn toggle_header(app: &mut App) {
+    let Some(row) = app.cur_tab().and_then(|t| t.parse.splitter.as_ref()).map(|sp| sp.headless) else { return };
+    set_header(app, row);
 }
 
 fn app_notes(app: &mut App, n: ingest::Notes) {
@@ -1154,49 +1319,25 @@ fn app_notes(app: &mut App, n: ingest::Notes) {
     }
 }
 
-fn detect_log_format(app: &mut App) {
-    let Some(t) = app.cur_tab() else { return };
-    let d = app.data_of(t);
-    let start = t.parse.start;
-    let lines: Vec<&str> = (start..d.lines.len().min(start + 200)).map(|i| d.lines.get(i)).collect();
-    if lines.is_empty() {
-        app.notify("No data to analyze", Severity::Warning);
-        return;
+/// Ask for a name to save a guessed format under; its columns come next.
+pub fn offer_save(app: &mut App, pattern: &str) {
+    app.open_prompt("save_auto_format_input", "Enter name to save format or press <ESC> to skip", Some(pattern.into()));
+    if let Some(p) = app.prompt.as_mut() {
+        p.save_history = false;
     }
-    let c = crate::logformats::detect_with_inferred(&lines, 0.0);
-    if c.is_empty() {
-        app.notify("No known log format detected", Severity::Warning);
-        return;
-    }
-    if c.len() == 1 {
-        let f = c[0].0.clone();
-        apply_log_format(app, &f.name, &f.pattern);
-        return;
-    }
-    let opts = c
-        .iter()
-        .map(|(f, _)| {
-            let mut names = f.column_names();
-            names.sort();
-            let extra = names.len().saturating_sub(5);
-            let mut s = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
-            if extra > 0 {
-                s.push_str(&format!(" +{extra}"));
-            }
-            (format!("{} ({s})", f.name), format!("{}\u{0}{}", f.name, f.pattern))
-        })
-        .collect();
-    app.open_select("log_format_select", "Multiple log formats match — select one", opts, None);
 }
 
 pub fn apply_log_format(app: &mut App, name: &str, pattern: &str) {
     if name == crate::logformats::AUTO_DETECTED {
         switch_delimiter(app, pattern);
+        if app.prompt.as_ref().is_some_and(|p| p.id == "save_log_format_input") {
+            offer_save(app, pattern);
+        }
         return;
     }
     do_switch(app, pattern);
     with_tab(app, |t| t.parse.name = Some(name.to_string()));
-    app.notify(format!("Detected: {name}"), Severity::Info);
+    app.notify(format!("Log format: {name}"), Severity::Info);
 }
 
 // ------------------------------------------------------------------ output
@@ -1215,11 +1356,12 @@ fn copy(app: &mut App) {
 
 fn view_unparsed(app: &mut App) {
     let g = &app.groups[app.cur_group];
-    let st = &app.streams[g.stream];
-    let d = &st.data;
-    let start = g.tabs[0].parse.start;
+    let si = g.tabs[g.cur].stream;
+    let d = &app.streams[si].data;
+    let on_lines = || g.tabs.iter().filter(|t| t.stream == si);
+    let start = on_lines().next().unwrap().parse.start;
     let mut shown = vec![false; d.lines.len()];
-    for t in &g.tabs {
+    for t in on_lines() {
         let (Some(b), Some(h)) = (t.buf.as_ref(), t.parse.header) else {
             if let Some(b) = t.buf.as_ref() {
                 mark_shown(b, d, 0, &mut shown);
@@ -1246,13 +1388,13 @@ fn view_unparsed(app: &mut App) {
         let plan = if ingest::headerless(&sp.delim) { plan } else { plan[1..].to_vec() };
         (ingest::data_splitter(sp, names.len()), names, plan)
     };
-    let (si, idx) = (g.stream, g.cur);
+    let idx = g.cur;
     let pane = app.alloc_pane();
     let g = &app.groups[app.cur_group];
     let src = &g.tabs[idx];
     let mut t = Tab::new_pub(pane, format!("{}~unparsed", idx + 1), si, start, src.parse.merged);
     let d = &mut app.streams[si].data;
-    let sources: Vec<usize> = g.tabs.iter().map(|t| t.pane_id).collect();
+    let sources: Vec<usize> = g.tabs.iter().filter(|t| t.stream == si).map(|t| t.pane_id).collect();
     let mut table = crate::store::Table::with_plan(sp.clone(), names.len(), plan, usize::MAX);
     table.follow = false;
     d.tables.push(table);
@@ -1359,6 +1501,11 @@ pub fn prompt_submitted(app: &mut App, p: Ask, v: String) {
         }
         "regex_wizard_name_input" => crate::screens::wizard_submitted(app, &v),
         "column_naming_input" => crate::screens::naming_submitted(app, &v),
+        "save_auto_format_input" => {
+            if !v_trim.is_empty() {
+                crate::screens::start_format_naming(app, &v_trim, &p.ctx.unwrap_or_default());
+            }
+        }
         "save_log_format_input" => {
             if v_trim.is_empty() {
                 return;
@@ -1373,7 +1520,9 @@ pub fn prompt_submitted(app: &mut App, p: Ask, v: String) {
             }
         }
         "column_delimiter_input" => {
-            if !v.is_empty()
+            if let Some(f) = crate::logformats::by_name(&v_trim) {
+                apply_column_format(app, &f)
+            } else if !v.is_empty()
                 && (matches!(v.as_str(), "json" | "kv" | "\\t" | "space" | "space+")
                     || !crate::screens::maybe_start_wizard(app, &v, "column_delimiter"))
             {
@@ -1413,6 +1562,7 @@ pub fn select_chosen(app: &mut App, s: Select, v: String) {
         }
         "theme_select" => apply_theme(app, &v),
         "keymap_select" => apply_keymap(app, &v),
+        "memory_select" => app.memory_chosen(&v),
         "highlight_clear_confirm" => {
             if v == "yes" {
                 with_tab(app, |t| t.highlights.clear());
@@ -1489,12 +1639,7 @@ pub fn select_chosen(app: &mut App, s: Select, v: String) {
             }
         }
         "json_header_select" => apply_json_header(app, &v),
-        "log_format_select" => {
-            if let Some((n, p)) = v.split_once('\u{0}') {
-                let (n, p) = (n.to_string(), p.to_string());
-                apply_log_format(app, &n, &p);
-            }
-        }
+        crate::layout::SELECT => crate::layout::chosen(app, &v),
         "merge_select" => merge_with(app, &v),
         id if id.starts_with("session_") || id.starts_with("view_") => crate::sessions::select_chosen(app, id, &v, s.ctx),
         _ => {}
@@ -1599,7 +1744,9 @@ fn merge_with(app: &mut App, v: &str) {
     }
     let header = {
         let d = &app.streams[cur.stream].data;
-        cur.parse.header.map(|h| d.lines.get(h as usize).to_string())
+        // none in a table without one: its first line is among the rows
+        let headed = !cur.parse.splitter.as_ref().is_some_and(|s| s.headless);
+        cur.parse.header.filter(|_| headed).map(|h| d.lines.get(h as usize).to_string())
     };
     let mut state = crate::sessions::capture_tab(cur, &app.streams[cur.stream].data, true);
     state.filters.clear();

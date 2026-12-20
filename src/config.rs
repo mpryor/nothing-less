@@ -36,6 +36,15 @@ pub fn config_dir() -> PathBuf {
     if let Some(d) = TEST_CONFIG_DIR.with(|d| d.borrow().clone()) {
         return d;
     }
+    // never the settings and formats of whoever runs the tests
+    #[cfg(test)]
+    return PathBuf::from("/nonexistent/nless-tests");
+    #[cfg(not(test))]
+    home_config_dir()
+}
+
+#[cfg(not(test))]
+fn home_config_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     home.join(".config").join("nless")
 }
@@ -50,6 +59,22 @@ pub struct Config {
     pub latest_pypi_version: String,
     pub last_update_check: f64,
     pub status_format: String,
+    /// The newest lines of each input that the TUI keeps; 0 keeps them all
+    /// (and is not written: a config that never set it stays as it was).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub max_lines: usize,
+    /// Megabytes nless may hold in all; 0 is no limit (`:set max-memory`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub max_memory_mb: usize,
+    /// `pause`: reading stops at a limit and no line is dropped.
+    /// `disconnect`: the input is closed there.  Empty (and `drop`): the
+    /// oldest lines go (`:set at-limit`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub at_limit: String,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Default for Config {
@@ -62,6 +87,9 @@ impl Default for Config {
             latest_pypi_version: String::new(),
             last_update_check: 0.0,
             status_format: DEFAULT_STATUS_FORMAT.into(),
+            max_lines: 0,
+            max_memory_mb: 0,
+            at_limit: String::new(),
         }
     }
 }
@@ -168,6 +196,15 @@ impl Config {
         }
         if let Some(v) = s("status_format") {
             c.status_format = v;
+        }
+        if let Some(v) = o.get("max_lines").and_then(Value::as_u64) {
+            c.max_lines = v as usize;
+        }
+        if let Some(v) = o.get("max_memory_mb").and_then(Value::as_u64) {
+            c.max_memory_mb = v as usize;
+        }
+        if let Some(v) = s("at_limit") {
+            c.at_limit = v;
         }
         c
     }

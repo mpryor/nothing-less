@@ -7,7 +7,7 @@
            H  Previous buffer
            q  Close buffer or quit                        Filtering
            Q  Quit (pipe output if piped)              f  Filter column
-           N  New buffer                               F  Filter by cursor word                                                        ▇▇
+           N  New buffer                               F  Filter by cursor word
            r  Rename buffer                            e  Exclude from column
            M  Merge with another buffer                E  Exclude by cursor word
                                                        |  Filter all columns
@@ -20,6 +20,6 @@
               Navigation                               n  Next match
    h / b / B  Left                                     p  Previous match
        l / w  Right                                    +  Pin search as highlight (clears all if no search)
-           j  Down                                     -  Navigate, recolor, or remove pinned highlights
+left / right  Scroll left / right                      -  Navigate, recolor, or remove pinned highlights
  q to close · h/l to switch tabs · / to search
 --- toasts

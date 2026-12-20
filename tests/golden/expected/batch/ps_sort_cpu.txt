@@ -1,2 +1,2 @@
---- stderr: nless: no column named '%CPU' (columns: PID TTY, TIME CMD)
+--- stderr: nless: no column named '%CPU' (columns: PID, TTY, TIME, CMD)
 --- exit: 1

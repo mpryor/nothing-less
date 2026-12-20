@@ -1,7 +1,6 @@
-Some,tool,v1.2 output
 name,size,kind
 foo,10,file
 bar,200,dir
 baz,3,file
---- stderr: nless: 1 line left out: not 3 columns like the header (first: line 2)
+--- stderr: nless: 3 lines above the table left out
 --- exit: 0

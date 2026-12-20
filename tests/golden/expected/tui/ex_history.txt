@@ -9,13 +9,13 @@ time @                 host   status #   latency # ▼   bytes #   path
 2024-05-02T02:00:00Z   a      200        10            10        /q
 2024-05-01T10:04:59Z   a      200        7.25                    /x
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│delimiter  — change delimiter                                                                                                             │
-│set theme  — switch theme                                                                                                                 │
-│set keymap  — switch keymap                                                                                                               │
+│set max-lines  — keep only the newest N lines of each input, in every run (off: keep all)                                                 │
+│set max-memory  — keep nless to about this much memory, in every run (e.g. 500mb; off: no limit)                                          │
+│set at-limit  — at a limit, drop the oldest lines, pause reading or disconnect the input, in every run                                    │
 │mark  — set mark at current row (e.g. :mark a)                                                                                            │
 │marks  — list all marks in current buffer                                                                                                 │
-│delmark  — delete mark(s) (e.g. :delmark a or :delmark abc)                                                                             ▂▂│
-│delmarks!  — delete all marks                                                                                                             │
+│delmark  — delete mark(s) (e.g. :delmark a or :delmark abc)                                                                               │
+│delmarks!  — delete all marks                                                                                                           ▆▆│
 │help  — show help screen                                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎

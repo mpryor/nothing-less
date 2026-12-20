@@ -175,12 +175,16 @@ mod streaming {
         assert!(text.contains("Bartholomew"));
     }
 
+    /// (After a first batch that settles the reading: fewer lines are read
+    /// again with the row, as they would be in a file.)
     #[test]
     fn a_row_that_does_not_fit_is_left_out() {
         let mut l = live(&[]);
-        l.feed(&["a,b,c", "1,2,3", "4,5,6"]);
+        let mut lines = vec!["a,b,c".to_string()];
+        lines.extend((0..crate::ingest::FIRST_BATCH_LINES).map(|i| format!("{i},2,3")));
+        l.feed(&lines);
         l.feed(&["only,two"]);
-        assert_eq!(l.rows(0).len(), 2);
+        assert_eq!(l.rows(0).len(), crate::ingest::FIRST_BATCH_LINES);
         assert_eq!(l.skipped(), 1);
     }
 
@@ -274,6 +278,661 @@ mod streaming {
         l.feed(&K8S);
         assert!(l.rows(0).is_empty());
         assert!(l.notices().iter().any(|n| n.contains("'nope'")));
+    }
+
+    /// `P` offers layouts that do not fit the lines too, and goes back.
+    #[test]
+    fn the_layout_picker_offers_everything() {
+        let mut l = live(&[]);
+        crate::logformats::save_custom_format("Pod logs", r"(?P<pod>\S+)\s+(?P<container>\S+)\s+(?P<rest>.*)").unwrap();
+        l.feed(&["id,first name,home town,team", "1,Ann Lee,New York,red", "2,Bo Ray,San Jose,blue"]);
+        assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
+        let pick = |l: &mut Live, filter: &str| {
+            crate::actions::run(&mut l.app, "detect_log_format");
+            let s = l.app.select.as_ref().unwrap();
+            assert!(s.options.iter().any(|o| o.0.contains("Syslog (RFC 3164)")));
+            for c in filter.chars() {
+                l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(&c.to_string())));
+            }
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
+            l.turn();
+        };
+        pick(&mut l, "pod");
+        assert_eq!(l.columns(0), ["pod", "container", "rest"]);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("Pod logs"));
+        pick(&mut l, "csv");
+        assert_eq!(l.columns(0), ["id", "first name", "home town", "team"]);
+        assert_eq!(l.rows(0).len(), 2);
+        // what suits the lines is highlighted first
+        pick(&mut l, "");
+        assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
+    }
+
+    /// `P` lists everything by confidence, also what nless did not pick.
+    #[test]
+    fn the_layout_picker_is_sorted_by_confidence() {
+        let mut l = live(&[]);
+        l.feed(&["this, is, a, test", "this, is, a, vest", "I, say, this, injest", "lol, hello, my, chest"]);
+        assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
+        crate::actions::run(&mut l.app, "detect_log_format");
+        let options = &l.app.select.as_ref().unwrap().options;
+        let percent: Vec<u32> = options.iter().map(|o| o.0.split_once('%').unwrap().0.trim().parse().unwrap()).collect();
+        assert!(percent.is_sorted_by(|a, b| a >= b), "{percent:?}");
+        let at = |name: &str| options.iter().position(|o| o.0.split_once("%  ").unwrap().1.starts_with(name)).unwrap();
+        assert_eq!(at("csv"), 0);
+        assert!(percent[at("space")] >= 60 && at("space") < at("tab"));
+    }
+
+    /// Two saved formats that both match: the one with more columns is surer.
+    #[test]
+    fn more_columns_make_a_saved_format_surer() {
+        let mut l = live(&[]);
+        crate::logformats::save_custom_format("n", "(?P<msg>.*),(?P<msg2>.*)").unwrap();
+        crate::logformats::save_custom_format("m", "(?P<msg1>.*),(?P<msg2>.*),(?P<msg3>.*),(?P<msg4>.*)").unwrap();
+        l.feed(&["this, is, a, test", "this, is, a, vest", "I, say, this, injest", "lol, hello, my, chest"]);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("m"));
+        crate::actions::run(&mut l.app, "detect_log_format");
+        let options = &l.app.select.as_ref().unwrap().options;
+        assert!(options[0].0.starts_with(" 97%  m ("), "{}", options[0].0);
+        assert!(options[1].0.starts_with(" 94%  n ("), "{}", options[1].0);
+    }
+
+    /// `d` takes a log format by name, for a log behind a prefix.
+    #[test]
+    fn a_column_is_split_by_a_log_format() {
+        let hap = |i: usize| {
+            format!(
+                "192.0.2.{i}:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 \"GET /p/{i} HTTP/1.1\""
+            )
+        };
+        let line = |i: usize, s: &str| format!("pod-{i} haproxy {s}");
+        let mut l = live(&["-d", r"(?P<pod>\S+) (?P<status>\S+) (?P<message>.*)"]);
+        let notice = "[NOTICE]   (1) : see 192.0.2.1:1 [x]";
+        l.feed(&[line(0, notice), line(1, &hap(1)), line(2, &hap(2))]);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            l.turn();
+        };
+        key(&mut l, "$");
+        key(&mut l, "d");
+        let (formats, matching) = crate::layout::column_formats(&l.app);
+        assert_eq!((formats[0].0.as_str(), matching), ("HAProxy HTTP", 1));
+        for c in "haproxy http".chars() {
+            key(&mut l, if c == ' ' { "space".to_string() } else { c.to_string() }.as_str());
+        }
+        key(&mut l, "enter");
+        let at = |l: &Live, c: &str| l.columns(0).iter().position(|n| n == c).unwrap_or_else(|| panic!("{c} in {:?}", l.columns(0)));
+        // the name in use gets the column's name in front
+        let (path, status, message) = (at(&l, "path"), at(&l, "message.status"), at(&l, "message"));
+        let rows = l.rows(0);
+        assert_eq!((rows[0][path].as_str(), rows[0][message].as_str()), ("", notice));
+        assert_eq!((rows[2][path].as_str(), rows[2][status].as_str()), ("/p/2", "200"));
+        l.feed(&[line(3, &hap(3)), line(4, notice)]);
+        let rows = l.rows(0);
+        assert_eq!(rows.iter().map(|r| r[path].as_str()).collect::<Vec<_>>(), ["", "/p/1", "/p/2", "/p/3", ""]);
+        assert_eq!(rows[3][at(&l, "client_ip")], "192.0.2.3");
+    }
+
+    /// `P` on a log behind a prefix: the prefix and the format in one, with
+    /// the lines the format does not match kept.
+    #[test]
+    fn a_wrapped_format_is_offered_and_streams() {
+        let line = |i: usize| {
+            format!(
+                "lb-0 haproxy 192.0.2.{i}:33317 [06/Feb/2009:12:14:14.655] http-in static/srv1 10/0/30/69/109 200 2750 - - ---- 1/1/1/1/0 0/0 \"GET /p/{i} HTTP/1.1\""
+            )
+        };
+        let notice = "lb-0 haproxy [NOTICE]   (1) : Loading success.".to_string();
+        let mut l = live(&[]);
+        let mut first: Vec<String> = (1..20).map(line).collect();
+        first.insert(0, notice.clone());
+        l.feed(&first);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            l.turn();
+        };
+        key(&mut l, "P");
+        let s = l.app.select.as_ref().unwrap();
+        let top = &s.options[s.shown()[0]].0;
+        assert!(top.contains("stern + HAProxy HTTP (pod, container, "), "{top}");
+        key(&mut l, "enter");
+        l.feed(&[line(20), notice]);
+        let at = |c: &str| l.columns(0).iter().position(|n| n == c).unwrap();
+        let (pod, path, unparsed) = (at("pod"), at("path"), at("unparsed"));
+        let rows = l.rows(0);
+        assert_eq!(rows.len(), 22);
+        assert!(rows.iter().all(|r| r[pod] == "lb-0"));
+        assert_eq!((rows[20][path].as_str(), rows[20][unparsed].as_str()), ("/p/20", ""));
+        for r in [&rows[0], &rows[21]] {
+            assert_eq!((r[path].as_str(), r[unparsed].as_str()), ("", "[NOTICE]   (1) : Loading success."));
+        }
+    }
+
+    /// A guessed format is saved under the names the user gives its columns.
+    #[test]
+    fn a_guessed_format_is_saved_with_new_names() {
+        let lines = [
+            "[job-17] step=compile status=ok took 12s",
+            "[job-18] step=test status=fail took 3s and then some",
+            "[job-19] step=deploy status=ok",
+            "[job-20] step=compile status=ok took 11s at night",
+        ];
+        let mut l = live(&[]);
+        l.feed(&lines);
+        assert!(matches!(l.delimiter(), Delimiter::Regex { .. }));
+        let before = l.columns(0);
+        assert!(before.len() >= 4, "{before:?}");
+        let enter = |l: &mut Live, text: &str| {
+            for c in text.chars() {
+                let k = if c == ' ' { "space".to_string() } else { c.to_string() };
+                l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(&k)));
+            }
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
+            l.turn();
+        };
+        // it is in use already, so choosing it is how to save it
+        crate::actions::run(&mut l.app, "detect_log_format");
+        enter(&mut l, "auto");
+        assert_eq!(l.app.prompt.as_ref().unwrap().id, "save_auto_format_input");
+        enter(&mut l, "Jobs");
+        enter(&mut l, "job id");
+        // a name in use is refused, and asked for again
+        enter(&mut l, "job_id");
+        enter(&mut l, "");
+        enter(&mut l, "result");
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("escape")));
+        l.turn();
+        assert!(l.app.prompt.is_none() && l.app.naming.is_none());
+        let mut want = before.clone();
+        want[0] = "job_id".into();
+        want[2] = "result".into();
+        assert_eq!(l.columns(0), want);
+        assert_eq!(l.rows(0).len(), 4);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("Jobs"));
+        let saved = crate::logformats::load_custom_formats();
+        assert_eq!(saved.len(), 1);
+        assert!(matches!(l.delimiter(), Delimiter::Regex { pattern, .. } if *pattern == saved[0].pattern));
+        l.feed(&["[job-21] step=test status=ok took 4s"]);
+        assert_eq!(l.rows(0).len(), 5);
+    }
+
+    /// Highlighting a layout shows it; only Enter applies it.
+    #[test]
+    fn the_layout_picker_previews() {
+        let mut l = live(&[]);
+        let mut lines = vec!["id,first name,home town,team".to_string()];
+        lines.extend((0..500).map(|i| format!("{i},Ann Lee,New York,red")));
+        l.feed(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        l.app.cur_tab_mut().unwrap().row = 300;
+        let before = l.columns(0);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        let shown = |l: &Live| {
+            let (t, _) = l.app.preview.as_ref()?.shown.as_ref()?;
+            Some((t.buf.as_ref().unwrap().names(), t.rows()))
+        };
+        crate::actions::run(&mut l.app, "detect_log_format");
+        crate::layout::refresh(&mut l.app);
+        // csv leads, and is what the tab shows already
+        assert_eq!(shown(&l), None);
+        for c in "raw".chars() {
+            key(&mut l, &c.to_string());
+        }
+        assert_eq!(shown(&l), Some((vec!["log".to_string(), "_arrival".to_string()], 200)));
+        key(&mut l, "escape");
+        assert!(l.app.preview.is_none());
+        assert_eq!((l.columns(0), l.rows(0).len(), l.tab(0).row), (before.clone(), 500, 300));
+        // choosing the one in use leaves the view as it is
+        crate::actions::run(&mut l.app, "detect_log_format");
+        key(&mut l, "enter");
+        l.turn();
+        assert_eq!((l.columns(0), l.tab(0).row), (before, 300));
+    }
+
+    /// The `d` prompt shows the split it would make, on the rows in view.
+    #[test]
+    fn the_column_prompt_previews() {
+        let mut l = live(&["-d", ","]);
+        let mut lines = vec!["id,team,path".to_string()];
+        lines.extend((0..1000).map(|i| format!("{i},{},/p{i}/q r", if i % 2 == 0 { "red" } else { "blue" })));
+        l.feed(&lines);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        let typed = |l: &mut Live, s: &str| {
+            l.app.on_event(crossterm::event::Event::Paste(s.to_string()));
+            crate::layout::refresh(&mut l.app);
+        };
+        // the names after the first three, and the cursor row
+        let shown = |l: &Live| {
+            let (t, d) = l.app.preview.as_ref()?.shown.as_ref()?;
+            let b = t.buf.as_ref().unwrap();
+            let vis = b.visible();
+            Some((
+                vis[3..].iter().map(|&c| b.columns[c].name.clone()).collect::<Vec<_>>(),
+                vis.iter().map(|&c| b.cell(d, t.row, c).into_owned()).collect::<Vec<_>>(),
+                b.len(),
+            ))
+        };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let before = l.columns(0);
+        l.app.cur_tab_mut().unwrap().row = 700;
+        key(&mut l, "$");
+        key(&mut l, "d");
+        assert_eq!(shown(&l), None, "opening the prompt changes nothing");
+        // half a regex, then a whole one
+        typed(&mut l, r"/(\w+");
+        assert_eq!(shown(&l), None);
+        typed(&mut l, r")/(?P<rest>.*)");
+        let split = s(&["700", "red", "/p700/q r", "p700", "q r"]);
+        assert_eq!(shown(&l), Some((s(&["path-1", "rest"]), split.clone(), 200)));
+        assert_eq!((l.columns(0), l.rows(0).len()), (before.clone(), 1000));
+        // naming its group keeps the preview
+        key(&mut l, "enter");
+        assert_eq!(shown(&l).unwrap().1, split);
+        key(&mut l, "escape");
+        key(&mut l, "escape");
+        assert!(l.app.preview.is_none());
+        assert_eq!((l.columns(0), l.tab(0).row), (before, 700));
+        // matches nothing; the start of a name; a delimiter
+        for (v, parts) in [(r"(\d+)zzz", None), ("q", None), ("/", Some(s(&["path-1", "path-2", "path-3"])))] {
+            key(&mut l, "d");
+            typed(&mut l, v);
+            assert_eq!(shown(&l).map(|s| s.0), parts, "{v}");
+            key(&mut l, "escape");
+            key(&mut l, "escape");
+        }
+        // a highlighted suggestion, without typing
+        key(&mut l, "d");
+        let at = l.app.prompt.as_ref().unwrap().input.items().iter().position(|i| i == "space").unwrap();
+        for _ in 0..=at {
+            key(&mut l, "down");
+        }
+        assert_eq!(shown(&l).unwrap().1[3..], s(&["/p700/q", "r"]));
+        key(&mut l, "escape");
+        key(&mut l, "escape");
+        // a sorted and grouped view keeps its order, counts and aggregates
+        l.app.in_place(|t, _| {
+            let b = t.buf.as_mut().unwrap();
+            b.toggle_unique("team");
+            b.sort = Some(("team".into(), false));
+        });
+        let rows = l.rows(0);
+        l.app.cur_tab_mut().unwrap().row = 1;
+        key(&mut l, "$");
+        key(&mut l, "d");
+        typed(&mut l, r"(?P<a>\w)(?P<b>.*)");
+        let got = shown(&l).unwrap();
+        assert_eq!(rows[1], ["500", "red"]);
+        assert_eq!((got.1, got.2), (s(&["500", "red", "r", "ed"]), 2));
+        key(&mut l, "enter");
+        l.turn();
+        assert!(l.app.preview.is_none());
+        assert_eq!(l.columns(0).iter().filter(|c| *c == "a" || *c == "b").count(), 2);
+    }
+
+    /// The `D` prompt shows the lines under what is typed or highlighted.
+    #[test]
+    fn the_delimiter_prompt_previews() {
+        let mut l = live(&["-d", ","]);
+        l.feed(&["id,team", "1 x,red", "2 y,blue"]);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        let typed = |l: &mut Live, s: &str| {
+            l.app.on_event(crossterm::event::Event::Paste(s.to_string()));
+            crate::layout::refresh(&mut l.app);
+        };
+        let shown = |l: &Live| {
+            let (t, d) = l.app.preview.as_ref()?.shown.as_ref()?;
+            let b = t.buf.as_ref().unwrap();
+            let names: Vec<String> = b.visible().iter().map(|&c| b.columns[c].name.clone()).collect();
+            Some((names.join("|"), b.len(), b.cell(d, b.len() - 1, 0).into_owned()))
+        };
+        let is = |names: &str, n: usize, cell: &str| Some((names.to_string(), n, cell.to_string()));
+        let close = |l: &mut Live| {
+            key(l, "escape");
+            key(l, "escape");
+            assert!(l.app.preview.is_none() && l.app.prompt.is_none());
+        };
+        key(&mut l, "D");
+        assert_eq!(shown(&l), None);
+        for (v, want) in [
+            ("raw", is("log", 3, "2 y,blue")),
+            (r"(?P<n>\d) (?P<rest>.*)", is("n|rest", 2, "2")),
+            // in use, no such delimiter, the start of a word, no match, no regex
+            (",", None),
+            ("|", None),
+            ("ra", None),
+            (r"(\d{9})", None),
+            (r"(\d", None),
+        ] {
+            typed(&mut l, v);
+            assert_eq!(shown(&l), want, "{v}");
+            close(&mut l);
+            key(&mut l, "D");
+        }
+        // naming the groups keeps it, under the names so far
+        typed(&mut l, r"(\d) (.*)");
+        assert_eq!(shown(&l).unwrap().1, 2);
+        key(&mut l, "enter");
+        typed(&mut l, "num");
+        key(&mut l, "enter");
+        assert!(shown(&l).unwrap().0.starts_with("num|"));
+        close(&mut l);
+        assert_eq!(l.columns(0), ["id", "team"]);
+        // a highlighted suggestion, then Enter
+        key(&mut l, "D");
+        let at = l.app.prompt.as_ref().unwrap().input.items().iter().position(|i| i == "raw").unwrap();
+        for _ in 0..=at {
+            key(&mut l, "down");
+        }
+        assert_eq!(shown(&l), is("log", 3, "2 y,blue"));
+        key(&mut l, "enter");
+        assert!(l.app.preview.is_none() && l.tab(0).raw());
+    }
+
+    /// The columns split from raw lines are drawn, in the preview and after.
+    #[test]
+    fn a_raw_line_is_split() {
+        let mut l = live(&["--raw"]);
+        l.feed(&["this, is, a, test", "I, say, this, ingest"]);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let mut screen = |l: &mut Live| {
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+            term.backend().to_string()
+        };
+        assert!(l.tab(0).pager());
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("d")));
+        assert!(!screen(&mut l).contains("log-1"));
+        l.app.on_event(crossterm::event::Event::Paste(",".into()));
+        let preview = screen(&mut l);
+        // the columns line up: each is as wide as its widest cell
+        assert!(preview.contains("log                    log-1   log-2"), "{preview}");
+        assert!(preview.contains("log-4"));
+        assert!(l.tab(0).pager(), "the tab itself is as it was");
+        l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
+        assert!(screen(&mut l).contains("log-4"));
+        assert!(!l.tab(0).pager());
+    }
+
+    fn press(l: &mut Live, keys: &str) {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        for k in keys.split(' ') {
+            let e = match k.strip_prefix("shift+") {
+                Some("left") => KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT),
+                Some("right") => KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT),
+                _ => crate::golden::key_event(k),
+            };
+            l.app.on_event(Event::Key(e));
+        }
+    }
+
+    /// The arrows go along a raw line, and along a cell wider than the screen.
+    #[test]
+    fn the_arrows_scroll_sideways() {
+        let long = |n: usize| (0..n).map(|i| format!("w{i:03}")).collect::<String>();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let mut draw = |l: &mut Live| {
+            l.app.ensure_widths();
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+            term.backend().to_string()
+        };
+        // 200 wide
+        let mut l = live(&["--raw"]);
+        l.feed(&[long(50), "short".into()]);
+        draw(&mut l);
+        press(&mut l, "right");
+        let s = draw(&mut l);
+        assert!(s.contains("w013") && !s.contains("w011"), "{s}");
+        press(&mut l, "right right right");
+        let s = draw(&mut l);
+        assert!(s.contains("w049") && s.contains("w025") && !s.contains("w024"), "stops at the end: {s}");
+        press(&mut l, "left h left");
+        assert!(draw(&mut l).contains("w000"));
+        press(&mut l, "$");
+        assert!(draw(&mut l).contains("w049"));
+        press(&mut l, "0");
+        assert!(draw(&mut l).contains("w000"));
+
+        let mut l = live(&["-d", ","]);
+        l.feed(&["a,b,c".to_string(), format!("1,{},3", long(50))]);
+        draw(&mut l);
+        press(&mut l, "right");
+        assert!(draw(&mut l).contains("w000"));
+        press(&mut l, "right");
+        let s = draw(&mut l);
+        assert!(l.tab(0).col == 1 && s.contains("w013") && !s.contains("w011"), "{s}");
+        press(&mut l, "right right");
+        assert!(l.tab(0).col == 1 && draw(&mut l).contains("w049"));
+        // past its end is the next column, and back is to the start of the cell
+        press(&mut l, "right");
+        assert_eq!(l.tab(0).col, 2);
+        draw(&mut l);
+        press(&mut l, "left");
+        assert!(l.tab(0).col == 1 && draw(&mut l).contains("w000"));
+        // l goes by columns
+        press(&mut l, "l");
+        assert_eq!(l.tab(0).col, 2);
+    }
+
+    /// Keys the prompt or list has no use for, and the mouse, scroll a preview.
+    #[test]
+    fn a_preview_scrolls() {
+        use crossterm::event::{Event, KeyModifiers, MouseEvent, MouseEventKind};
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 24)).unwrap();
+        let mut draw = |l: &mut Live| {
+            l.app.ensure_widths();
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+        };
+        let at = |l: &Live| {
+            let t = &l.app.preview.as_ref().unwrap().shown.as_ref().unwrap().0;
+            (t.row, t.col, t.scroll_y, t.scroll_x)
+        };
+        let wheel = |l: &mut Live, kind| {
+            l.app.on_event(Event::Mouse(MouseEvent { kind, column: 5, row: 8, modifiers: KeyModifiers::NONE }));
+        };
+        let cell = "x".repeat(30);
+        let line = |i: usize| format!("{i},{cell},{cell},{cell}");
+        let mut l = live(&["--raw"]);
+        l.feed(&(0..150).map(line).collect::<Vec<_>>());
+        draw(&mut l);
+        press(&mut l, "D");
+        l.app.on_event(Event::Paste(",".into()));
+        draw(&mut l);
+        assert_eq!(at(&l), (0, 0, 0, 0));
+        press(&mut l, "pagedown pagedown");
+        draw(&mut l);
+        let down = at(&l);
+        assert!(down.0 > 20 && down.2 > 0, "{down:?}");
+        // plain arrows move in the text, shifted ones in the table
+        press(&mut l, "left");
+        draw(&mut l);
+        assert_eq!(at(&l), down);
+        press(&mut l, "shift+right shift+right");
+        draw(&mut l);
+        assert!(at(&l).1 == 2 && at(&l).3 > 0);
+        wheel(&mut l, MouseEventKind::ScrollUp);
+        draw(&mut l);
+        assert_eq!(at(&l).0, down.0 - 3);
+        let x = at(&l).3;
+        wheel(&mut l, MouseEventKind::ScrollRight);
+        draw(&mut l);
+        assert!(at(&l).3 > x);
+        // more lines rebuild it where it was
+        let was = at(&l);
+        l.feed(&(150..170).map(line).collect::<Vec<_>>());
+        draw(&mut l);
+        assert_eq!(at(&l), was);
+        assert_eq!(l.app.prompt.as_ref().unwrap().input.value(), ",");
+        press(&mut l, "escape escape");
+        draw(&mut l);
+        assert!(l.app.preview.is_none());
+        let t = l.tab(0);
+        assert_eq!((t.row, t.scroll_x, t.pager()), (0, 0, true), "the tab itself did not move");
+
+        // the list has no text to move in
+        press(&mut l, "P");
+        draw(&mut l);
+        for _ in 0..20 {
+            if l.app.preview.as_ref().is_some_and(|p| p.shown.as_ref().is_some_and(|s| s.0.visible().len() > 1)) {
+                break;
+            }
+            press(&mut l, "down");
+            draw(&mut l);
+        }
+        press(&mut l, "right pagedown");
+        draw(&mut l);
+        assert!(at(&l).0 > 0 && at(&l).1 == 1);
+    }
+
+    /// Two spaces: split, or a message saying why the table looks as it does.
+    #[test]
+    fn a_two_space_preview_explains_itself() {
+        let typed = |lines: &[&str], prompt: &str| {
+            let mut l = live(&["--raw"]);
+            l.feed(lines);
+            press(&mut l, &format!("{prompt} space"));
+            crate::layout::refresh(&mut l.app);
+            press(&mut l, "space");
+            crate::layout::refresh(&mut l.app);
+            l
+        };
+        let flash = |l: &Live| match l.app.preview.as_ref().and_then(|p| p.shown.as_ref()) {
+            Some((t, _)) => (t.visible().len(), t.flash_text().unwrap_or_default().to_string()),
+            None => (0, l.tab(0).flash_text().unwrap_or_default().to_string()),
+        };
+        let table = ["NAME   LAST SEEN   AGE", "a b    1 day       3d", "c      2 days      4d"];
+        assert_eq!(flash(&typed(&table, "D")), (3, "Preview".into()));
+        let single = ["a b c", "d e f"];
+        assert_eq!(flash(&typed(&single, "D")), (0, "space+ does not split these lines".into()));
+        assert_eq!(flash(&typed(&single, "d")), (0, "Delimiter did not split cell into multiple parts".into()));
+        let few = ["a   b", "c   d", "e f", "g h", "i j", "k l"];
+        assert_eq!(flash(&typed(&few, "D")), (2, "Preview: only 2 of the 6 lines fit".into()));
+    }
+
+    /// `D` lists the delimiters by how well they split the lines, with what
+    /// was typed before among them.
+    #[test]
+    fn delimiters_are_listed_by_confidence() {
+        let mut l = live(&["--raw"]);
+        l.feed(&["jas  hia  hii"; 5]);
+        let list = |h: &[&str]| {
+            let h: Vec<String> = h.iter().map(|s| s.to_string()).collect();
+            crate::layout::line_delimiters(&l.app, &h)
+        };
+        let all = list(&["  ", r"(\S+)  (.*)", "#"]);
+        let top: Vec<_> = all[..4].iter().map(|(v, d)| (v.as_str(), d.as_str())).collect();
+        let want = [
+            ("space+", "85%: 3 columns"),
+            ("space", "70%: 3 columns"),
+            (r"(\S+)  (.*)", "50%: 2 columns"),
+            ("raw", "20% (current)"),
+        ];
+        assert_eq!(top, want);
+        assert!(all.iter().any(|(v, d)| v == "json" && d == "0%"));
+        assert_eq!(all.len(), 11, "two spaces are space+ already: {all:?}");
+        press(&mut l, "D");
+        let p = l.app.prompt.as_ref().unwrap();
+        assert!(p.input.items().contains(&"json".to_string()));
+        assert!(p.input.description(0).unwrap().contains('%'));
+    }
+
+    #[test]
+    fn a_table_under_title_lines_is_detected() {
+        let open = |lines: &[&str]| {
+            let mut l = live(&[]);
+            l.feed(lines);
+            let t = l.app.cur_tab().unwrap();
+            let b = t.buf.as_ref().unwrap();
+            (t.parse.delimiter().unwrap().display().to_string(), b.len(), t.parse.preamble.len())
+        };
+        let space2 = |n| [vec!["Title"; n], vec!["jas  hia  hii"; 37]].concat();
+        let plus = Delimiter::DoubleSpace.display().to_string();
+        assert_eq!(open(&space2(5)), (plus.clone(), 36, 5));
+        assert_eq!(open(&space2(40)), (plus, 36, 40));
+        assert_eq!(open(&["Report", "", "a,b,c", "1,2,3", "4,5,6"]), ("csv".into(), 2, 2));
+        // text and code are not tables
+        for text in [
+            &["Title", "one two three", "four five", "six seven eight nine", "ten"][..],
+            &["fn main() {", "let a = 1;", "let b = 2;", "let c = 3;", "}"],
+        ] {
+            assert_eq!(open(text).0, "raw", "{text:?}");
+        }
+    }
+
+    /// Title lines do not name the columns when a raw tab is split, and none
+    /// of the lines is lost on the way back.
+    #[test]
+    fn lines_above_a_table_are_not_its_header() {
+        let mut l = live(&["--raw"]);
+        l.feed(&["Title", "Title", "a  b  c", "1  2  3", "4  5  6"]);
+        for d in ["space+", "space", "raw", "space+"] {
+            crate::actions::switch_delimiter(&mut l.app, d);
+            let t = l.app.cur_tab().unwrap();
+            let b = t.buf.as_ref().unwrap();
+            let want = if d == "raw" { (1, 5, 0) } else { (3, 2, 2) };
+            assert_eq!((b.visible().len(), b.len(), t.parse.preamble.len()), want, "{d}");
+        }
+        // prose that splits by accident keeps its first line
+        let mut l = live(&["--raw"]);
+        l.feed(&["Title", "a, b", "c", "d", "e"]);
+        crate::actions::switch_delimiter(&mut l.app, ",");
+        assert!(l.app.cur_tab().unwrap().parse.preamble.is_empty());
+    }
+
+    /// `D` json on a raw tab reads a document spread over many lines, keeps
+    /// up with more of it, and `raw` gives the lines back.
+    #[test]
+    fn raw_lines_of_a_json_document_can_be_read_as_json() {
+        let cells = |l: &Live| -> Vec<Vec<String>> {
+            let t = l.app.cur_tab().unwrap();
+            let (b, d) = (t.buf.as_ref().unwrap(), l.app.data_of(t));
+            (0..b.len()).map(|i| b.visible().iter().map(|&c| b.cell(d, i, c).into_owned()).collect()).collect()
+        };
+        let mut l = live(&["--raw"]);
+        let doc = ["[", "  {", "    \"a\": 1,", "    \"b\": \"x\"", "  },", "  {", "    \"a\": 2,"];
+        l.feed(&doc);
+        press(&mut l, "D j s o n");
+        crate::layout::refresh(&mut l.app);
+        let (t, _) = l.app.preview.as_ref().unwrap().shown.as_ref().expect("a preview");
+        assert_eq!((t.rows(), t.visible().len()), (1, 2));
+        press(&mut l, "enter");
+        assert_eq!(cells(&l), [["1", "x"]]);
+        // the rest of the second object, and a line that is no JSON
+        l.feed(&["    \"b\": \"y\"", "  }", "]", "done"]);
+        assert_eq!(cells(&l), [["1", "x"], ["2", "y"]]);
+        let t = l.app.cur_tab().unwrap();
+        assert_eq!(l.app.data_of(t).tables[t.buf.as_ref().unwrap().table].rejected.len(), 1);
+        // what is left out is counted on the joined lines
+        press(&mut l, "~");
+        assert_eq!(cells(&l), [["done"]]);
+        press(&mut l, "q");
+        crate::actions::do_switch(&mut l.app, "raw");
+        assert_eq!(cells(&l).len(), 11);
+        assert_eq!(cells(&l)[0], ["["]);
+        l.feed(&["more"]);
+        assert_eq!(cells(&l).len(), 12);
+        // a second tab stays on the lines while the first is JSON
+        crate::actions::do_switch(&mut l.app, "json");
+        press(&mut l, "N");
+        l.turn();
+        assert_eq!(l.app.group().tabs.len(), 2);
+    }
+
+    /// What was chosen with `D` is not replaced when more lines arrive.
+    #[test]
+    fn a_chosen_delimiter_is_not_detected_again() {
+        let mut l = live(&[]);
+        l.feed(&["some words here", "other text", "x"]);
+        crate::actions::do_switch(&mut l.app, "raw");
+        let more: Vec<String> = (0..60).map(|i| format!("{i},b,c,d")).collect();
+        l.feed(&more);
+        assert!(l.app.cur_tab().unwrap().parse.raw_mode());
     }
 
     /// A stack trace early on must not replace a detected log format.
@@ -812,5 +1471,1331 @@ mod sessions {
     fn an_old_file_gets_the_defaults() {
         let s = state_from_value(&serde_json::json!({"delimiter": ",", "raw_mode": false, "filters": [], "columns": []})).unwrap();
         assert_eq!(s, BufferState { delimiter: Some(",".into()), ..Default::default() });
+    }
+}
+
+/// A search for plain text finds the same cells whichever way it looks:
+/// in every cell, in each line first, or in the whole text first.
+#[test]
+fn a_plain_search_finds_the_same_cells_each_way() {
+    use crossterm::event::Event as Term;
+    let mut l = live(&[]);
+    l.feed(&[
+        "id,text,note",
+        // the cell is `say "hi" now`, which the line does not hold
+        r#"1,"say ""hi"" now",alp"#,
+        // "alp" and "ha" lie end to end in the text and are no match
+        "ha,plain,alpha",
+        r#"3,"a,b",Alpha"#,
+        "4,x,beta",
+        "5,,héllo alpha",
+    ]);
+    let found = |l: &Live, what: &str, from: usize| -> Vec<(String, usize)> {
+        let tab = l.app.cur_tab().unwrap();
+        let (b, d) = (tab.buf.as_ref().unwrap(), l.app.data_of(tab));
+        let mut counts = vec![];
+        for pat in ["alpha", "\"hi\" n", "a,b", "x", "zeta", "h", "é", "5", "nothing", "alp"] {
+            let re = fancy_regex::Regex::new(&format!("(?i){pat}")).unwrap();
+            let cells = crate::actions::find_matches_by(b, d, &re, from, 0);
+            for mode in [1, 2] {
+                let got = crate::actions::find_matches_by(b, d, &re, from, mode);
+                assert_eq!(got, cells, "{what}: {pat:?} looked for in way {mode}");
+            }
+            counts.push((pat.to_string(), cells.len()));
+        }
+        counts
+    };
+    let count = |c: &[(String, usize)], pat: &str| c.iter().find(|(p, _)| p == pat).unwrap().1;
+    let c = found(&l, "as loaded", 0);
+    assert_eq!((count(&c, "alpha"), count(&c, "\"hi\" n"), count(&c, "a,b"), count(&c, "zeta")), (3, 1, 1, 0), "{c:?}");
+    // sorted by the last column
+    for k in ["l", "l", "s"] {
+        l.app.on_event(Term::Key(crate::golden::key_event(k)));
+    }
+    l.turn();
+    assert_eq!(count(&found(&l, "sorted", 0), "alpha"), 3);
+    // a column whose cells are rewritten: "zeta" is in no line
+    for k in ["h", ":"] {
+        l.app.on_event(Term::Key(crate::golden::key_event(k)));
+    }
+    l.app.on_event(Term::Paste("s/x/zeta/".into()));
+    l.app.on_event(Term::Key(crate::golden::key_event("enter")));
+    l.turn();
+    assert_eq!(count(&found(&l, "rewritten", 0), "zeta"), 1);
+    // rows that arrive later, looked at from the first of them
+    let before = l.tab(0).rows();
+    l.feed(&[r#"6,"more ""hi"" now",alpha"#, "7,x,y"]);
+    let c = found(&l, "more rows", before.min(l.app.cur_tab().unwrap().rows()));
+    assert!(count(&c, "h") > 0, "{c:?}");
+    found(&l, "all rows again", 0);
+}
+
+#[test]
+fn a_fast_stream_shows_its_new_rows_once_it_is_seen_to_pause() {
+    let batch = |from: usize| -> Vec<String> { (from..from + 5000).map(|i| format!("{i},x")).collect() };
+    let mut l = live(&[]);
+    l.feed(&["id,name", "0,x"]);
+    l.app.streams[0].started -= std::time::Duration::from_secs(2);
+    // 5,000 lines in a frame, frame after frame: it could be a file
+    // being read through
+    l.feed_now(&batch(1));
+    l.feed_now(&batch(5001));
+    assert!(!l.tab(0).parse.initial_load_done);
+    assert!(!l.tab(0).is_fresh(l.rows(0).len() - 1));
+    // the reader found the source stopping between its writes
+    l.app.tx.send(Event::Paced { source: l.source }).unwrap();
+    l.feed_now(&batch(10_001));
+    assert!(l.tab(0).parse.initial_load_done);
+    let before = l.rows(0).len();
+    l.feed_now(&batch(15_001));
+    assert_eq!(l.rows(0).len(), before + 5000);
+    assert!(!l.tab(0).is_fresh(before - 1));
+    assert!(l.tab(0).is_fresh(before));
+    assert!(l.tab(0).is_fresh(before + 4999));
+}
+
+// ── a limit on the lines held, and the memory ───────────────────────
+
+mod limits {
+    use super::*;
+    use crate::memory::Sample;
+    use std::time::{Duration, Instant};
+
+    /// Rows `from..to` of the table `id,name,n`: every third is of `a`.
+    fn csv(from: usize, to: usize) -> Vec<String> {
+        (from..to).map(|i| format!("{i},{},{}", ["a", "b", "b"][i % 3], (i * 7) % 100)).collect()
+    }
+
+    /// An app that has read the header and rows `0..n`.
+    fn fed(args: &[&str], n: usize) -> Live {
+        let mut l = live(args);
+        let mut first = vec!["id,name,n".to_string()];
+        first.extend(csv(0, n));
+        l.feed(&first);
+        l
+    }
+
+    fn ids(l: &Live, tab: usize) -> Vec<usize> {
+        l.rows(tab).iter().map(|r| r[0].parse().unwrap()).collect()
+    }
+
+    fn gone(l: &Live) -> usize {
+        l.app.streams[l.tab(0).stream].data.lines.gone
+    }
+
+    fn ex(l: &mut Live, command: &str) {
+        crate::exmode::submit(&mut l.app, command);
+        l.turn();
+    }
+
+    fn press(l: &mut Live, keys: &str) {
+        for k in keys.split(' ') {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+        }
+        l.turn();
+    }
+
+    fn titles(l: &Live) -> Vec<String> {
+        l.app.toasts.iter().map(|t| t.title.clone()).collect()
+    }
+
+    fn status(l: &Live) -> String {
+        crate::statusbar::build(&l.app)
+    }
+
+    /// The rows add up for the lines that are held.
+    fn reconciles(l: &Live, tab: usize) -> serde_json::Value {
+        let r = crate::stats::account_tab(&l.app, l.tab(tab)).unwrap();
+        assert_eq!(r["reconciles"], serde_json::json!(true), "{r}");
+        r
+    }
+
+    #[test]
+    fn the_newest_lines_are_kept_and_the_rest_are_counted() {
+        let mut l = fed(&["--max-lines", "100"], 150);
+        let mut read = 150;
+        for more in [0, 1, 250, 99, 500] {
+            l.feed(&csv(read, read + more));
+            read += more;
+            assert_eq!(ids(&l, 0), (read - 100..read).collect::<Vec<_>>());
+            assert_eq!(gone(&l) + l.rows(0).len(), read);
+            // the header is not one of the lines that go
+            assert_eq!((l.columns(0), l.header()), (v(&["id", "name", "n"]), "id,name,n"));
+        }
+        assert!(status(&l).contains("900 oldest lines (limit 100, --max-lines)"), "{}", status(&l));
+        l.finish();
+        let r = reconciles(&l, 0);
+        assert_eq!((r["source"]["lines"].as_u64(), r["source"]["dropped_lines"].as_u64()), (Some(101), Some(900)));
+        assert!(r["notes"].to_string().contains("900 older lines were dropped"), "{r}");
+    }
+
+    #[test]
+    fn nothing_goes_without_a_limit() {
+        let mut l = fed(&[], 500);
+        l.feed(&csv(500, 5000));
+        assert_eq!((l.rows(0).len(), gone(&l)), (5000, 0));
+        assert!(!status(&l).contains("Dropped") && !status(&l).contains("Limit"), "{}", status(&l));
+        // a limit that is set says so before it has cost a line
+        ex(&mut l, "limit 10k");
+        assert_eq!((l.rows(0).len(), gone(&l)), (5000, 0));
+        assert!(status(&l).contains("newest 10,000 lines"), "{}", status(&l));
+        ex(&mut l, "limit off");
+        assert!(l.app.limit.is_none());
+        ex(&mut l, "limit many");
+        assert!(l.notices().iter().any(|n| n.contains("Not a limit: many")), "{:?}", l.notices());
+    }
+
+    #[test]
+    fn every_view_of_the_stream_loses_the_same_rows() {
+        let mut l = fed(&[], 200);
+        ex(&mut l, "filter name a");
+        assert_eq!(l.app.groups[0].tabs.len(), 2);
+        let of_a = |from: usize, to: usize| (from..to).filter(|i| i % 3 == 0).collect::<Vec<_>>();
+        assert_eq!(ids(&l, 1), of_a(0, 200));
+        ex(&mut l, "limit 50");
+        assert_eq!(ids(&l, 0), (150..200).collect::<Vec<_>>());
+        assert_eq!(ids(&l, 1), of_a(150, 200));
+        l.feed(&csv(200, 220));
+        assert_eq!(ids(&l, 0), (170..220).collect::<Vec<_>>());
+        assert_eq!(ids(&l, 1), of_a(170, 220));
+        l.finish();
+        reconciles(&l, 0);
+        reconciles(&l, 1);
+    }
+
+    #[test]
+    fn a_sorted_view_and_a_grouped_one_stay_right() {
+        let mut l = fed(&[], 200);
+        ex(&mut l, "sort id desc");
+        ex(&mut l, "limit 50");
+        assert_eq!(ids(&l, 0), (150..200).rev().collect::<Vec<_>>());
+        l.feed(&csv(200, 230));
+        assert_eq!(ids(&l, 0), (180..230).rev().collect::<Vec<_>>());
+
+        let mut l = fed(&["-u", "name", "--max-lines", "50"], 200);
+        let counts = |l: &Live| {
+            let mut c: Vec<Vec<String>> = l.rows(0).iter().map(|r| r[..2].to_vec()).collect();
+            c.sort();
+            c
+        };
+        // ids 150..200: 17 are of `a`
+        assert_eq!(counts(&l), [v(&["17", "a"]), v(&["33", "b"])]);
+        l.feed(&csv(200, 201));
+        assert_eq!(counts(&l), [v(&["16", "a"]), v(&["34", "b"])]);
+    }
+
+    #[test]
+    fn the_cursor_and_the_marks_stay_on_their_rows() {
+        let mut l = fed(&[], 100);
+        l.feed(&csv(100, 110));
+        {
+            let t = &mut l.app.groups[0].tabs[0];
+            // the last ten are the ones that have just arrived
+            t.fresh_since = Some(100);
+            (t.tailing, t.row, t.scroll_y) = (false, 80, 70);
+            t.marks.insert('a', 90);
+            t.marks.insert('b', 10);
+        }
+        ex(&mut l, "limit 50");
+        assert_eq!(ids(&l, 0), (60..110).collect::<Vec<_>>());
+        let t = l.tab(0);
+        assert_eq!((t.row, t.scroll_y, ids(&l, 0)[t.row]), (20, 10, 80));
+        // a mark on a row that went is gone with it
+        assert_eq!((t.marks.get(&'a'), t.marks.get(&'b')), (Some(&30), None));
+        // the rows that had just arrived are still the new ones
+        assert!(!t.is_fresh(39) && t.is_fresh(40));
+        // a cursor on a row that went is on the oldest that is left
+        (l.app.groups[0].tabs[0].row, l.app.groups[0].tabs[0].scroll_y) = (5, 0);
+        ex(&mut l, "limit 20");
+        assert_eq!((l.tab(0).row, l.tab(0).marks.get(&'a')), (0, Some(&0)));
+        // and one that follows the stream is on the newest
+        l.app.groups[0].tabs[0].tailing = true;
+        ex(&mut l, "limit 10");
+        assert_eq!(l.tab(0).row, 9);
+    }
+
+    #[test]
+    fn drop_clears_the_rows_and_the_stream_goes_on() {
+        let mut l = fed(&[], 100);
+        ex(&mut l, "drop");
+        assert_eq!((l.rows(0).len(), gone(&l), l.tab(0).row), (0, 100, 0));
+        assert_eq!((l.columns(0), l.header()), (v(&["id", "name", "n"]), "id,name,n"));
+        assert!(l.notices().iter().any(|n| n.contains("Dropped 100 lines")), "{:?}", l.notices());
+        assert!(status(&l).contains("100 oldest lines"), "{}", status(&l));
+        l.feed(&csv(100, 110));
+        assert_eq!(ids(&l, 0), (100..110).collect::<Vec<_>>());
+        ex(&mut l, "drop");
+        ex(&mut l, "drop");
+        assert_eq!((l.rows(0).len(), gone(&l)), (0, 110));
+        assert!(l.notices().iter().any(|n| n.contains("No rows to drop")));
+    }
+
+    #[test]
+    fn json_keeps_its_columns_when_the_first_line_goes() {
+        let json = |from: usize, to: usize| -> Vec<String> {
+            (from..to).map(|i| format!(r#"{{"id": {i}, "name": "n{i}"}}"#)).collect()
+        };
+        let mut l = live(&["--max-lines", "10"]);
+        l.feed(&json(0, 40));
+        assert_eq!(l.columns(0), v(&["id", "name"]));
+        assert_eq!(ids(&l, 0), (30..40).collect::<Vec<_>>());
+        l.feed(&json(40, 45));
+        assert_eq!((ids(&l, 0), l.columns(0)), ((35..45).collect::<Vec<_>>(), v(&["id", "name"])));
+        assert_eq!(gone(&l), 35);
+        l.finish();
+        reconciles(&l, 0);
+    }
+
+    #[test]
+    fn lines_left_out_are_counted_among_those_held() {
+        let odd = |from: usize, to: usize| -> Vec<String> {
+            (from..to).map(|i| if i % 10 == 9 { format!("oops-{i}") } else { format!("{i},a,{i}") }).collect()
+        };
+        let mut l = live(&[]);
+        let mut first = vec!["id,name,n".to_string()];
+        first.extend(odd(0, 100));
+        l.feed(&first);
+        assert_eq!((l.rows(0).len(), l.skipped()), (90, 10));
+        press(&mut l, "~");
+        let left_out = |l: &Live| l.rows(1).iter().map(|r| r.join(" ")).collect::<Vec<_>>();
+        assert_eq!(left_out(&l).len(), 10);
+        ex(&mut l, "limit 30");
+        assert_eq!((l.rows(0).len(), l.skipped(), gone(&l)), (27, 3, 70));
+        assert_eq!(left_out(&l), ["oops-79", "oops-89", "oops-99"]);
+        l.feed(&odd(100, 120));
+        assert_eq!((l.rows(0).len(), l.skipped(), gone(&l)), (27, 3, 90));
+        assert_eq!(left_out(&l), ["oops-99", "oops-109", "oops-119"]);
+        l.finish();
+        reconciles(&l, 0);
+    }
+
+    #[test]
+    fn merged_files_are_held_to_the_limit_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str, from: usize| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, format!("id,name,n\n{}\n", csv(from, from + 100).join("\n"))).unwrap();
+            p.to_str().unwrap().to_string()
+        };
+        let (a, b) = (path("a.csv", 0), path("b.csv", 100));
+        let _home = fresh_config();
+        let mut app = App::new(options(&["--merge", &a, &b, "--max-lines", "60"]), false);
+        app.size = crate::golden::SIZE;
+        app.open_initial();
+        let start = Instant::now();
+        while !app.streams[0].done && start.elapsed() < Duration::from_secs(20) {
+            app.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        app.pump();
+        app.settle();
+        let t = &app.groups[0].tabs[0];
+        let (columns, rows) = app.view_rows(t);
+        assert!(columns.contains(&"_source".to_string()), "{columns:?}");
+        // 202 lines: the header that is kept, 60 that are held, the rest gone
+        // (the second file's header is a line, and no row)
+        let d = app.data_of(t);
+        assert_eq!((d.lines.len(), d.lines.gone), (61, 141));
+        assert!(rows.len() == 60 || rows.len() == 59, "{} rows", rows.len());
+        let id = columns.iter().position(|c| c == "id").unwrap();
+        let mut seen: Vec<usize> = rows.iter().map(|r| r[id].parse().unwrap()).collect();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), rows.len());
+        let r = crate::stats::account_tab(&app, t).unwrap();
+        assert_eq!(r["reconciles"], serde_json::json!(true), "{r}");
+    }
+
+    #[test]
+    fn joined_json_is_held_to_the_limit_and_so_are_its_lines() {
+        let object = |i: usize| vec!["  {".to_string(), format!("    \"id\": {i},"), format!("    \"name\": \"n{i}\""), "  },".to_string()];
+        let mut l = live(&["--raw"]);
+        let mut doc = vec!["[".to_string()];
+        doc.extend((0..20).flat_map(object));
+        l.feed(&doc);
+        press(&mut l, "D j s o n");
+        crate::layout::refresh(&mut l.app);
+        press(&mut l, "enter");
+        let cells = |l: &Live| -> Vec<String> {
+            let t = l.app.cur_tab().unwrap();
+            let (b, d) = (t.buf.as_ref().unwrap(), l.app.data_of(t));
+            (0..b.len()).map(|i| b.cell(d, i, 0).into_owned()).collect()
+        };
+        assert_eq!(cells(&l).len(), 20);
+        ex(&mut l, "limit 6");
+        assert_eq!(cells(&l), ["14", "15", "16", "17", "18", "19"]);
+        l.feed(&(20..23).flat_map(object).collect::<Vec<_>>());
+        assert_eq!(cells(&l), ["17", "18", "19", "20", "21", "22"]);
+        // the lines it was read from are held to the same limit
+        crate::actions::do_switch(&mut l.app, "raw");
+        assert_eq!(cells(&l), ["    \"name\": \"n21\"", "  },", "  {", "    \"id\": 22,", "    \"name\": \"n22\"", "  },"]);
+    }
+
+    fn at(used_mb: u64, left_mb: u64) -> Sample {
+        Sample { used: used_mb << 20, left: left_mb << 20 }
+    }
+
+    #[test]
+    fn short_memory_is_told_of_then_asked_about_then_reading_stops() {
+        let mut l = fed(&[], 100);
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        l.app.take_memory(at(500, 500), t0);
+        assert!(titles(&l).is_empty() && !status(&l).contains("Memory"), "{:?}", titles(&l));
+        l.app.take_memory(at(800, 200), t0 + s(1));
+        assert_eq!(titles(&l), ["Memory is getting short"]);
+        assert!(l.notices()[0].contains("nless holds 800 MB and 200 MB is left (80% used)"), "{:?}", l.notices());
+        assert!(status(&l).contains("800 MB held, 200 MB left"), "{}", status(&l));
+        // told once: not again a second later
+        l.app.take_memory(at(810, 190), t0 + s(2));
+        assert_eq!(titles(&l).len(), 1);
+        l.app.take_memory(at(920, 80), t0 + s(3));
+        let asked = l.app.select.as_ref().expect("asked what to do");
+        assert_eq!((asked.id.as_str(), asked.options.len()), ("memory_select", 4));
+        // the first choice: the newest half from now on
+        press(&mut l, "enter");
+        assert!(l.app.select.is_none());
+        assert_eq!(l.app.limit.map(|x| x.lines), Some(50));
+        assert_eq!((ids(&l, 0), gone(&l)), ((50..100).collect::<Vec<_>>(), 50));
+        // it still fills: the reading stops, and the question is what
+        // to do before it goes on
+        l.app.take_memory(at(980, 20), t0 + s(4));
+        assert!(l.app.is_paused());
+        assert!(titles(&l).contains(&"Memory is full: reading is paused".to_string()), "{:?}", titles(&l));
+        assert!(status(&l).contains("Paused"), "{}", status(&l));
+        let asked = l.app.select.as_ref().expect("asked what to do");
+        assert!(asked.title.starts_with("Memory is full, reading is paused") && asked.options[0].0.contains("and read on"), "{asked:?}");
+        press(&mut l, "enter");
+        assert!(!l.app.is_paused() && !status(&l).contains("Paused"));
+        assert_eq!((l.app.limit.map(|x| x.lines), l.rows(0).len()), (Some(25), 25));
+        // what said that the reading is paused is gone with the pause
+        assert!(!titles(&l).iter().any(|t| t.contains("paused")), "{:?}", titles(&l));
+    }
+
+    #[test]
+    fn memory_that_goes_up_and_down_is_not_told_of_each_time() {
+        let mut l = fed(&[], 100);
+        let t0 = Instant::now();
+        let short = |l: &Live| titles(l).iter().filter(|t| *t == "Memory is getting short").count();
+        for k in 0..20u64 {
+            let (used, left) = if k % 2 == 0 { (800, 200) } else { (500, 500) };
+            l.app.take_memory(at(used, left), t0 + Duration::from_secs(k));
+        }
+        assert_eq!(short(&l), 1);
+        assert!(!status(&l).contains("Memory"));
+        l.app.take_memory(at(800, 200), t0 + Duration::from_secs(400));
+        assert_eq!(short(&l), 2);
+        assert!(status(&l).contains("800 MB held, 200 MB left"), "{}", status(&l));
+        // the question is another matter: it is asked whenever it gets there
+        l.app.take_memory(at(500, 500), t0 + Duration::from_secs(401));
+        l.app.take_memory(at(930, 70), t0 + Duration::from_secs(402));
+        assert!(l.app.select.is_some());
+    }
+
+    #[test]
+    fn a_step_in_the_memory_stops_the_reading_and_then_asks() {
+        // one reading fine, the next full: a large table growing
+        let mut l = fed(&[], 100);
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        l.app.take_memory(at(500, 500), t0);
+        l.app.take_memory(at(990, 10), t0 + s(1));
+        assert!(l.app.is_paused() && l.app.select.is_some());
+        // the step is over a second later: the question stays
+        l.app.take_memory(at(800, 200), t0 + s(2));
+        assert_eq!(l.app.select.as_ref().map(|x| x.options[2].0.as_str()), Some("Stay paused; :resume reads on"));
+        press(&mut l, "down down enter");
+        assert!(l.app.is_paused() && l.app.select.is_none());
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 0));
+        ex(&mut l, "resume");
+        assert!(!l.app.is_paused() && !status(&l).contains("Paused"));
+        // stopped once: the user let it go on, and it is not stopped again
+        l.app.take_memory(at(990, 10), t0 + s(3));
+        assert!(!l.app.is_paused() && l.app.select.is_none());
+    }
+
+    #[test]
+    fn the_question_waits_for_an_open_prompt_and_can_be_declined() {
+        let mut l = fed(&[], 100);
+        let t0 = Instant::now();
+        crate::exmode::open(&mut l.app);
+        l.app.take_memory(at(920, 80), t0);
+        assert!(l.app.select.is_none() && l.app.prompt.is_some());
+        l.app.prompt = None;
+        l.app.take_memory(at(921, 79), t0 + Duration::from_secs(1));
+        assert_eq!(l.app.select.as_ref().map(|s| s.id.as_str()), Some("memory_select"));
+        // the last choice: carry on, and nless neither asks nor pauses again
+        press(&mut l, "up enter");
+        assert!(l.app.select.is_none() && l.app.memory.quiet);
+        l.app.take_memory(at(990, 10), t0 + Duration::from_secs(2));
+        assert!(!l.app.is_paused() && l.app.select.is_none());
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 0));
+    }
+
+    #[test]
+    fn nothing_is_asked_when_nothing_is_being_read() {
+        let mut l = fed(&[], 100);
+        l.finish();
+        let t0 = Instant::now();
+        l.app.take_memory(at(920, 80), t0);
+        assert!(l.app.select.is_none());
+        assert_eq!(titles(&l), ["Memory is nearly full"]);
+        l.app.take_memory(at(990, 10), t0 + Duration::from_secs(1));
+        assert!(!l.app.is_paused());
+    }
+
+    #[test]
+    fn the_report_says_what_is_held_and_what_is_left() {
+        let mut l = fed(&["--max-lines", "1000"], 100);
+        l.app.take_memory(at(300, 700), Instant::now());
+        let report = l.app.memory_report();
+        for part in ["nless holds 300 MB; 700 MB is left (30%", "101 lines", "line index", "columns", "views", "Row limit: the newest 1,000 lines of each input (--max-lines)"] {
+            assert!(report.contains(part), "{part:?} is not in:\n{report}");
+        }
+        // :memory takes a reading of its own and shows the same report
+        ex(&mut l, "memory");
+        assert_eq!(titles(&l), ["Memory"]);
+        assert!(l.notices()[0].starts_with("nless holds "), "{:?}", l.notices());
+    }
+
+    #[test]
+    fn a_saved_limit_is_used_and_the_flag_goes_before_it() {
+        let mut l = fed(&[], 100);
+        ex(&mut l, "set max-lines 40");
+        assert_eq!(l.rows(0).len(), 40);
+        assert_eq!(crate::config::Config::load().max_lines, 40);
+        assert!(status(&l).contains("60 oldest lines (limit 40, setting)"), "{}", status(&l));
+        // the next run starts with it; --max-lines 0 turns it off for a run
+        let app = App::new(options(&[]), false);
+        assert_eq!(app.limit, Some(crate::limit::Limit { lines: 40, from: crate::limit::LimitFrom::Setting }));
+        assert_eq!(App::new(options(&["--max-lines", "0"]), false).limit, None);
+        ex(&mut l, "set max-lines off");
+        assert_eq!((crate::config::Config::load().max_lines, l.app.limit), (0, None));
+    }
+
+    // -------------------------------------------------- a limit on the memory
+
+    use crate::limit::{LimitFrom, MemoryLimit};
+
+    const MB: u64 = 1 << 20;
+
+    fn filled(l: &Live) -> u64 {
+        l.app.rows_filled().iter().map(|e| e.1).sum()
+    }
+
+    /// The lines held of the stream of the first tab, its header among them.
+    fn held(l: &Live) -> usize {
+        l.app.streams[l.tab(0).stream].data.lines.len()
+    }
+
+    fn fits(l: &Live) -> usize {
+        l.app.streams[l.tab(0).stream].fits.unwrap()
+    }
+
+    /// A limit that leaves the rows `part` of what they fill now, when
+    /// nless takes 50 MB besides: a reading of that, and the limit.
+    fn room_for(l: &Live, part: f64) -> (u64, MemoryLimit) {
+        let rows = filled(l);
+        // (a ninth of the room is left for the lines between two cuts, and
+        // a twentieth for what the readings are out by)
+        let room = (rows as f64 * part * 9.0 / 8.0 * 20.0 / 19.0) as u64;
+        (50 * MB + rows, MemoryLimit::new(50 * MB + room, LimitFrom::Command))
+    }
+
+    #[test]
+    fn reading_can_stop_at_the_limit_and_then_no_line_goes() {
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "pause"], 60);
+        assert!(status(&l).contains("reading pauses at 100 lines, --max-lines"), "{}", status(&l));
+        assert!(!l.app.full);
+        // more than fit: the first of them are taken, to the line
+        l.feed(&csv(60, 250));
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..100).collect::<Vec<_>>(), 0));
+        assert!(l.app.full && status(&l).contains("Full[/bold]: reading waits (limit 100, --max-lines)"), "{}", status(&l));
+        assert!(!status(&l).contains("Dropped"), "{}", status(&l));
+        assert_eq!(titles(&l).iter().filter(|t| *t == "At the limit: reading waits").count(), 1, "{:?}", titles(&l));
+        // what comes after them waits behind them, and is said once
+        l.feed(&csv(250, 300));
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 0));
+        assert_eq!(titles(&l).iter().filter(|t| *t == "At the limit: reading waits").count(), 1);
+        ex(&mut l, "resume");
+        assert!(l.notices().iter().any(|n| n.contains("Reading waits at the limit")), "{:?}", l.notices());
+        // a limit that is higher takes that many more of them
+        ex(&mut l, "limit 150");
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..150).collect::<Vec<_>>(), 0));
+        assert!(l.app.full);
+        ex(&mut l, "limit");
+        assert!(l.notices().iter().any(|n| n.contains("reading pauses at 150 lines of each input")), "{:?}", l.notices());
+        // rows that are cleared make room for the next
+        ex(&mut l, "drop");
+        l.turn();
+        assert_eq!((ids(&l, 0), gone(&l)), ((150..300).collect::<Vec<_>>(), 150));
+        assert!(!l.app.full && !titles(&l).iter().any(|t| t.contains("At the limit")), "{:?}", titles(&l));
+        assert_eq!((l.columns(0), l.header()), (v(&["id", "name", "n"]), "id,name,n"));
+        // the end of the input waits with the lines before it
+        l.feed(&csv(300, 320));
+        l.finish();
+        assert!(l.app.full && !l.app.streams[l.tab(0).stream].done);
+        assert_eq!(l.rows(0).len(), 150);
+        ex(&mut l, "limit off");
+        l.turn();
+        assert_eq!((ids(&l, 0), gone(&l)), ((150..320).collect::<Vec<_>>(), 150));
+        assert!(!l.app.full && l.app.streams[l.tab(0).stream].done && l.app.stalled.is_empty());
+        reconciles(&l, 0);
+    }
+
+    #[test]
+    fn a_limit_that_stops_reading_and_one_that_rolls_are_changed_for_each_other() {
+        // all in one batch, the header with it
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "pause"], 300);
+        l.turn();
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..100).collect::<Vec<_>>(), 0));
+        // every view has the same rows
+        ex(&mut l, "filter name a");
+        assert_eq!(ids(&l, 1), (0..100).filter(|i| i % 3 == 0).collect::<Vec<_>>());
+        // to roll: the lines that waited come in, and the oldest go
+        ex(&mut l, "limit drop");
+        l.turn();
+        assert_eq!((ids(&l, 0), gone(&l)), ((200..300).collect::<Vec<_>>(), 200));
+        assert_eq!(ids(&l, 1), (200..300).filter(|i| i % 3 == 0).collect::<Vec<_>>());
+        assert!(!l.app.full && status(&l).contains("200 oldest lines (limit 100, --max-lines)"), "{}", status(&l));
+        // and back, with a limit under what is held: nothing goes for it
+        ex(&mut l, "limit 50 pause");
+        assert_eq!((ids(&l, 0), gone(&l)), ((200..300).collect::<Vec<_>>(), 200));
+        l.feed(&csv(300, 310));
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 200));
+        assert!(l.app.full && status(&l).contains("Full[/bold]: reading waits (limit 50) [bold]Dropped[/bold]: 200 oldest lines"), "{}", status(&l));
+        // a word that is neither is not taken for a limit
+        ex(&mut l, "limit 50 hold");
+        assert!(l.notices().iter().any(|n| n.contains("Not a limit: 50 hold")), "{:?}", l.notices());
+        l.finish();
+        ex(&mut l, "limit off");
+        l.turn();
+        reconciles(&l, 0);
+        reconciles(&l, 1);
+    }
+
+    #[test]
+    fn an_input_that_is_disconnected_is_closed_and_what_was_read_stays() {
+        let mut l = fed(&[], 60);
+        assert!(!l.app.gate.is_closed(l.source) && !status(&l).contains("Disconnected"));
+        ex(&mut l, "disconnect");
+        assert!(l.app.gate.is_closed(l.source));
+        assert!(l.notices().iter().any(|n| n.contains("Disconnected: the input is closed")), "{:?}", l.notices());
+        assert!(status(&l).contains("Disconnected[/bold] (:disconnect)"), "{}", status(&l));
+        // the lines its reader had read whole come still, and then its end
+        l.feed(&csv(60, 70));
+        l.finish();
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..70).collect::<Vec<_>>(), 0));
+        let closed = l.app.streams[l.tab(0).stream].closed.unwrap();
+        assert_eq!((closed.at_limit, closed.past, closed.at, closed.files), (false, 0, 61, false));
+        assert!(l.app.streams[l.tab(0).stream].done && !l.app.reading());
+        // a view of it is of the same input
+        ex(&mut l, "filter name a");
+        assert!(status(&l).contains("Disconnected[/bold] (:disconnect)"), "{}", status(&l));
+        ex(&mut l, "disconnect");
+        assert!(l.notices().iter().any(|n| n.contains("Nothing to disconnect: the input has ended")), "{:?}", l.notices());
+        reconciles(&l, 0);
+        // an input that ended by itself was not closed by nless
+        let mut l = fed(&[], 10);
+        l.finish();
+        ex(&mut l, "disconnect");
+        assert!(l.notices().iter().any(|n| n.contains("Nothing to disconnect")), "{:?}", l.notices());
+        assert!(!l.app.gate.is_closed(l.source) && l.app.streams[l.tab(0).stream].closed.is_none());
+        assert!(!status(&l).contains("Disconnected"), "{}", status(&l));
+    }
+
+    #[test]
+    fn an_input_can_be_closed_at_the_limit_and_the_lines_up_to_it_are_kept() {
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "disconnect"], 60);
+        assert!(status(&l).contains("Limit[/bold]: the input is closed at 100 lines, --max-lines"), "{}", status(&l));
+        assert!(!l.app.gate.is_closed(l.source));
+        // more than fit: the first of them are taken, to the line, and
+        // the input is closed for the rest
+        l.feed(&csv(60, 250));
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..100).collect::<Vec<_>>(), 0));
+        assert!(l.app.gate.is_closed(l.source) && !l.app.full && l.app.stalled.is_empty());
+        let closed = |l: &Live| l.app.streams[l.tab(0).stream].closed.unwrap();
+        assert_eq!((closed(&l).at_limit, closed(&l).past), (true, 150));
+        assert!(
+            status(&l).contains("Disconnected[/bold] at the limit (100, --max-lines), 150 lines read after it not kept"),
+            "{}",
+            status(&l)
+        );
+        assert_eq!(titles(&l).iter().filter(|t| *t == "Disconnected at the limit").count(), 1, "{:?}", titles(&l));
+        assert!(!titles(&l).iter().any(|t| t.contains("reading waits")), "{:?}", titles(&l));
+        assert!(l.notices().iter().any(|n| n.contains("The 101 lines read up to it are kept")), "{:?}", l.notices());
+        // what its reader had read by then is counted and not kept, and
+        // its end is not held back
+        l.feed(&csv(250, 260));
+        l.finish();
+        assert_eq!((l.rows(0).len(), closed(&l).past, gone(&l)), (100, 160, 0));
+        assert!(l.app.streams[l.tab(0).stream].done && l.app.stalled.is_empty() && !l.app.full);
+        assert_eq!(titles(&l).iter().filter(|t| *t == "Disconnected at the limit").count(), 1);
+        ex(&mut l, "limit");
+        assert!(l.notices().iter().any(|n| n.contains("the input is closed at 100 lines of each input")), "{:?}", l.notices());
+        reconciles(&l, 0);
+    }
+
+    #[test]
+    fn a_limit_can_be_set_to_disconnect_in_a_run_and_saved() {
+        use crate::limit::AtLimit;
+        // lines that waited at a limit that pauses are not kept when it
+        // is one that closes: they are past it
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "pause"], 300);
+        l.turn();
+        assert_eq!((l.rows(0).len(), l.app.full), (100, true));
+        ex(&mut l, "limit 150 disconnect");
+        assert_eq!(l.app.at_limit, AtLimit::Close);
+        assert!(l.notices().iter().any(|n| n.contains("The input is disconnected at 150 lines of each input")), "{:?}", l.notices());
+        assert_eq!((ids(&l, 0), gone(&l), l.app.full), ((0..150).collect::<Vec<_>>(), 0, false));
+        assert!(l.app.gate.is_closed(l.source));
+        assert_eq!(l.app.streams[l.tab(0).stream].closed.map(|c| (c.at_limit, c.past)), Some((true, 150)));
+        // saved, for the runs to come
+        let mut l = fed(&["--max-lines", "100"], 50);
+        ex(&mut l, "set at-limit disconnect");
+        assert_eq!((crate::config::Config::load().at_limit.as_str(), l.app.at_limit), ("disconnect", AtLimit::Close));
+        assert_eq!(App::new(options(&[]), false).at_limit, AtLimit::Close);
+        assert_eq!(App::new(options(&["--at-limit", "pause"]), false).at_limit, AtLimit::Pause);
+        l.feed(&csv(50, 120));
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 0));
+        assert!(l.app.gate.is_closed(l.source));
+        // with no limit there is nothing to close an input at
+        let mut l = fed(&["--at-limit", "disconnect"], 500);
+        l.feed(&csv(500, 5000));
+        assert_eq!((l.rows(0).len(), gone(&l)), (5000, 0));
+        assert!(!l.app.gate.is_closed(l.source) && !status(&l).contains("Limit"), "{}", status(&l));
+    }
+
+    #[test]
+    fn under_a_limit_on_the_memory_an_input_is_closed_once_it_has_been_full_a_while() {
+        let mut l = fed(&["--at-limit", "disconnect"], 9_000);
+        let (used, limit) = room_for(&l, 1.0);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        let fit = fits(&l);
+        assert!((10_000..=10_300).contains(&fit), "{fit}");
+        for batch in 0..5 {
+            l.feed(&csv(9_000 + batch * 1_000, 10_000 + batch * 1_000));
+        }
+        // full, and waiting: what fits is worked out again with each
+        // reading, and the first is not what the input is closed for
+        assert_eq!((held(&l), gone(&l)), (fit + 1, 0));
+        assert!(l.app.full && !l.app.gate.is_closed(l.source) && l.app.full_since.is_some());
+        assert!(!titles(&l).iter().any(|t| t.contains("reading waits")), "{:?}", titles(&l));
+        // a reading that finds more room lets more in
+        let (used, limit) = room_for(&l, 1.1);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        l.turn();
+        let fit = fits(&l);
+        assert_eq!((held(&l), l.app.full, l.app.gate.is_closed(l.source)), (fit + 1, true, false));
+        // and when it has been full for a second the input is closed
+        l.app.full_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        l.turn();
+        assert!(l.app.gate.is_closed(l.source) && !l.app.full && l.app.stalled.is_empty());
+        assert_eq!((held(&l), gone(&l)), (fit + 1, 0));
+        assert_eq!(l.app.streams[l.tab(0).stream].closed.map(|c| (c.at_limit, c.past)), Some((true, 14_000 - fit)));
+        assert!(status(&l).contains("Disconnected[/bold] at the limit ("), "{}", status(&l));
+        reconciles(&l, 0);
+    }
+
+    #[test]
+    fn without_a_limit_nothing_waits_whatever_is_done_at_one() {
+        let mut l = fed(&["--at-limit", "pause"], 500);
+        l.feed(&csv(500, 5000));
+        assert_eq!((l.rows(0).len(), gone(&l)), (5000, 0));
+        assert!(!l.app.full && l.app.stalled.is_empty() && !status(&l).contains("Limit"), "{}", status(&l));
+        assert_eq!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // the readers are held back once there is a limit to stop at
+        ex(&mut l, "limit 10k");
+        assert!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        ex(&mut l, "limit off");
+        assert_eq!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn what_is_done_at_a_limit_is_saved_and_the_flag_goes_before_it() {
+        use crate::limit::AtLimit;
+        let mut l = fed(&["--max-lines", "100"], 300);
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 200));
+        ex(&mut l, "set at-limit pause");
+        assert_eq!((crate::config::Config::load().at_limit.as_str(), l.app.at_limit), ("pause", AtLimit::Pause));
+        // it holds from now on in this run: the lines that are gone stay gone
+        l.feed(&csv(300, 400));
+        assert_eq!((l.rows(0).len(), gone(&l), l.app.full), (100, 200, true));
+        // the next run starts with it, and --at-limit goes before it
+        assert_eq!(App::new(options(&[]), false).at_limit, AtLimit::Pause);
+        assert_eq!(App::new(options(&["--at-limit", "drop"]), false).at_limit, AtLimit::Drop);
+        // `drop` is how it is with nothing saved, so nothing is
+        ex(&mut l, "set at-limit drop");
+        l.turn();
+        assert_eq!((crate::config::Config::load().at_limit.as_str(), l.app.at_limit), ("", AtLimit::Drop));
+        assert_eq!((ids(&l, 0), gone(&l), l.app.full), ((300..400).collect::<Vec<_>>(), 300, false));
+        ex(&mut l, "set at-limit wait");
+        assert!(l.notices().iter().any(|n| n.contains("Not a way to keep a limit: wait")), "{:?}", l.notices());
+    }
+
+    #[test]
+    fn reading_stops_at_the_lines_that_fit_the_memory() {
+        let mut l = fed(&["--at-limit", "pause"], 9_000);
+        let (used, limit) = room_for(&l, 1.0);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        // (all of the room is for rows: none is left for lines between cuts)
+        let fit = fits(&l);
+        assert!((10_000..=10_300).contains(&fit), "{fit}");
+        for batch in 0..5 {
+            l.feed(&csv(9_000 + batch * 1_000, 10_000 + batch * 1_000));
+        }
+        assert_eq!((held(&l), gone(&l)), (fit + 1, 0));
+        assert_eq!(ids(&l, 0), (0..fit).collect::<Vec<_>>());
+        assert!(l.app.full && status(&l).contains("Full"), "{}", status(&l));
+        // a limit under what is held takes nothing away
+        let (used, limit) = room_for(&l, 0.5);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        l.turn();
+        assert!(fits(&l) < fit && l.app.full);
+        assert_eq!((held(&l), gone(&l)), (fit + 1, 0));
+        ex(&mut l, "limit off");
+        l.turn();
+        assert_eq!((l.rows(0).len(), gone(&l)), (14_000, 0));
+    }
+
+    #[test]
+    fn a_limit_on_the_memory_keeps_the_newest_lines_that_fit() {
+        let mut l = fed(&[], 9_000);
+        // nothing goes until a reading says what fits
+        l.app.set_memory_limit(Some(MemoryLimit::new(MB, LimitFrom::Command)));
+        l.feed(&csv(9_000, 9_100));
+        assert_eq!((gone(&l), held(&l)), (0, 9_101));
+        let (used, limit) = room_for(&l, 0.5);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        let half = fits(&l);
+        assert!((4_400..=4_600).contains(&half), "{half}");
+        l.feed(&csv(9_100, 9_200));
+        assert_eq!((held(&l), gone(&l)), (half + 1, 9_200 - half));
+        assert_eq!(ids(&l, 0), (9_200 - half..9_200).collect::<Vec<_>>());
+        assert_eq!(reconciles(&l, 0)["source"]["dropped_lines"], serde_json::json!(9_200 - half));
+        assert!(status(&l).contains(&format!("{} oldest lines (limit ", crate::app::commas(9_200 - half))), "{}", status(&l));
+        // the memory of the lines that went is not given back at once, and
+        // the next reading is as high: no more lines go for that
+        for _ in 0..5 {
+            l.app.fit_memory(used);
+            l.feed(&csv(0, 10));
+        }
+        let now = fits(&l);
+        assert!(now.abs_diff(half) <= half / 20, "{half} then {now}");
+        assert!(held(&l) <= now + 1);
+        // lines that take more leave room for fewer
+        let wide: Vec<String> = (0..2_000).map(|i| format!("{i},{},1", "x".repeat(300))).collect();
+        l.feed(&wide);
+        l.app.fit_memory(used);
+        assert!(fits(&l) < now * 3 / 4, "{now} then {}", fits(&l));
+        // what is held is what is filled, and room to grow into
+        let (text, each, tables) = l.app.streams[0].data.held();
+        assert!(l.app.streams[0].data.filled() <= text + each + tables);
+        // giving the room back moves the rows and changes none
+        let before = l.rows(0);
+        l.app.streams[0].data.compact();
+        assert_eq!(l.rows(0), before);
+        reconciles(&l, 0);
+    }
+
+    /// Rows of about 100 bytes: a limit on the memory goes by megabytes.
+    fn long(from: usize, to: usize) -> Vec<String> {
+        (from..to).map(|i| format!("{i},{},{}", "x".repeat(88), i % 100)).collect()
+    }
+
+    #[test]
+    fn the_room_for_what_fits_is_taken_once_and_the_lists_stay_where_they_are() {
+        let mut l = live(&[]);
+        let mut first = vec!["id,name,n".to_string()];
+        first.extend(long(0, 100_000));
+        l.feed(&first);
+        // four times what is held fits: the room for it is taken now
+        let (used, limit) = room_for(&l, 4.0);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        let fit = fits(&l);
+        assert!((380_000..=420_000).contains(&fit), "{fit}");
+        let room = l.app.streams[0].data.room();
+        assert!(room >= fit + fit / 8, "{room} for {fit}");
+        let held_at = |l: &Live| l.app.streams[0].data.held();
+        let taken = held_at(&l);
+        // as the lines come, and the oldest go, no list is moved
+        let mut n = 100_000;
+        while gone(&l) == 0 {
+            l.feed(&long(n, n + 50_000));
+            n += 50_000;
+            l.app.fit_memory(used + (filled(&l) - (used - 50 * MB)));
+            assert!(n <= 600_000, "nothing went");
+        }
+        assert_eq!(held_at(&l), taken);
+        assert!(held(&l) <= fit + fit / 8 + 50_001, "{}", held(&l));
+        // a reading that makes room for many more: only as many fit as
+        // there is room in the lists for, an eighth over and a frame's
+        l.app.fit_memory(60 * MB);
+        let now = fits(&l);
+        assert!(now > fit && now + now / 8 < room, "{fit} then {now}, room for {room}");
+        // (in batches as a reader sends them under the limit)
+        for _ in 0..150 {
+            l.feed(&long(n, n + 4_000));
+            n += 4_000;
+        }
+        assert!(gone(&l) > 400_000, "{}", gone(&l));
+        assert_eq!(held_at(&l), taken);
+        assert_eq!(ids(&l, 0).last(), Some(&(n - 1)));
+        reconciles(&l, 0);
+        // without the limit the room that lines leave is given back
+        let mut plain = live(&[]);
+        plain.feed(&first);
+        let full = plain.app.streams[0].data.held();
+        ex(&mut plain, "limit 1000");
+        let after = plain.app.streams[0].data.held();
+        assert!(after.0 < full.0 / 10 && after.2 < full.2 / 10, "{full:?} then {after:?}");
+    }
+
+    #[test]
+    fn rows_take_what_the_readings_say_and_the_room_they_leave_is_given_back() {
+        let mut l = live(&[]);
+        let mut first = vec!["id,name,n".to_string()];
+        first.extend(long(0, 100_000));
+        l.feed(&first);
+        let (used, limit) = room_for(&l, 2.0);
+        let bytes = limit.bytes;
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        let cost = |l: &Live| l.app.memory_limit.unwrap().cost;
+        let plain = fits(&l);
+        assert_eq!(cost(&l), 1000);
+        // the rows take half as much again as they fill.  One reading is
+        // not gone by: lines that go for it are gone for good
+        let dear = |l: &Live| 50 * MB + filled(l) * 3 / 2;
+        l.app.fit_memory(dear(&l));
+        assert_eq!((cost(&l), fits(&l)), (1000, plain));
+        l.app.fit_memory(dear(&l));
+        assert!((1490..=1500).contains(&cost(&l)), "{}", cost(&l));
+        let fewer = fits(&l);
+        assert!(fewer.abs_diff(plain * 2 / 3) <= plain / 50, "{plain} then {fewer}");
+        // nor is one that is far out
+        l.app.fit_memory(50 * MB + filled(&l) * 3);
+        assert_eq!(fits(&l), fewer);
+        // lines go; while nless is not over the limit the lists stay
+        let now = Instant::now();
+        for b in 0..4 {
+            l.feed(&long(100_000 + b * 20_000, 120_000 + b * 20_000));
+        }
+        assert!(gone(&l) > 0);
+        let roomy = l.app.streams[0].data.held();
+        assert!(!l.app.give_back(bytes + bytes / 32, now));
+        assert_eq!(l.app.streams[0].data.held(), roomy);
+        // over it by more, they are moved to the room they need
+        let rows = l.rows(0);
+        assert!(l.app.give_back(bytes + bytes / 8, now));
+        let tight = l.app.streams[0].data.held();
+        assert!(tight.0 < roomy.0 * 3 / 4 && tight.2 < roomy.2 * 3 / 4, "{roomy:?} then {tight:?}");
+        assert_eq!(l.rows(0), rows);
+        reconciles(&l, 0);
+        // and not again until lines have gone, nor at once then
+        let s = Duration::from_secs;
+        assert!(!l.app.give_back(bytes + bytes / 8, now + s(5)));
+        l.app.fit_memory(dear(&l));
+        for b in 0..8 {
+            l.feed(&long(200_000 + b * 5_000, 205_000 + b * 5_000));
+        }
+        assert!(!l.app.give_back(bytes + bytes / 8, now + s(1)));
+        assert!(l.app.give_back(bytes + bytes / 8, now + s(5)));
+    }
+
+    #[test]
+    fn under_a_limit_on_the_memory_the_lines_are_taken_a_part_at_a_time() {
+        let mut l = fed(&[], 100);
+        // 16 MB: a frame takes an eighth of a sixteenth of it, 128 KiB
+        l.app.set_memory_limit(Some(MemoryLimit::new(16 * MB, LimitFrom::Command)));
+        assert_eq!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed), 128 << 10);
+        for b in 0..8 {
+            l.send(&long(b * 1_000, (b + 1) * 1_000), crate::input::now() - 1.0);
+        }
+        l.turn();
+        let first = held(&l);
+        assert!((1_101..8_101).contains(&first), "{first}");
+        assert!(l.app.behind && l.app.unfit > 0);
+        let mut turns = 1;
+        while held(&l) < 8_101 {
+            l.turn();
+            turns += 1;
+            assert!(turns < 20);
+        }
+        assert!(turns >= 3, "{turns}");
+        l.turn();
+        assert!(!l.app.behind);
+        // with no limit all that waits is taken at once
+        l.app.set_memory_limit(None);
+        assert_eq!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed), 0);
+        for b in 8..16 {
+            l.send(&long(b * 1_000, (b + 1) * 1_000), crate::input::now() - 1.0);
+        }
+        l.turn();
+        assert_eq!(held(&l), 16_101);
+    }
+
+    #[test]
+    fn the_lesser_of_two_limits_is_kept() {
+        let mut l = fed(&["--max-lines", "8000"], 9_000);
+        assert_eq!(held(&l), 8_001);
+        let (used, limit) = room_for(&l, 0.5);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        l.feed(&csv(9_000, 9_010));
+        assert!((3_900..=4_100).contains(&(held(&l) - 1)), "{}", held(&l));
+        assert!(status(&l).contains("(limit 8,000, --max-lines; "), "{}", status(&l));
+        ex(&mut l, "limit 300");
+        assert_eq!(held(&l), 301);
+        assert_eq!(l.app.memory_limit.map(|m| m.bytes), Some(limit.bytes));
+        // off takes both off
+        ex(&mut l, "limit off");
+        assert!(l.app.limit.is_none() && l.app.memory_limit.is_none() && l.app.streams[0].fits.is_none());
+        l.feed(&csv(0, 500));
+        assert_eq!(held(&l), 801);
+    }
+
+    #[test]
+    fn a_limit_under_what_nless_takes_alone_is_said_to_be() {
+        let mut l = fed(&[], 3_000);
+        l.app.set_memory_limit(Some(MemoryLimit::new(10 * MB, LimitFrom::Command)));
+        for _ in 0..3 {
+            l.app.fit_memory(50 * MB + filled(&l));
+            l.feed(&csv(0, 10));
+        }
+        // never down to nothing, and told of once
+        assert_eq!(held(&l), 1_001);
+        assert_eq!(titles(&l), ["The memory limit cannot be kept"]);
+        assert!(l.notices()[0].contains("nless takes 50.0 MB with no rows at all, and the limit is 10.0 MB"), "{:?}", l.notices());
+    }
+
+    #[test]
+    fn the_memory_limit_is_set_shown_and_saved() {
+        // (where the memory cannot be read the limit is refused)
+        if crate::memory::sample().is_none() {
+            return;
+        }
+        let mut l = fed(&["--max-memory", "64gb"], 100);
+        assert_eq!(l.app.memory_limit.map(|m| (m.bytes, m.from)), Some((64 << 30, LimitFrom::Flag)));
+        assert!(status(&l).contains("Limit[/bold]: 64.0 GB of memory, --max-memory"), "{}", status(&l));
+        ex(&mut l, "limit 32gb");
+        assert_eq!(l.app.memory_limit.map(|m| (m.bytes, m.from)), Some((32 << 30, LimitFrom::Command)));
+        assert_eq!(l.notices(), ["Keeping nless to about 32.0 GB: the oldest lines go as new ones come"]);
+        assert_eq!(held(&l), 101);
+        ex(&mut l, "limit 100k");
+        assert!(status(&l).contains("Limit[/bold]: newest 100,000 lines; 32.0 GB of memory"), "{}", status(&l));
+        l.app.toasts.clear();
+        ex(&mut l, "limit");
+        let said = &l.notices()[0];
+        assert!(said.contains("Row limit: the newest 100,000 lines of each input\nMemory limit: about 32.0 GB: the newest "), "{said}");
+        assert!(l.app.memory_report().contains("Memory limit: about 32.0 GB"));
+        l.app.toasts.clear();
+        ex(&mut l, "limit 5 parsecs");
+        assert!(l.notices()[0].starts_with("Not a limit: 5 parsecs"), "{:?}", l.notices());
+        assert_eq!(l.app.memory_limit.map(|m| m.bytes), Some(32 << 30));
+        // saved in megabytes, for the runs to come
+        ex(&mut l, "set max-memory 1.5gb");
+        assert_eq!(crate::config::Config::load().max_memory_mb, 1536);
+        assert_eq!(l.app.memory_limit.map(|m| (m.bytes, m.from)), Some((1536 * MB, LimitFrom::Setting)));
+        let next = App::new(options(&[]), false);
+        assert_eq!(next.memory_limit.map(|m| (m.bytes, m.from)), Some((1536 * MB, LimitFrom::Setting)));
+        assert!(App::new(options(&["--max-memory", "0"]), false).memory_limit.is_none());
+        ex(&mut l, "set max-memory off");
+        assert!(crate::config::Config::load().max_memory_mb == 0 && l.app.memory_limit.is_none());
+        // the config of a run that never set it does not name it
+        assert!(!std::fs::read_to_string(crate::config::Config::path()).unwrap_or_default().contains("max_memory"));
+    }
+
+    /// The rows of the feed (`:prof`), and its columns.
+    fn prof(l: &Live) -> (Vec<String>, Vec<Vec<String>>) {
+        let p = l.app.prof.as_ref().expect("the feed is open");
+        let g = l.app.groups.iter().find(|g| g.stream == p.stream).expect("its tab is open");
+        l.app.view_rows(&g.tabs[0])
+    }
+
+    /// Write a row of the feed for the second that has gone by.
+    fn tick(l: &mut Live) {
+        let was = l.app.prof.as_ref().unwrap().last;
+        l.app.prof_tick(was + Duration::from_secs(1));
+        l.turn();
+    }
+
+    fn cell<'a>(table: &'a (Vec<String>, Vec<Vec<String>>), row: usize, column: &str) -> &'a str {
+        let c = table.0.iter().position(|n| n == column).unwrap_or_else(|| panic!("no column {column}: {:?}", table.0));
+        &table.1[row][c]
+    }
+
+    #[test]
+    fn prof_opens_a_tab_that_gets_a_row_a_second_of_what_nless_holds_and_does() {
+        let mut l = fed(&[], 100);
+        l.app.take_memory(at(300, 700), Instant::now());
+        ex(&mut l, "prof");
+        assert_eq!((l.app.groups.len(), l.app.cur_group, l.app.groups[1].name.as_str()), (2, 1, "prof"));
+        assert!(l.app.prof_panel());
+        let t = prof(&l);
+        assert_eq!(t.0, crate::prof::HEADER.split(',').collect::<Vec<_>>());
+        assert!(t.1.is_empty(), "{:?}", t.1);
+        // 50 lines of 3,000 bytes come in the second
+        let lines: Vec<String> = (100..150).map(|i| format!("{i},{},1", "x".repeat(3000 - 6))).collect();
+        l.feed(&lines);
+        l.app.prof.as_mut().unwrap().turn(Duration::from_millis(40), Duration::from_millis(10));
+        l.app.prof.as_mut().unwrap().turn(Duration::from_millis(5), Duration::ZERO);
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!(t.1.len(), 1);
+        let is = |column: &str| cell(&t, 0, column).to_string();
+        assert_eq!((is("memory_mb"), is("left_mb"), is("used_pct")), ("300.0".into(), "700.0".into(), "30.0".into()));
+        // (the lines held: the header is one of them)
+        assert_eq!((is("lines"), is("lines_per_s"), is("mb_per_s"), is("dropped")), ("151".into(), "50".into(), "0.14".into(), "0".into()));
+        assert_eq!((is("work_ms"), is("draw_ms"), is("slowest_ms"), is("frames")), ("35.0".into(), "10.0".into(), "40.0".into(), "1".into()));
+        assert_eq!(is("state"), "reading");
+        // the parts are of what is held, and what they leave is the rest
+        let n = |column: &str| is(column).parse::<f64>().unwrap_or_else(|_| panic!("{column}: {}", is(column)));
+        assert!(n("lines_mb") >= 0.1, "{:?}", t.1);
+        assert!((n("lines_mb") + n("columns_mb") + n("views_mb") + n("other_mb") - 300.0).abs() < 0.3, "{:?}", t.1);
+        assert_eq!(is("time").len(), 8);
+        // what was counted is of that second only
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!((t.1.len(), cell(&t, 1, "lines_per_s"), cell(&t, 1, "work_ms"), cell(&t, 1, "frames")), (2, "0", "0.0", "0"));
+        // what waited between two readings is in the later one, though the
+        // loop had taken it all in by then
+        let before = l.app.gate.peak();
+        l.app.gate.waiting.fetch_add(3 * MB, std::sync::atomic::Ordering::Relaxed);
+        l.app.gate.peak(); // (which notes what waits now, as a reader does)
+        l.app.gate.took(3 * MB as usize);
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!((before, cell(&t, t.1.len() - 1, "waiting_mb")), (0, "3.0"));
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!(cell(&t, t.1.len() - 1, "waiting_mb"), "0.0");
+        // the readings are a table like any other, and a view of them is one
+        ex(&mut l, "filter lines_per_s 50");
+        let g = &l.app.groups[1];
+        assert_eq!((g.tabs.len(), g.cur, l.app.view_rows(&g.tabs[g.cur]).1.len()), (2, 1, 1));
+        assert!(!l.app.prof_panel());
+    }
+
+    /// The screen as it is drawn, a row a string, and its cells.
+    fn drawn(l: &mut Live, width: u16) -> (Vec<String>, ratatui::buffer::Buffer) {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let rows = (0..30).map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect();
+        (rows, buf)
+    }
+
+    #[test]
+    fn the_tab_of_prof_is_drawn_as_a_bar_for_each_number_and_as_rows_when_asked() {
+        use crate::prof::Reading;
+        use ratatui::style::Color;
+        let mut l = fed(&[], 10);
+        ex(&mut l, "prof");
+        assert!(drawn(&mut l, 120).0.iter().any(|r| r.contains("Taking the first reading")));
+        let ms = Duration::from_millis;
+        let first = Reading { memory: Some(at(100, 900)), lines_per_s: 25_000.0, state: "reading", ..Default::default() };
+        let now = Reading {
+            time: "12:00:00".into(),
+            memory: Some(at(250, 750)),
+            lines: 1234,
+            dropped: 5,
+            lines_per_s: 50_000.0,
+            bytes_per_s: 7.0 * MB as f64,
+            waiting: 0,
+            cpu: Some(150.0),
+            work: ms(20),
+            draw: ms(500),
+            slowest: ms(300),
+            frames: 30,
+            parts: (100 * MB as usize, 50 * MB as usize, 0),
+            state: "paused",
+        };
+        l.app.prof.as_mut().unwrap().history.extend([first, now]);
+        let (rows, buf) = drawn(&mut l, 120);
+        let row = |name: &str| {
+            let y = rows.iter().position(|r| r.trim_start().starts_with(name)).unwrap_or_else(|| panic!("no {name}: {rows:#?}"));
+            (y as u16, rows[y].as_str())
+        };
+        assert!(rows.iter().any(|r| r == " ● paused   1,234 lines held   5 dropped   as of 12:00:00"), "{rows:#?}");
+        // a quarter of the 26 cells of a bar, to the eighth of a cell; then
+        // the number in words, and the readings so far
+        assert_eq!(row("Memory").1, format!(" Memory         {:<26}  {:<36}  ▄█", "██████▌", "250 MB · 750 MB left · 25.0%"));
+        assert_eq!(row("lines").1, format!("   lines        {:<26}  100 MB · 40%", "██████████▍"));
+        assert_eq!(row("columns").1, format!("   columns      {:<26}  50.0 MB · 20%", "█████▎"));
+        assert_eq!(row("views").1, "   views                                    0 B · 0%");
+        assert_eq!(row("other").1, format!("   other        {:<26}  100 MB · 40%", "██████████▍"));
+        // (the most that was read fills the bar)
+        assert_eq!(row("Lines read").1, format!(" Lines read     {}  {:<36}  ▅█", "█".repeat(26), "50,000 /s · 7.00 MB/s"));
+        assert!(row("Waiting").1.contains("0 B at most, not yet taken in"), "{rows:#?}");
+        assert!(row("Processor").1.contains("150% of a core · "), "{rows:#?}");
+        assert_eq!(row("Loop work").1, format!(" Loop work      {:<26}  {:<36}  ▁█", "▌", "20.0 ms a second"));
+        assert_eq!(row("Loop draw").1, format!(" Loop draw      {:<26}  {:<36}  ▁█", "█████████████", "500.0 ms a second · 30 frames"));
+        // a turn that was slow is red, and the bar is full
+        let (y, slowest) = row("Slowest turn");
+        assert_eq!(slowest, format!(" Slowest turn   {}  {:<36}  ▁█", "█".repeat(26), "300.0 ms"));
+        assert_eq!(buf[(16, y)].fg, Color::Red);
+        assert_ne!(buf[(16, row("Loop draw").0)].fg, Color::Red);
+        assert!(status(&l).contains(":prof table") && !status(&l).contains("Row"), "{}", status(&l));
+        // memory that is short is told of by the colour of its bar
+        let short = Reading { memory: Some(at(800, 200)), ..l.app.prof.as_ref().unwrap().history[1].clone() };
+        l.app.prof.as_mut().unwrap().history.push_back(short);
+        let (rows, buf) = drawn(&mut l, 120);
+        let y = rows.iter().position(|r| r.starts_with(" Memory")).unwrap() as u16;
+        assert_eq!(buf[(16, y)].fg, Color::Yellow);
+        // under a limit on the memory the bar is of the limit
+        ex(&mut l, "limit 500mb");
+        ex(&mut l, "prof");
+        let (rows, _) = drawn(&mut l, 120);
+        assert!(rows.iter().any(|r| r.contains("800 MB of a 500 MB limit · 160%")), "{rows:#?}");
+        ex(&mut l, "limit off");
+        ex(&mut l, "prof");
+        // a narrow screen has the bars and the numbers
+        let (rows, _) = drawn(&mut l, 70);
+        assert!(rows.iter().any(|r| r == &format!(" Lines read     {}  50,000 /s · 7.00 MB/s", "█".repeat(13))), "{rows:#?}");
+        assert!(!rows.iter().any(|r| r.contains('▅') || r.contains('▁')), "{rows:#?}");
+        // `:prof table` shows the readings as rows, and `:prof` the bars again
+        tick(&mut l);
+        ex(&mut l, "prof table");
+        assert!(!l.app.prof_panel() && status(&l).contains("Row"), "{}", status(&l));
+        let (rows, _) = drawn(&mut l, 120);
+        assert!(rows.iter().any(|r| r.contains("memory_mb")) && !rows.iter().any(|r| r.contains("Lines read")), "{rows:#?}");
+        ex(&mut l, "prof");
+        assert!(l.app.prof_panel());
+        ex(&mut l, "prof sideways");
+        assert!(l.notices().iter().any(|n| n.contains("Unknown: sideways")), "{:?}", l.notices());
+        // the tabs of the inputs are drawn as they were
+        l.app.cur_group = 0;
+        let (rows, _) = drawn(&mut l, 120);
+        assert!(!l.app.prof_panel() && rows.iter().any(|r| r.contains("name")) && !rows.iter().any(|r| r.contains("Lines read")), "{rows:#?}");
+    }
+
+    #[test]
+    fn the_feed_of_prof_is_not_an_input_and_no_limit_is_on_it() {
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "pause"], 300);
+        l.turn();
+        assert!(l.app.full);
+        ex(&mut l, "prof");
+        for _ in 0..150 {
+            tick(&mut l);
+        }
+        let t = prof(&l);
+        assert_eq!((t.1.len(), cell(&t, 149, "lines"), cell(&t, 149, "state")), (150, "101", "full"));
+        // (the limit is told of in the tabs of the inputs)
+        assert!(!status(&l).contains("Full") && !status(&l).contains("imit"), "{}", status(&l));
+        l.app.cur_group = 0;
+        assert!(status(&l).contains("Full"), "{}", status(&l));
+        // `:pause` stops the inputs, and the feed goes on
+        ex(&mut l, "limit off");
+        ex(&mut l, "pause");
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!((t.1.len(), cell(&t, 150, "lines"), cell(&t, 150, "state")), (151, "301", "paused"));
+        ex(&mut l, "resume");
+        // it has no input to close
+        l.app.cur_group = 1;
+        ex(&mut l, "disconnect");
+        assert!(l.notices().iter().any(|n| n.contains("This tab has no input")), "{:?}", l.notices());
+        assert!(!l.app.gate.is_closed(l.source));
+        // when the inputs have ended nothing is being read, feed or no feed:
+        // short memory then asks nothing
+        l.finish();
+        assert!(!l.app.reading());
+        tick(&mut l);
+        assert_eq!(cell(&prof(&l), 151, "state"), "ended");
+        let t0 = Instant::now();
+        l.app.take_memory(at(980, 20), t0);
+        assert!(!l.app.memory_ask && !l.app.is_paused());
+    }
+
+    #[test]
+    fn prof_goes_to_the_feed_that_is_open_and_closing_its_tab_ends_it() {
+        let mut l = fed(&[], 10);
+        ex(&mut l, "prof");
+        tick(&mut l);
+        let s = l.app.prof.as_ref().unwrap().stream;
+        l.app.cur_group = 0;
+        ex(&mut l, "profile");
+        assert_eq!((l.app.groups.len(), l.app.cur_group, prof(&l).1.len()), (2, 1, 1));
+        l.app.close_group();
+        l.turn();
+        assert_eq!(l.app.groups.len(), 1);
+        let was = Instant::now();
+        l.app.prof_tick(was + Duration::from_secs(1));
+        assert!(l.app.prof.is_none() && l.app.streams[s].done && l.app.streams[s].data.lines.is_empty());
+        // and it is opened anew
+        ex(&mut l, "prof");
+        tick(&mut l);
+        assert_eq!((l.app.groups.len(), l.app.cur_group, prof(&l).1.len()), (2, 1, 1));
+    }
+
+    /// What is typed after `:` so far.
+    fn typed(l: &Live) -> String {
+        l.app.prompt.as_ref().expect("no prompt is open").input.text().to_string()
+    }
+
+    #[test]
+    fn the_prompt_of_ex_mode_helps_with_the_arguments_of_a_command() {
+        let mut l = fed(&[], 30);
+        ex(&mut l, "mark a");
+
+        // the usage is over the suggestions, which are the columns
+        press(&mut l, ": s o r t space");
+        let (rows, _) = drawn(&mut l, 100);
+        assert!(rows.iter().any(|r| r.contains("─ sort <column> [asc|desc]  the column to sort by ─")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("sort id")), "{rows:#?}");
+        // a column taken, then an order with what it means beside it
+        press(&mut l, "tab tab tab space");
+        assert_eq!(typed(&l), "sort n ");
+        let (rows, _) = drawn(&mut l, 100);
+        assert!(rows.iter().any(|r| r.contains("sort n desc") && r.contains("largest first")), "{rows:#?}");
+        press(&mut l, "d down enter");
+        assert!(l.app.prompt.is_none());
+        let n: Vec<usize> = l.rows(0).iter().map(|r| r[2].parse().unwrap()).collect();
+        assert_eq!(n.len(), 30);
+        assert!(n.windows(2).all(|w| w[0] >= w[1]), "{n:?}");
+
+        // taking a suggestion keeps the command it belongs to
+        press(&mut l, ": d e l i m space r tab");
+        assert_eq!(typed(&l), "delim raw");
+        press(&mut l, "escape escape");
+        assert!(l.app.prompt.is_none());
+
+        // the marks of this tab are the ones offered for deleting
+        press(&mut l, ": d e l m a r k space");
+        assert_eq!(l.app.prompt.as_ref().unwrap().input.items(), ["delmark a"]);
+        press(&mut l, "down enter");
+        assert!(l.app.cur_tab().unwrap().marks.is_empty());
+
+        // a command with nothing to suggest still says how it is written,
+        // on one row, and the table keeps the rest of the screen
+        press(&mut l, ": m a r k space");
+        let (rows, _) = drawn(&mut l, 100);
+        let at = rows.iter().position(|r| r.contains("── mark <a-z>  a letter to name the cursor's row")).expect("no hint row");
+        assert!(rows[at + 1].starts_with('▊'), "{:?}", rows[at + 1]);
+        assert!(!rows[at - 1].contains('┌') && !rows[at - 1].contains('└'), "{:?}", rows[at - 1]);
+        press(&mut l, "escape");
+        assert!(l.app.prompt.is_none());
+
+        // a condition, a piece at a time: column, comparison, a value of that column
+        press(&mut l, ": w h e r e space n a tab space");
+        assert_eq!(typed(&l), "where name ");
+        press(&mut l, "tab");
+        assert_eq!(typed(&l), "where name == ");
+        // Tab took a suggestion without asking again; a key typed asks
+        press(&mut l, "' b");
+        assert_eq!(l.app.prompt.as_ref().unwrap().input.items(), ["where name == 'b'"]);
+        press(&mut l, "down enter");
+        assert!(l.app.prompt.is_none());
+        // the rows that pass are a tab of their own
+        let names: Vec<String> = l.rows(1).iter().map(|r| r[1].clone()).collect();
+        assert_eq!(names.len(), 20);
+        assert!(names.iter().all(|v| v == "b"));
     }
 }
