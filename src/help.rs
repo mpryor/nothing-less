@@ -416,6 +416,7 @@ pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
             ("set theme <name>", "", "Switch theme", "color colour dark light"),
             ("set keymap <name>", "", "Switch keymap", "keys bindings shortcuts"),
             ("set max-lines <N|off>", "", "Keep only the newest N lines of each input, in every run", "memory cap limit rows buffer endless stream tail"),
+            ("set max-memory <size|off>", "", "Keep nless to about this much memory (500mb, 2gb), in every run", "cap limit ram rows rolling buffer endless stream tail"),
             ("delim <d>", "delimiter", "Change delimiter", "separator csv tsv parse"),
         ],
     ),
@@ -423,6 +424,7 @@ pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
         "Memory",
         &[
             ("limit <N|off>", "", "Keep only the newest N lines of each input (this run)", "memory cap max rows buffer endless stream tail ring"),
+            ("limit <size>", "", "Keep nless to about that much memory, e.g. 500mb (this run)", "cap max ram rows rolling buffer endless stream tail ring"),
             ("drop", "", "Drop the rows read so far; the stream goes on", "clear empty flush buffer memory free"),
             ("pause", "", "Stop reading the inputs; nothing is lost", "freeze hold stream memory"),
             ("resume", "", "Read the inputs again", "continue unpause stream"),

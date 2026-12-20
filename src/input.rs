@@ -10,7 +10,7 @@
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -84,6 +84,32 @@ impl LineOut for Vec<String> {
 impl LineOut for Block {
     fn line(&mut self, line: &str) {
         self.push(line);
+    }
+}
+
+/// What the app tells its readers, and they it.
+#[derive(Default, Debug)]
+pub struct Gate {
+    /// Nothing is to be read (`:pause`).
+    pub paused: AtomicBool,
+    /// Bytes of lines that were sent and that the app has not taken yet.
+    pub waiting: AtomicU64,
+    /// The most of them there may be (0: any number).  A reader that has
+    /// more waiting reads no further: what it has read is memory nless
+    /// holds, and under a limit on the memory a file is not to be read
+    /// into it faster than its lines are taken in and let go.
+    pub most: AtomicU64,
+}
+
+impl Gate {
+    fn full(&self) -> bool {
+        let most = self.most.load(Ordering::Relaxed);
+        most > 0 && self.waiting.load(Ordering::Relaxed) > most
+    }
+
+    /// The app has taken lines of so many bytes.
+    pub fn took(&self, bytes: usize) {
+        let _ = self.waiting.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |w| Some(w.saturating_sub(bytes as u64)));
     }
 }
 
@@ -427,6 +453,7 @@ struct Batcher<'a> {
     /// Lines of a JSON document that is not complete yet.
     held: Vec<String>,
     tx: &'a Sender<Event>,
+    gate: &'a Gate,
 }
 
 impl Batcher<'_> {
@@ -449,6 +476,7 @@ impl Batcher<'_> {
         } else {
             std::mem::take(batch)
         };
+        self.gate.waiting.fetch_add(lines.text().len() as u64, Ordering::Relaxed);
         let _ = self.tx.send(Event::Lines { source: self.source, lines, at: now() });
         true
     }
@@ -458,7 +486,7 @@ impl Batcher<'_> {
 /// (Some(true)), another delimiter (Some(false)) or inference (None).
 #[cfg(test)]
 pub fn pump(reader: impl Read, source: usize, json: Option<bool>, tx: &Sender<Event>) -> Option<String> {
-    pump_inner(reader, source, json, tx, false, &AtomicBool::new(false))
+    pump_inner(reader, source, json, tx, false, &Gate::default())
 }
 
 /// `pump`, but a file is followed like `tail -f`: at the end it sends
@@ -472,15 +500,16 @@ fn pump_inner(
     json: Option<bool>,
     tx: &Sender<Event>,
     follow: bool,
-    paused: &AtomicBool,
+    gate: &Gate,
 ) -> Option<String> {
+    let paused = &gate.paused;
     let mut caught_up = false;
     let mut split = LineSplitter::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut batch = Block::default();
     let mut held_since: Option<Instant> = None;
     let mut first = true;
-    let mut out = Batcher { source, json, json_like: None, held: Vec::new(), tx };
+    let mut out = Batcher { source, json, json_like: None, held: Vec::new(), tx, gate };
     let mut pace = Pace::new();
     loop {
         if paused.load(Ordering::Relaxed) {
@@ -493,6 +522,9 @@ fn pump_inner(
             }
             // (the wait was ours, not the source's)
             pace = Pace::new();
+        }
+        while gate.full() && !paused.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(1));
         }
         let asked = Instant::now();
         let read = reader.read(&mut buf);
@@ -529,7 +561,9 @@ fn pump_inner(
         // A short read means the pipe is drained: nothing is gained by waiting
         // (a blocked read could hold these lines for as long as the
         // source is quiet).
-        let due = first || n < buf.len() || waited >= BATCH_WINDOW || lines >= 100_000;
+        // (nor is a batch to be more than may wait, where that is held to)
+        let most = gate.most.load(Ordering::Relaxed);
+        let due = first || n < buf.len() || waited >= BATCH_WINDOW || lines >= 100_000 || (most > 0 && batch.text().len() as u64 >= most);
         if due && lines > 0 && out.send(&mut batch, waited >= JSON_HOLD) {
             first = false;
             held_since = None;
@@ -547,7 +581,7 @@ pub enum Source {
     Command(String),
 }
 
-pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>, paused: Arc<AtomicBool>) -> Option<Child> {
+pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>, paused: Arc<Gate>) -> Option<Child> {
     match src {
         Source::Stdin => {
             thread::spawn(move || {
@@ -705,8 +739,10 @@ mod tests {
     #[test]
     fn a_paused_reader_reads_nothing_until_it_is_let_go() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let paused = Arc::new(AtomicBool::new(true));
-        let flag = paused.clone();
+        let gate = Arc::new(Gate::default());
+        let paused = &gate.paused;
+        paused.store(true, Ordering::Relaxed);
+        let flag = gate.clone();
         let reader = thread::spawn(move || pump_inner(&b"a\nb\n"[..], 0, None, &tx, false, &flag));
         thread::sleep(Duration::from_millis(150));
         assert!(rx.try_recv().is_err());
@@ -714,6 +750,38 @@ mod tests {
         assert_eq!(reader.join().unwrap(), None);
         let Event::Lines { lines, .. } = rx.recv().unwrap() else { panic!() };
         assert_eq!(lines.to_vec(), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_reader_waits_for_the_app_where_little_may_wait() {
+        // 4 MiB of lines, and 64 KiB of them may wait to be taken
+        let data: Vec<u8> = (0..65_536).flat_map(|i| format!("{i:063}\n").into_bytes()).collect();
+        let all = data.len() as u64;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let gate = Arc::new(Gate::default());
+        gate.most.store(64 << 10, Ordering::Relaxed);
+        let theirs = gate.clone();
+        let reader = thread::spawn(move || pump_inner(&data[..], 0, None, &tx, false, &theirs));
+        // with nothing taken it stops: no more is read than one read over
+        thread::sleep(Duration::from_millis(200));
+        let waiting = gate.waiting.load(Ordering::Relaxed);
+        assert!(waiting > 0 && waiting < all / 2, "{waiting} of {all}");
+        assert!(!reader.is_finished());
+        // and goes on as the lines are taken, to the last of them
+        let (mut lines, mut bytes) = (0, 0u64);
+        for e in rx.iter() {
+            let Event::Lines { lines: block, .. } = e else { continue };
+            assert!(block.text().len() < 2 << 20, "{}", block.text().len());
+            lines += block.len();
+            bytes += block.text().len() as u64;
+            gate.took(block.text().len());
+        }
+        assert_eq!(reader.join().unwrap(), None);
+        assert_eq!(lines, 65_536);
+        assert_eq!(gate.waiting.load(Ordering::Relaxed), 0, "{bytes}");
+        // (more may not be taken off than was put on)
+        gate.took(10);
+        assert_eq!(gate.waiting.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -843,7 +911,7 @@ mod tests {
     #[test]
     fn a_command_is_read_to_its_end() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let child = spawn(Source::Command("echo hello; echo world".into()), 0, None, tx, Arc::new(AtomicBool::new(false)));
+        let child = spawn(Source::Command("echo hello; echo world".into()), 0, None, tx, Arc::default());
         let mut lines = vec![];
         for e in rx.iter() {
             match e {

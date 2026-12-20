@@ -63,6 +63,9 @@ pub struct Config {
     /// (and is not written: a config that never set it stays as it was).
     #[serde(skip_serializing_if = "is_zero")]
     pub max_lines: usize,
+    /// Megabytes nless may hold in all; 0 is no limit (`:set max-memory`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub max_memory_mb: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -80,6 +83,7 @@ impl Default for Config {
             last_update_check: 0.0,
             status_format: DEFAULT_STATUS_FORMAT.into(),
             max_lines: 0,
+            max_memory_mb: 0,
         }
     }
 }
@@ -189,6 +193,9 @@ impl Config {
         }
         if let Some(v) = o.get("max_lines").and_then(Value::as_u64) {
             c.max_lines = v as usize;
+        }
+        if let Some(v) = o.get("max_memory_mb").and_then(Value::as_u64) {
+            c.max_memory_mb = v as usize;
         }
         c
     }

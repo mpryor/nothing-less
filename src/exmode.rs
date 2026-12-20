@@ -106,33 +106,82 @@ pub fn submit(app: &mut App, value: &str) {
     }
 }
 
-/// `:limit <N|off>`: keep only the newest N lines of each input, in this run.
+/// `:limit <N|size|off>`: keep only the newest N lines of each input, or
+/// the newest that fit in that much memory, in this run.
 fn cmd_limit(app: &mut App, args: &str) -> bool {
-    use crate::limit::{Limit, LimitFrom, limit_source, parse_lines};
+    use crate::limit::{Asked, Limit, LimitFrom, MemoryLimit, parse_limit};
     if args.trim().is_empty() {
-        let msg = match app.limit {
-            Some(l) => format!("Row limit: the newest {} lines{} (:limit off takes it off)", commas(l.lines), limit_source(l.from)),
-            None => "No row limit. :limit N keeps only the newest N rows".to_string(),
+        let msg = match app.limits_said() {
+            said if said.is_empty() => "No row limit. :limit N keeps only the newest N rows, :limit 500mb those that fit in 500 MB".to_string(),
+            said => format!("{}\n:limit off takes it off", said.join("\n")),
         };
         app.notify(msg, Severity::Info);
         return true;
     }
-    match parse_lines(args) {
+    let before = app.lines_gone();
+    let dropped = |app: &App| match app.lines_gone() - before {
+        0 => String::new(),
+        n => format!("; dropped {} older lines", commas(n)),
+    };
+    match parse_limit(args) {
         Err(e) => {
             app.notify(e, Severity::Error);
             false
         }
-        Ok(None) => {
+        Ok(Asked::Off) => {
             app.set_limit(None);
-            app.notify("Row limit off: every line is kept from now on", Severity::Info);
+            app.set_memory_limit(None);
+            app.notify("Limit off: every line is kept from now on", Severity::Info);
             true
         }
-        Ok(Some(n)) => {
-            let before = app.lines_gone();
+        Ok(Asked::Lines(n)) => {
             app.set_limit(Some(Limit { lines: n, from: LimitFrom::Command }));
-            let gone = app.lines_gone() - before;
-            let now = if gone > 0 { format!("; dropped {} older lines", commas(gone)) } else { String::new() };
-            app.notify(format!("Keeping the newest {} lines of each input{now}", commas(n)), Severity::Info);
+            app.notify(format!("Keeping the newest {} lines of each input{}", commas(n), dropped(app)), Severity::Info);
+            true
+        }
+        Ok(Asked::Memory(bytes)) => {
+            app.set_memory_limit(Some(MemoryLimit::new(bytes, LimitFrom::Command)));
+            if !app.hold_to_memory_now() {
+                app.set_memory_limit(None);
+                app.notify(NO_READING, Severity::Error);
+                return false;
+            }
+            let size = crate::memory::size(bytes);
+            app.notify(format!("Keeping nless to about {size}: the oldest lines go as new ones come{}", dropped(app)), Severity::Info);
+            true
+        }
+    }
+}
+
+const NO_READING: &str = "The memory nless holds cannot be read on this system: give a number of lines (:limit 100k)";
+
+/// `:set max-memory <size|off>`: a limit on the memory, saved for the runs
+/// to come.
+fn save_max_memory(app: &mut App, value: &str) -> bool {
+    use crate::limit::{LimitFrom, MemoryLimit, parse_memory};
+    match parse_memory(value) {
+        Err(e) => {
+            app.notify(e, Severity::Error);
+            false
+        }
+        Ok(bytes) => {
+            // (kept in megabytes: a number a person can read in the file)
+            let mb = bytes.map_or(0, |b| ((b >> 20) as usize).max(1));
+            app.set_memory_limit((mb > 0).then(|| MemoryLimit::new((mb as u64) << 20, LimitFrom::Setting)));
+            if !app.hold_to_memory_now() {
+                app.set_memory_limit(None);
+                app.notify(NO_READING, Severity::Error);
+                return false;
+            }
+            app.config.max_memory_mb = mb;
+            let _ = app.config.save();
+            app.notify(
+                match mb {
+                    0 => "Saved max_memory_mb: off".to_string(),
+                    mb => format!("Saved max_memory_mb: nless is kept to about {}", crate::memory::size((mb as u64) << 20)),
+                },
+                Severity::Info,
+            );
             true
         }
     }
@@ -288,7 +337,7 @@ fn dispatch(app: &mut App, text: &str) -> bool {
         "set" => {
             let parts: Vec<&str> = args.splitn(2, char::is_whitespace).filter(|s| !s.is_empty()).collect();
             if parts.len() < 2 {
-                app.notify("Usage: set theme <name> | set keymap <name> | set max-lines <N|off>", Severity::Error);
+                app.notify("Usage: set theme <name> | set keymap <name> | set max-lines <N|off> | set max-memory <size|off>", Severity::Error);
                 return true;
             }
             let val = parts[1].trim();
@@ -296,6 +345,7 @@ fn dispatch(app: &mut App, text: &str) -> bool {
                 "theme" => actions::apply_theme(app, val),
                 "keymap" => actions::apply_keymap(app, val),
                 "max-lines" | "max_lines" => return save_max_lines(app, val),
+                "max-memory" | "max_memory" | "max_memory_mb" => return save_max_memory(app, val),
                 s => app.notify(format!("Unknown setting: {s}"), Severity::Error),
             }
             true

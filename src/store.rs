@@ -64,9 +64,82 @@ fn slim<T>(v: &mut Vec<T>) {
     }
 }
 
+/// Move a list to room of its own size and a quarter: what it had, and
+/// had filled before lines were taken out, is given back to the system
+/// (`slim` leaves a list where it is unless most of its room is unused).
+fn anew<T>(v: &mut Vec<T>) {
+    let mut to = Vec::with_capacity(v.len() + v.len() / 4);
+    to.append(v);
+    *v = to;
+    // (now, and not when the allocator comes to it: the next list is
+    // moved at once, and the room this one had would be held with it)
+    crate::memory::give_back();
+}
+
+/// Move a list to room for `units`, if it has less.  Asked for while the
+/// list is short, the room costs nothing until it is filled, and the list
+/// is not moved again when it is long: a move holds the old and the new at
+/// once.  The list stays as it is where the room is refused.
+fn widen<T>(v: &mut Vec<T>, units: usize) {
+    if v.capacity() >= units {
+        return;
+    }
+    let mut to: Vec<T> = Vec::new();
+    if to.try_reserve_exact(units).is_ok() {
+        to.append(v);
+        *v = to;
+    }
+}
+
 impl Lines {
     pub fn len(&self) -> usize {
         self.starts.len()
+    }
+
+    /// Take room for `n` lines like the ones held ([`widen`]).
+    pub fn room_for(&mut self, n: usize) {
+        if self.len() == 0 {
+            return;
+        }
+        let bytes = (self.text.len() as u128 * n as u128 / self.len() as u128) as usize;
+        if self.text.capacity() < bytes {
+            let mut text = String::new();
+            if text.try_reserve_exact(bytes).is_ok() {
+                text.push_str(&self.text);
+                self.text = text;
+            }
+        }
+        widen(&mut self.starts, n);
+        widen(&mut self.arrival, n);
+        widen(&mut self.source, n);
+    }
+
+    /// The lines like the ones held that there is room for, with no list
+    /// moved to grow.
+    pub fn room(&self) -> usize {
+        let n = self.len();
+        if n == 0 {
+            return usize::MAX;
+        }
+        let text = (self.text.capacity() as u128 * n as u128 / self.text.len().max(1) as u128) as usize;
+        text.min(self.starts.capacity()).min(self.arrival.capacity()).min(self.source.capacity())
+    }
+
+    /// Give back the room that lines taken out have left.
+    pub fn compact(&mut self) {
+        anew(&mut self.starts);
+        anew(&mut self.arrival);
+        anew(&mut self.source);
+        // the text last: it is the most, and while it is moved it is held
+        // twice, which is least to bear when the rest is given back
+        let mut text = String::with_capacity(self.text.len() + self.text.len() / 4);
+        text.push_str(&self.text);
+        self.text = text;
+    }
+
+    /// The memory the lines fill: `held` without the room kept to grow into.
+    pub fn filled(&self) -> usize {
+        self.text.len() + self.starts.len() * 8 + self.arrival.len() * 8 + self.source.len() * 2
     }
 
     /// Take lines `lo..hi` out.  The lines after them move down: line
@@ -86,6 +159,11 @@ impl Lines {
         self.arrival.drain(lo..hi);
         self.source.drain(lo..hi);
         self.gone += hi - lo;
+    }
+
+    /// Give back the room lines taken out have left, where it is most of
+    /// what there is.
+    pub fn slim(&mut self) {
         if self.text.capacity() > 1 << 20 && self.text.capacity() > 2 * self.text.len() {
             self.text.shrink_to(self.text.len() + self.text.len() / 4);
         }
@@ -447,7 +525,6 @@ impl Table {
                 for r in self.cells[r1 * w..].iter_mut().filter(|r| r.start & POOL != 0) {
                     r.start -= (b - a) as u32;
                 }
-                slim(&mut self.pool);
             }
         }
         self.cells.drain(r0 * w..r1 * w);
@@ -471,10 +548,58 @@ impl Table {
         }
         self.header = self.header.and_then(|h| moved(h, lo, hi));
         self.end = self.end.map(|e| moved_to(e as usize, lo as usize, hi as usize) as u32);
+        (r0..r1, before - self.rejected.len())
+    }
+
+    /// Give back the room rows taken out have left, where it is most of
+    /// what there is.
+    pub fn slim(&mut self) {
+        slim(&mut self.pool);
         slim(&mut self.cells);
         slim(&mut self.row_line);
         slim(&mut self.plan);
-        (r0..r1, before - self.rejected.len())
+    }
+
+    /// Give back the room that rows taken out have left.
+    pub fn compact(&mut self) {
+        anew(&mut self.cells);
+        anew(&mut self.row_line);
+        anew(&mut self.plan);
+        anew(&mut self.pool);
+    }
+
+    /// Take room for the rows of `n` lines, going by those of the `lines`
+    /// held ([`widen`]).
+    pub fn room_for(&mut self, lines: usize, n: usize) {
+        if lines == 0 {
+            return;
+        }
+        let of = |len: usize| (len as u128 * n as u128 / lines as u128) as usize;
+        let (cells, rows, plan, pool) = (of(self.cells.len()), of(self.row_line.len()), of(self.plan.len()), of(self.pool.len()));
+        widen(&mut self.cells, cells);
+        widen(&mut self.row_line, rows);
+        widen(&mut self.plan, plan);
+        widen(&mut self.pool, pool);
+    }
+
+    /// The lines there is room for the rows of, going by those of the
+    /// `lines` held, with no list moved to grow.
+    pub fn room(&self, lines: usize) -> usize {
+        let of = |cap: usize, len: usize| if len == 0 { usize::MAX } else { (cap as u128 * lines as u128 / len as u128) as usize };
+        [of(self.cells.capacity(), self.cells.len()), of(self.row_line.capacity(), self.row_line.len()), of(self.plan.capacity(), self.plan.len()), of(self.pool.capacity(), self.pool.len())]
+            .into_iter()
+            .min()
+            .unwrap_or(usize::MAX)
+    }
+
+    /// The memory the table fills, the lines apart: `held` without the
+    /// room kept to grow into.  It is asked for several times a second, so
+    /// the pool is not gone through: a thousand of its cells stand for all.
+    pub fn filled(&self) -> usize {
+        let step = (self.pool.len() / 1024).max(1);
+        let (n, bytes) = self.pool.iter().step_by(step).fold((0usize, 0usize), |(n, b), s| (n + 1, b + s.len()));
+        let pooled = if n == 0 { 0 } else { self.pool.len() * 24 + bytes * self.pool.len() / n };
+        self.cells.len() * 8 + (self.row_line.len() + self.plan.len()) * 4 + self.rejected.len() * 24 + pooled
     }
 
     /// The memory the table takes, the lines apart.
@@ -1106,6 +1231,8 @@ mod tests {
             pooled += t.pool.len();
             lines.drop_range(lo, hi);
             let (went, unparsed) = t.drop_lines(lo as u32, hi as u32);
+            lines.slim();
+            t.slim();
             left.drain(lo..hi);
             gone += hi - lo;
             assert_eq!((t.rows(), t.rejected.len()), (rows - went.len(), rejected - unparsed));

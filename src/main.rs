@@ -98,8 +98,13 @@ fn main() {
     }
     if batch {
         // the limit is on what the TUI holds; batch output is of the whole input
-        if opts.args.max_lines.is_some_and(|n| n > 0) {
-            eprintln!("nless: --max-lines is for the TUI; without it the whole input is read. For the last lines of a file: tail -n N file | nless ...");
+        let flag = match (opts.args.max_lines.is_some_and(|n| n > 0), opts.args.max_memory.is_some_and(|n| n > 0)) {
+            (true, _) => Some("--max-lines"),
+            (_, true) => Some("--max-memory"),
+            _ => None,
+        };
+        if let Some(flag) = flag {
+            eprintln!("nless: {flag} is for the TUI; without it the whole input is read. For the last lines of a file: tail -n N file | nless ...");
             std::process::exit(1);
         }
         if let Err(batch::Fatal(m)) = batch::run(&opts) {

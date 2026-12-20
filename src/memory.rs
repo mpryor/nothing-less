@@ -152,6 +152,22 @@ pub fn span(secs: f64) -> String {
 }
 
 /// A reading, or None where the system does not give one.
+/// Have the allocator give back to the system what it holds and nothing
+/// uses.  It keeps the memory of what was freed for a time, to hand it out
+/// again, and gives it back as it goes on being asked for memory: after a
+/// list was moved to grow, or lines were taken out, a reading can be much
+/// over what is in use.
+pub fn give_back() {
+    // SAFETY: the call takes no pointers, and may be made on any thread.
+    unsafe { mi_collect(true) }
+}
+
+unsafe extern "C" {
+    /// Of mimalloc, which is the allocator (main.rs): the `mimalloc` crate
+    /// links all of it and names only the calls an allocator has to have.
+    fn mi_collect(force: bool);
+}
+
 /// `NLESS_MEMORY_BUDGET` (bytes) stands in for all the memory there is:
 /// what is left is then no more than the rest of it.
 pub fn sample() -> Option<Sample> {

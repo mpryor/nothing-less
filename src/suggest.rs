@@ -1068,10 +1068,10 @@ impl Provider for FilePathProvider {
 // ---------------------------------------------------------------------------
 
 /// Ex-mode command names, in dropdown order.
-pub const EX_COMMANDS: [&str; 35] = [
+pub const EX_COMMANDS: [&str; 36] = [
     "sort", "filter", "f", "exclude", "e", "where", "let", "agg", "bucket", "s/", "type", "clear",
     "cols", "w", "write", "recipe", "o", "open", "q", "q!", "limit", "drop", "pause", "resume", "memory",
-    "delim", "delimiter", "set theme", "set keymap", "set max-lines", "mark", "marks", "delmark",
+    "delim", "delimiter", "set theme", "set keymap", "set max-lines", "set max-memory", "mark", "marks", "delmark",
     "delmarks!", "help",
 ];
 
@@ -1100,7 +1100,8 @@ pub fn ex_description(item: &str) -> Option<&'static str> {
         "set theme" => "switch theme",
         "set keymap" => "switch keymap",
         "set max-lines" => "keep only the newest N lines of each input, in every run (off: keep all)",
-        "limit" => "keep only the newest N lines of each input (e.g. :limit 100k, :limit off)",
+        "set max-memory" => "keep nless to about this much memory, in every run (e.g. 500mb; off: no limit)",
+        "limit" => "keep only the newest N lines of each input, or those that fit a size (e.g. :limit 100k, :limit 500mb, :limit off)",
         "drop" => "drop the rows read so far; the stream goes on",
         "pause" => "stop reading the inputs (nothing is lost)",
         "resume" => "read the inputs again",
@@ -1399,7 +1400,7 @@ impl Provider for ExModeProvider {
                 let subcmd = sp.first().map(|s| py_lower(s)).unwrap_or_default();
                 let subarg = sp.get(1).copied().unwrap_or("");
                 if subcmd.is_empty() || (sp.len() == 1 && !args.ends_with(' ')) {
-                    return ["theme", "keymap", "max-lines"]
+                    return ["theme", "keymap", "max-lines", "max-memory"]
                         .iter()
                         .filter(|o| o.starts_with(&subcmd))
                         .map(|o| format!("set {o}"))
@@ -1409,6 +1410,7 @@ impl Provider for ExModeProvider {
                     "theme" => self.source.theme_names(),
                     "keymap" => self.source.keymap_names(),
                     "max-lines" => vec!["100000".into(), "1000000".into(), "off".into()],
+                    "max-memory" => vec!["500mb".into(), "1gb".into(), "2gb".into(), "off".into()],
                     _ => return vec![],
                 };
                 names.sort();

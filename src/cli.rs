@@ -48,6 +48,10 @@ pub struct Args {
     /// end (0: no limit in this run, whatever is saved)
     #[arg(long = "max-lines", value_name = "N")]
     pub max_lines: Option<usize>,
+    /// Keep nless to about this much memory (500mb, 2gb): the oldest lines
+    /// go as new ones come (0: no limit in this run, whatever is saved)
+    #[arg(long = "max-memory", value_name = "SIZE", value_parser = crate::limit::memory_flag)]
+    pub max_memory: Option<u64>,
     /// The first line names the columns, whatever it looks like
     #[arg(long, conflicts_with = "no_header")]
     pub header: bool,

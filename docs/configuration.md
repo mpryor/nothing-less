@@ -30,6 +30,7 @@ All files are created automatically on first use. If a file is missing or contai
 | `keymap` | `string` | `"vim"` | Keymap preset name (built-in or custom) |
 | `status_format` | `string` | `"{sort} \| {filter} \| {search} \| {position} \| {unique}{time_window}{skipped}{pipe}{tailing}{loading}{behind}"` | Status bar format string |
 | `max_lines` | `number` | none | Keep only the newest N lines of each input (`:set max-lines`); see [Memory](keybindings.md#memory) |
+| `max_memory_mb` | `number` | none | Keep nless to about this many megabytes, dropping the oldest lines as new ones come (`:set max-memory`); see [Memory](keybindings.md#memory) |
 
 Example:
 

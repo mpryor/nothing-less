@@ -62,6 +62,9 @@ pub struct Stream {
     /// Lines a table of the stream ended at with another table under it,
     /// which was opened in a tab or left out ([`App::end_tables`]).
     pub tables_at: Vec<usize>,
+    /// The newest lines that fit the limit on the memory, as last worked
+    /// out ([`App::fit_memory`]).
+    pub fits: Option<usize>,
 }
 
 /// The tables one input is opened as, at most: what prints one after
@@ -570,13 +573,20 @@ pub struct App {
     /// The newest lines of each stream that are kept (`--max-lines`,
     /// `:set max-lines`, `:limit`).
     pub limit: Option<crate::limit::Limit>,
+    /// What nless may hold in all (`--max-memory`, `:set max-memory`,
+    /// `:limit 500mb`).
+    pub memory_limit: Option<crate::limit::MemoryLimit>,
     /// What nless holds against what the machine has left.
     pub memory: crate::memory::Monitor,
     /// The user is to be asked what to do about the memory, once nothing
     /// else is open.
     pub memory_ask: bool,
     /// The readers wait while this is set (`:pause`).
-    pub paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub gate: std::sync::Arc<input::Gate>,
+    /// Bytes of lines taken in since the last reading for the limit on
+    /// the memory, and whether there are more to take at once.
+    pub unfit: u64,
+    pub behind: bool,
 }
 
 impl App {
@@ -587,11 +597,17 @@ impl App {
         let theme = config::resolve_theme(opts.args.theme.as_deref(), &config.theme);
         let km = config::resolve_keymap(opts.args.keymap.as_deref(), &config.keymap);
         let limit = crate::limit::at_start(opts.args.max_lines, config.max_lines);
+        let memory_limit = crate::limit::memory_at_start(opts.args.max_memory, config.max_memory_mb);
+        let gate = std::sync::Arc::new(input::Gate::default());
+        gate.most.store(crate::limit::may_wait(memory_limit), std::sync::atomic::Ordering::Relaxed);
         App {
             limit,
+            memory_limit,
             memory: Default::default(),
             memory_ask: false,
-            paused: Default::default(),
+            gate,
+            unfit: 0,
+            behind: false,
             groups: vec![],
             cur_group: 0,
             streams: vec![],
@@ -648,6 +664,7 @@ impl App {
             joined: None,
             input: None,
             tables_at: vec![],
+            fits: None,
         });
         self.streams.len() - 1
     }
@@ -666,7 +683,7 @@ impl App {
         });
         self.streams[stream].open += 1;
         let json = self.opts.delimiter.as_deref().map(|d| d == "json");
-        if let Some(c) = input::spawn(src, id, json, self.tx.clone(), self.paused.clone()) {
+        if let Some(c) = input::spawn(src, id, json, self.tx.clone(), self.gate.clone()) {
             self.streams[stream].child = Some(c);
         }
     }
@@ -818,10 +835,16 @@ impl App {
     pub fn pump(&mut self) {
         let mut any = false;
         let mut n = 0;
+        // Under a limit on the memory the lines are taken in a part of it
+        // at a time, and those over it let go before more are taken.
+        let most = self.memory_limit.map(|m| crate::limit::frame(m.bytes));
+        let mut taken = 0u64;
         while let Ok(ev) = self.rx.try_recv() {
             any = true;
             match ev {
                 Event::Lines { source, lines, at } => {
+                    self.gate.took(lines.text().len());
+                    taken += lines.text().len() as u64;
                     let (s, si) = self.inputs[source];
                     let st = &mut self.streams[s];
                     st.first_at.get_or_insert(at);
@@ -862,10 +885,12 @@ impl App {
                 }
             }
             // keep a frame from taking too long under a flood
-            if n > 2_000_000 {
+            if n > 2_000_000 || most.is_some_and(|m| taken >= m) {
                 break;
             }
         }
+        self.unfit += taken;
+        self.behind = most.is_some_and(|m| taken >= m / 2);
         crate::joined::feed(self);
         let now = input::now();
         for gi in 0..self.groups.len() {
@@ -1930,8 +1955,11 @@ impl App {
         let mut last_spin = Instant::now();
         let mut last_roll = Instant::now();
         let mut last_memory = Instant::now();
+        let mut last_fit = Instant::now() - crate::limit::FIT_EVERY;
         while !self.quit {
-            let wait = Duration::from_millis(30);
+            // (lines that wait under a limit on the memory are taken at
+            // once: their reader reads no further until they are)
+            let wait = Duration::from_millis(if self.behind { 1 } else { 30 });
             if event::poll(wait)? {
                 loop {
                     let ev = event::read()?;
@@ -1954,6 +1982,14 @@ impl App {
             if last_memory.elapsed() >= Duration::from_secs(1) {
                 last_memory = Instant::now();
                 self.check_memory();
+            }
+            // (what fits a limit on the memory is worked out more often:
+            // a file is read at a hundred megabytes in that second)
+            if let Some(m) = self.memory_limit
+                && (last_fit.elapsed() >= crate::limit::FIT_EVERY || self.unfit >= crate::limit::part(m.bytes))
+            {
+                last_fit = Instant::now();
+                self.hold_to_memory();
             }
             if last_spin.elapsed() >= Duration::from_millis(100) {
                 last_spin = Instant::now();

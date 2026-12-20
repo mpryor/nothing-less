@@ -100,18 +100,26 @@ fn vars(app: &App) -> Vec<(String, String)> {
     put("behind", if behind { "[yellow]⚠[/yellow] ".into() } else { String::new() });
     // lines that are in no count on this screen are told of
     let gone = stream.data.lines.gone;
-    let from = |l: crate::limit::Limit| match l.from {
-        crate::limit::LimitFrom::Setting => ", setting",
-        crate::limit::LimitFrom::Flag => ", --max-lines",
-        crate::limit::LimitFrom::Command => "",
+    let from = |from: crate::limit::LimitFrom, flag: &str| match from {
+        crate::limit::LimitFrom::Setting => ", setting".to_string(),
+        crate::limit::LimitFrom::Flag => format!(", {flag}"),
+        crate::limit::LimitFrom::Command => String::new(),
     };
+    // (the limit when nothing has gone yet, and beside the count when it has)
+    let lines = app.limit.map(|l| (format!("newest {} lines", commas(l.lines)), commas(l.lines), from(l.from, "--max-lines")));
+    let memory = app.memory_limit.map(|m| {
+        let size = crate::memory::size(m.bytes);
+        (format!("{size} of memory"), size, from(m.from, "--max-memory"))
+    });
+    let limits: Vec<(String, String, String)> = lines.into_iter().chain(memory).collect();
+    let said = |long: bool| limits.iter().map(|(l, s, f)| format!("{}{f}", if long { l } else { s })).collect::<Vec<_>>().join("; ");
     put(
         "dropped",
-        match (gone, app.limit) {
-            (0, Some(l)) if !stream.done => format!("[bold]Limit[/bold]: newest {} lines{} ", commas(l.lines), from(l)),
+        match (gone, limits.is_empty()) {
+            (0, false) if !stream.done => format!("[bold]Limit[/bold]: {} ", said(true)),
             (0, _) => String::new(),
-            (n, Some(l)) => format!("[bold]Dropped[/bold]: {} oldest lines (limit {}{}) ", commas(n), commas(l.lines), from(l)),
-            (n, None) => format!("[bold]Dropped[/bold]: {} oldest lines ", commas(n)),
+            (n, false) => format!("[bold]Dropped[/bold]: {} oldest lines (limit {}) ", commas(n), said(false)),
+            (n, true) => format!("[bold]Dropped[/bold]: {} oldest lines ", commas(n)),
         },
     );
     put(

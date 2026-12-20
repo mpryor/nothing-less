@@ -63,6 +63,161 @@ pub fn parse_lines(text: &str) -> Result<Option<usize>, String> {
     }
 }
 
+/// What nless may hold in all (`--max-memory`, `:set max-memory`,
+/// `:limit 500mb`).  It is kept by holding each stream to the newest of
+/// its lines that fit ([`App::fit_memory`]).
+#[derive(Clone, Copy, Debug)]
+pub struct MemoryLimit {
+    pub bytes: u64,
+    pub from: LimitFrom,
+    /// What nless takes apart from the rows, as the readings have shown it.
+    rest: Option<u64>,
+    /// The user was told that the limit is less than that.
+    told: bool,
+    /// What the rows take for a thousand bytes they fill (1000 and more).
+    pub cost: u16,
+    /// The last readings of that, while they are taken.
+    seen: [u16; SEEN],
+    /// No line has gone for the limit since it was set, or since the
+    /// memory was last given back: the readings say what the rows take.
+    growing: bool,
+    /// Lines went for the limit since the last reading.
+    cut: bool,
+    /// Lines went for it since the memory was last given back.
+    loose: bool,
+    /// When that was.
+    given: Option<Instant>,
+}
+
+/// The part of a limit on the memory that is taken in between two
+/// readings.
+pub fn part(bytes: u64) -> u64 {
+    (bytes / 16).max(1 << 20)
+}
+
+/// The bytes of lines taken in a frame under a limit on the memory, and
+/// that may wait with the readers ([`crate::input::Gate`]): the lines over
+/// the limit go at the end of a frame, and until then they are held.
+pub fn frame(bytes: u64) -> u64 {
+    part(bytes) / 8
+}
+
+pub fn may_wait(limit: Option<MemoryLimit>) -> u64 {
+    limit.map_or(0, |m| frame(m.bytes))
+}
+
+/// The readings `cost` is the least of: lines that go are gone for good,
+/// and none is to go for one reading that was out.
+const SEEN: usize = 2;
+
+/// The rows are not held to take more than three times what they fill.
+const DEAREST: u64 = 3000;
+
+/// Rows under this say little of what rows take.
+const WEIGHED: u64 = 8 << 20;
+
+/// The memory that lines taken out have left is given back no more often.
+const GIVE_EVERY: Duration = Duration::from_secs(2);
+
+impl MemoryLimit {
+    pub fn new(bytes: u64, from: LimitFrom) -> Self {
+        MemoryLimit { bytes, from, rest: None, told: false, cost: 1000, seen: [0; SEEN], growing: true, cut: false, loose: false, given: None }
+    }
+
+    /// The memory was given back: the readings say again what rows take.
+    fn given_back(&mut self, now: Instant) {
+        self.growing = true;
+        self.seen = [0; SEEN];
+        (self.cut, self.loose) = (false, false);
+        self.given = Some(now);
+    }
+}
+
+/// The limit on the memory a run starts with: `--max-memory` (0 turns
+/// the saved one off for the run), else the saved one.
+pub fn memory_at_start(flag: Option<u64>, saved_mb: usize) -> Option<MemoryLimit> {
+    match flag {
+        Some(0) => None,
+        Some(bytes) => Some(MemoryLimit::new(bytes, LimitFrom::Flag)),
+        None => (saved_mb > 0).then(|| MemoryLimit::new((saved_mb as u64) << 20, LimitFrom::Setting)),
+    }
+}
+
+/// `500mb`, `1.5gb`, `2g`: a size in memory, in bytes.  None for `off`
+/// (and 0); an error for anything else, a number with no unit too.
+pub fn parse_memory(text: &str) -> Result<Option<u64>, String> {
+    let t = text.trim().to_lowercase().replace([',', '_', ' '], "");
+    if matches!(t.as_str(), "off" | "none" | "0") {
+        return Ok(None);
+    }
+    let err = || format!("Not a size: {} (500mb, 2gb, or off)", text.trim());
+    let unit_at = t.find(|c: char| !(c.is_ascii_digit() || c == '.')).ok_or_else(err)?;
+    let (number, unit) = t.split_at(unit_at);
+    let times: u64 = match unit {
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        "g" | "gb" | "gib" => 1 << 30,
+        "t" | "tb" | "tib" => 1 << 40,
+        _ => return Err(err()),
+    };
+    match number.parse::<f64>() {
+        Ok(n) if n.is_finite() => Ok(Some((n * times as f64) as u64).filter(|b| *b > 0)),
+        _ => Err(err()),
+    }
+}
+
+/// `--max-memory`: 0 for off.
+pub fn memory_flag(text: &str) -> Result<u64, String> {
+    parse_memory(text).map(|b| b.unwrap_or(0))
+}
+
+/// What `:limit` was given.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Asked {
+    Off,
+    Lines(usize),
+    Memory(u64),
+}
+
+/// `100k` and `2m` are numbers of lines; a size says so: `500mb`, `2gb`.
+pub fn parse_limit(text: &str) -> Result<Asked, String> {
+    let t = text.trim().to_lowercase();
+    if t.ends_with('b') || t.ends_with('g') {
+        return parse_memory(text).map(|b| b.map_or(Asked::Off, Asked::Memory));
+    }
+    match parse_lines(text) {
+        Ok(n) => Ok(n.map_or(Asked::Off, Asked::Lines)),
+        Err(_) => Err(format!("Not a limit: {} (lines: 100k, 2m; memory: 500mb, 2gb; or off)", text.trim())),
+    }
+}
+
+/// How often the lines that fit a limit on the memory are worked out.
+pub const FIT_EVERY: Duration = Duration::from_millis(200);
+
+/// A limit on the memory holds a stream to this many lines at the least.
+const FEWEST: usize = 1_000;
+
+/// The newest lines of each stream that fit `room` bytes, from the
+/// (lines, bytes) each holds now.  None for a stream with nothing in it
+/// to go by.
+fn fitting(each: &[(usize, u64)], room: u64) -> Vec<Option<usize>> {
+    let all: u64 = each.iter().map(|e| e.1).sum();
+    let fit = |&(lines, bytes): &(usize, u64)| {
+        if lines == 0 || bytes == 0 {
+            return None;
+        }
+        let fit = if all >= room {
+            // too much is held: every stream gives up the same part
+            lines as f64 * room as f64 / all as f64
+        } else {
+            // there is room, and any stream may grow into all of it
+            lines as f64 * (1.0 + (room - all) as f64 / bytes as f64)
+        };
+        Some((fit as usize).max(FEWEST))
+    };
+    each.iter().map(fit).collect()
+}
+
 /// Text this small is taken from every frame; more is taken from in steps.
 const SMALL_TEXT: usize = 4 << 20;
 
@@ -117,8 +272,9 @@ impl App {
         if hi <= lo {
             return 0;
         }
+        let slim = self.memory_limit.is_none();
         let App { groups, streams, .. } = self;
-        let removed = streams[si].data.drop_lines(lo, hi);
+        let removed = streams[si].data.drop_lines(lo, hi, slim);
         for st in streams.iter_mut() {
             if let Some(f) = st.joined.as_mut().filter(|f| f.reads().0 == si) {
                 f.lines_dropped(lo, hi);
@@ -200,24 +356,231 @@ impl App {
         self.drop_lines(si, lo, hi)
     }
 
-    /// Hold stream `si` to the limit, if there is one.  A stream with much
-    /// in it is cut in steps of an eighth of the limit: moving all of it
-    /// down for every frame would cost more than the lines are worth.
-    pub fn apply_limit(&mut self, si: usize) {
-        let Some(l) = self.limit else { return };
-        let step = if self.streams[si].data.lines.held().0 <= SMALL_TEXT { 1 } else { (l.lines / 8).max(1) };
-        self.keep_newest(si, l.lines, step);
+    /// The newest lines stream `si` is held to: the limit on the lines, or
+    /// what fits the limit on the memory, if that is less.
+    fn kept(&self, si: usize) -> Option<usize> {
+        match (self.limit.map(|l| l.lines), self.streams[si].fits) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Hold stream `si` to the limits, if there are any.  A stream with
+    /// much in it is cut in steps of an eighth of the limit: moving all of
+    /// it down for every frame would cost more than the lines are worth.
+    pub fn apply_limit(&mut self, si: usize) -> usize {
+        let Some(keep) = self.kept(si) else { return 0 };
+        let step = if self.streams[si].data.lines.held().0 <= SMALL_TEXT { 1 } else { (keep / 8).max(1) };
+        let gone = self.keep_newest(si, keep, step);
+        if gone > 0
+            && let Some(m) = &mut self.memory_limit
+        {
+            m.loose = true;
+            m.cut |= self.streams[si].fits == Some(keep);
+        }
+        gone
+    }
+
+    /// Hold every stream to the limits now, to the line, and give back
+    /// the memory of the lines that went.
+    fn cut_now(&mut self) -> usize {
+        let mut gone = 0;
+        for si in 0..self.streams.len() {
+            let Some(keep) = self.kept(si) else { continue };
+            let n = self.keep_newest(si, keep, 1);
+            if n > 0 {
+                self.streams[si].data.compact();
+            }
+            gone += n;
+        }
+        if gone > 0
+            && let Some(m) = &mut self.memory_limit
+        {
+            m.given_back(Instant::now());
+        }
+        gone
     }
 
     /// Set the limit, or take it off, and hold every stream to it now.
     pub fn set_limit(&mut self, limit: Option<Limit>) {
         self.limit = limit;
-        if let Some(l) = limit {
-            for si in 0..self.streams.len() {
-                self.keep_newest(si, l.lines, 1);
-            }
+        self.cut_now();
+        self.dirty = true;
+    }
+
+    /// Set the limit on the memory, or take it off.  It holds nothing
+    /// until a reading is taken ([`App::hold_to_memory_now`]).
+    pub fn set_memory_limit(&mut self, limit: Option<MemoryLimit>) {
+        self.memory_limit = limit;
+        self.gate.most.store(may_wait(limit), Ordering::Relaxed);
+        for st in &mut self.streams {
+            st.fits = None;
         }
         self.dirty = true;
+    }
+
+    /// (lines, bytes) of each stream: the bytes its lines, its columns and
+    /// the views of its tabs fill.
+    pub fn rows_filled(&self) -> Vec<(usize, u64)> {
+        let mut each: Vec<(usize, u64)> = self.streams.iter().map(|s| (s.data.lines.len(), s.data.filled() as u64)).collect();
+        for t in self.groups.iter().flat_map(|g| &g.tabs) {
+            if let (Some(b), Some(e)) = (t.buf.as_ref(), each.get_mut(t.stream)) {
+                e.1 += b.filled() as u64;
+            }
+        }
+        each
+    }
+
+    /// Work out the lines of each stream that fit the limit on the memory,
+    /// from a reading of what nless holds in all.
+    ///
+    /// What is not rows (`rest`) is what the reading has over the rows.
+    /// The least that was seen is taken: memory that lines taken out have
+    /// left is still held until new lines fill it, and is no part of it.
+    ///
+    /// The rows take more than they fill (`cost`): what the lists left
+    /// behind as they grew, and what is kept of a row that is not counted.
+    /// How much is read while the rows only grow.  Once lines have gone the
+    /// reading has their memory in it too, and it can only show that the
+    /// rows take less: when the most that was held between two cuts was
+    /// under the limit.
+    ///
+    /// The rows may take what the limit leaves, less a ninth: lines go an
+    /// eighth at a time ([`App::apply_limit`]), and the most that is held
+    /// between two cuts is to fit.  A twentieth more is left free, for
+    /// what the readings are out by: under the limit is the side to be on.
+    pub fn fit_memory(&mut self, used: u64) {
+        let Some(mut limit) = self.memory_limit else { return };
+        let each = self.rows_filled();
+        let filled: u64 = each.iter().map(|e| e.1).sum();
+        let rest = used.saturating_sub(filled);
+        let rest = limit.rest.map_or(rest, |r| r.min(rest));
+        limit.rest = Some(rest);
+        let left = limit.bytes.saturating_sub(rest);
+        if std::mem::take(&mut limit.cut) {
+            if limit.growing {
+                limit.growing = false;
+            } else if left > 0 && used < limit.bytes / 100 * 97 {
+                let cost = limit.cost as u64 * (used - rest) / left;
+                limit.cost = cost.max(limit.cost as u64 * 4 / 5).clamp(1000, limit.cost as u64) as u16;
+            }
+        } else if limit.growing && filled >= WEIGHED {
+            limit.seen.rotate_left(1);
+            limit.seen[SEEN - 1] = ((used - rest) as u128 * 1000 / filled as u128).clamp(1000, DEAREST as u128) as u16;
+            if limit.seen[0] > 0 {
+                limit.cost = limit.seen.iter().copied().min().unwrap_or(1000);
+            }
+        }
+        let room = (left / 20 * 19 / 9 * 8) as u128 * 1000 / limit.cost as u128;
+        let line_limit = self.limit.map(|l| l.lines);
+        for (st, fit) in self.streams.iter_mut().zip(fitting(&each, room as u64)) {
+            // room for all that will be held, taken while little is: a
+            // list that is long is then not moved to grow
+            let most = fit.map_or(0, |k| k + k / 8);
+            let n = st.data.lines.len();
+            let binds = line_limit.is_none_or(|l| fit.is_some_and(|k| k <= l));
+            // (once: the lines that come are not quite like the ones
+            // held, and the room is not taken again for a little more)
+            if (most / 16..=most / 2).contains(&n) && n > 0 && binds && st.data.room() < most + most / 4 {
+                st.data.room_for(most + most / 2);
+            }
+            // nor for more lines to fit than was thought: a list that is
+            // moved is held twice until it is, and that is more over the
+            // limit than the lines it would make room for are worth.  No
+            // line goes for it: the lines held are let be.
+            // (the lines are at their most an eighth over what fits, and
+            // what a frame takes and a reader has waiting, which is a
+            // megabyte more where it had read that much at once)
+            st.fits = match fit {
+                Some(k) if n > most / 2 && binds => {
+                    let text = st.data.lines.filled().max(1) as u128;
+                    let over = ((2 * frame(limit.bytes) + (1 << 20)) as u128 * n as u128 / text) as usize;
+                    Some(k.min((st.data.room().saturating_sub(over) / 9 * 8).max(n.min(k))))
+                }
+                fit => fit,
+            };
+        }
+        if limit.bytes <= rest && !limit.told {
+            limit.told = true;
+            self.notify_titled(
+                "The memory limit cannot be kept",
+                format!(
+                    "nless takes {} with no rows at all, and the limit is {}.\nEach input is held to its newest {} lines.",
+                    memory::size(rest),
+                    memory::size(limit.bytes),
+                    commas(FEWEST)
+                ),
+                Severity::Warning,
+                15.0,
+            );
+        }
+        self.memory_limit = Some(limit);
+    }
+
+    /// Take a reading and hold the streams to the limit on the memory, a
+    /// step at a time.  False where the memory cannot be read.
+    pub fn hold_to_memory(&mut self) -> bool {
+        if self.memory_limit.is_none() {
+            return true;
+        }
+        self.unfit = 0;
+        // (what was freed and is still held would be read as in use)
+        memory::give_back();
+        let Some(s) = memory::sample() else { return false };
+        self.fit_memory(s.used);
+        self.give_back(s.used, Instant::now());
+        for si in 0..self.streams.len() {
+            self.apply_limit(si);
+        }
+        true
+    }
+
+    /// Give back the memory that lines taken out have left, when nless
+    /// holds more than the limit with it (a sixteenth over is let be: the
+    /// rows are moved to give it back, and that is not done for little).
+    /// It is so when much was read before the first reading, or when the
+    /// rows turned out to take more than was thought.
+    pub fn give_back(&mut self, used: u64, now: Instant) -> bool {
+        let Some(mut limit) = self.memory_limit else { return false };
+        if used <= limit.bytes + limit.bytes / 16 || !limit.loose || limit.given.is_some_and(|t| now.duration_since(t) < GIVE_EVERY) {
+            return false;
+        }
+        for st in &mut self.streams {
+            st.data.compact();
+        }
+        limit.given_back(now);
+        self.memory_limit = Some(limit);
+        true
+    }
+
+    /// The same when the limit has just been set: to the line, and the
+    /// memory of the lines that went is given back.
+    pub fn hold_to_memory_now(&mut self) -> bool {
+        if self.memory_limit.is_none() {
+            return true;
+        }
+        memory::give_back();
+        let Some(s) = memory::sample() else { return false };
+        self.fit_memory(s.used);
+        self.cut_now();
+        memory::give_back();
+        true
+    }
+
+    /// The limits in force, as `:limit` and `:memory` say them.
+    pub fn limits_said(&self) -> Vec<String> {
+        let mut out = vec![];
+        if let Some(l) = self.limit {
+            out.push(format!("Row limit: the newest {} lines of each input{}", commas(l.lines), limit_source(l.from)));
+        }
+        if let Some(m) = self.memory_limit {
+            let fits = match self.cur_tab().and_then(|t| self.streams[t.stream].fits) {
+                Some(n) => format!(": the newest {} lines fit", commas(n)),
+                None => String::new(),
+            };
+            out.push(format!("Memory limit: about {}{}{fits}", memory::size(m.bytes), memory_source(m.from)));
+        }
+        out
     }
 
     /// The stream of the current tab, and the streams it is fed from.
@@ -256,13 +619,13 @@ impl App {
     }
 
     pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
+        self.gate.paused.load(Ordering::Relaxed)
     }
 
     /// `:pause`, `:resume`: stop and start reading the inputs.  What a
     /// pipe's writer has to say waits in the pipe; nothing is lost.
     pub fn set_paused(&mut self, paused: bool) {
-        self.paused.store(paused, Ordering::Relaxed);
+        self.gate.paused.store(paused, Ordering::Relaxed);
         self.memory.stopped = false;
         if !paused {
             self.toasts.retain(|t| t.title != FULL);
@@ -274,6 +637,10 @@ impl App {
 
     /// Take a reading of the memory, once a second.
     pub fn check_memory(&mut self) {
+        // (first, what was freed goes back to the system: after a file is
+        // read the lists that were moved as they grew are still held, as
+        // much again as is in use, and it is not to be warned of)
+        memory::give_back();
         if let Some(s) = memory::sample() {
             self.take_memory(s, Instant::now());
         }
@@ -415,10 +782,10 @@ impl App {
                 out.push(row("views", views, String::new()));
             }
         }
-        out.push(match self.limit {
-            Some(l) => format!("Row limit: the newest {} lines of each input{}", commas(l.lines), limit_source(l.from)),
-            None => "Row limit: off (:limit N keeps only the newest N rows)".to_string(),
-        });
+        match self.limits_said() {
+            said if said.is_empty() => out.push("Row limit: off (:limit N keeps only the newest N rows)".to_string()),
+            said => out.extend(said),
+        }
         let gone: usize = self.streams.iter().map(|s| s.data.lines.gone).sum();
         if gone > 0 {
             out.push(format!("Dropped so far: {} lines", commas(gone)));
@@ -451,9 +818,70 @@ pub fn limit_source(from: LimitFrom) -> &'static str {
     }
 }
 
+/// The same for a limit on the memory.
+pub fn memory_source(from: LimitFrom) -> &'static str {
+    match from {
+        LimitFrom::Setting => " (setting)",
+        LimitFrom::Flag => " (--max-memory)",
+        LimitFrom::Command => "",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_is_read_with_its_unit() {
+        assert_eq!(parse_memory("500mb"), Ok(Some(500 << 20)));
+        assert_eq!(parse_memory(" 500 MB "), Ok(Some(500 << 20)));
+        assert_eq!(parse_memory("500m"), Ok(Some(500 << 20)));
+        assert_eq!(parse_memory("1.5gb"), Ok(Some(3 << 29)));
+        assert_eq!(parse_memory("2G"), Ok(Some(2 << 30)));
+        assert_eq!(parse_memory("64kib"), Ok(Some(64 << 10)));
+        assert_eq!(parse_memory("off"), Ok(None));
+        assert_eq!(parse_memory("0"), Ok(None));
+        assert_eq!(parse_memory("0mb"), Ok(None));
+        // a number alone could be bytes or megabytes: it is not guessed at
+        for bad in ["500", "mb", "1.2.3gb", "5 parsecs", "-1gb", ""] {
+            assert!(parse_memory(bad).is_err(), "{bad}");
+        }
+        assert_eq!(memory_flag("0"), Ok(0));
+    }
+
+    #[test]
+    fn limit_takes_lines_or_a_size() {
+        assert_eq!(parse_limit("100k"), Ok(Asked::Lines(100_000)));
+        // (m alone is a million lines, as it was)
+        assert_eq!(parse_limit("500m"), Ok(Asked::Lines(500_000_000)));
+        assert_eq!(parse_limit("500mb"), Ok(Asked::Memory(500 << 20)));
+        assert_eq!(parse_limit("2g"), Ok(Asked::Memory(2 << 30)));
+        assert_eq!(parse_limit("off"), Ok(Asked::Off));
+        assert!(parse_limit("lots").unwrap_err().contains("500mb"));
+        assert!(parse_limit("lotsb").is_err());
+    }
+
+    #[test]
+    fn the_flag_goes_before_the_saved_memory_limit() {
+        let of = |flag, saved| memory_at_start(flag, saved).map(|m| (m.bytes, m.from));
+        assert_eq!(of(None, 0), None);
+        assert_eq!(of(None, 500), Some((500 << 20, LimitFrom::Setting)));
+        assert_eq!(of(Some(1 << 30), 500), Some((1 << 30, LimitFrom::Flag)));
+        assert_eq!(of(Some(0), 500), None);
+    }
+
+    #[test]
+    fn streams_share_the_room_by_what_they_hold() {
+        // one stream: the lines that fill the room at what a line takes now
+        assert_eq!(fitting(&[(10_000, 1_000_000)], 500_000), [Some(5_000)]);
+        assert_eq!(fitting(&[(10_000, 1_000_000)], 3_000_000), [Some(30_000)]);
+        // too much is held: each gives up the same part
+        assert_eq!(fitting(&[(10_000, 1_000_000), (40_000, 3_000_000)], 2_000_000), [Some(5_000), Some(20_000)]);
+        // there is room: either may grow into it, at what its own lines take
+        assert_eq!(fitting(&[(10_000, 1_000_000), (40_000, 3_000_000)], 6_000_000), [Some(30_000), Some(40_000 + 26_666)]);
+        // nothing to go by, and never down to nothing
+        assert_eq!(fitting(&[(0, 0), (10_000, 1_000_000)], 0), [None, Some(FEWEST)]);
+    }
 
     #[test]
     fn a_number_of_lines_is_read_as_people_write_it() {

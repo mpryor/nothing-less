@@ -1642,7 +1642,7 @@ mod limits {
         ex(&mut l, "limit off");
         assert!(l.app.limit.is_none());
         ex(&mut l, "limit many");
-        assert!(l.notices().iter().any(|n| n.contains("Not a number of lines")), "{:?}", l.notices());
+        assert!(l.notices().iter().any(|n| n.contains("Not a limit: many")), "{:?}", l.notices());
     }
 
     #[test]
@@ -1971,5 +1971,284 @@ mod limits {
         assert_eq!(App::new(options(&["--max-lines", "0"]), false).limit, None);
         ex(&mut l, "set max-lines off");
         assert_eq!((crate::config::Config::load().max_lines, l.app.limit), (0, None));
+    }
+
+    // -------------------------------------------------- a limit on the memory
+
+    use crate::limit::{LimitFrom, MemoryLimit};
+
+    const MB: u64 = 1 << 20;
+
+    fn filled(l: &Live) -> u64 {
+        l.app.rows_filled().iter().map(|e| e.1).sum()
+    }
+
+    /// The lines held of the stream of the first tab, its header among them.
+    fn held(l: &Live) -> usize {
+        l.app.streams[l.tab(0).stream].data.lines.len()
+    }
+
+    fn fits(l: &Live) -> usize {
+        l.app.streams[l.tab(0).stream].fits.unwrap()
+    }
+
+    /// A limit that leaves the rows `part` of what they fill now, when
+    /// nless takes 50 MB besides: a reading of that, and the limit.
+    fn room_for(l: &Live, part: f64) -> (u64, MemoryLimit) {
+        let rows = filled(l);
+        // (a ninth of the room is left for the lines between two cuts, and
+        // a twentieth for what the readings are out by)
+        let room = (rows as f64 * part * 9.0 / 8.0 * 20.0 / 19.0) as u64;
+        (50 * MB + rows, MemoryLimit::new(50 * MB + room, LimitFrom::Command))
+    }
+
+    #[test]
+    fn a_limit_on_the_memory_keeps_the_newest_lines_that_fit() {
+        let mut l = fed(&[], 9_000);
+        // nothing goes until a reading says what fits
+        l.app.set_memory_limit(Some(MemoryLimit::new(MB, LimitFrom::Command)));
+        l.feed(&csv(9_000, 9_100));
+        assert_eq!((gone(&l), held(&l)), (0, 9_101));
+        let (used, limit) = room_for(&l, 0.5);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        let half = fits(&l);
+        assert!((4_400..=4_600).contains(&half), "{half}");
+        l.feed(&csv(9_100, 9_200));
+        assert_eq!((held(&l), gone(&l)), (half + 1, 9_200 - half));
+        assert_eq!(ids(&l, 0), (9_200 - half..9_200).collect::<Vec<_>>());
+        assert_eq!(reconciles(&l, 0)["source"]["dropped_lines"], serde_json::json!(9_200 - half));
+        assert!(status(&l).contains(&format!("{} oldest lines (limit ", crate::app::commas(9_200 - half))), "{}", status(&l));
+        // the memory of the lines that went is not given back at once, and
+        // the next reading is as high: no more lines go for that
+        for _ in 0..5 {
+            l.app.fit_memory(used);
+            l.feed(&csv(0, 10));
+        }
+        let now = fits(&l);
+        assert!(now.abs_diff(half) <= half / 20, "{half} then {now}");
+        assert!(held(&l) <= now + 1);
+        // lines that take more leave room for fewer
+        let wide: Vec<String> = (0..2_000).map(|i| format!("{i},{},1", "x".repeat(300))).collect();
+        l.feed(&wide);
+        l.app.fit_memory(used);
+        assert!(fits(&l) < now * 3 / 4, "{now} then {}", fits(&l));
+        // what is held is what is filled, and room to grow into
+        let (text, each, tables) = l.app.streams[0].data.held();
+        assert!(l.app.streams[0].data.filled() <= text + each + tables);
+        // giving the room back moves the rows and changes none
+        let before = l.rows(0);
+        l.app.streams[0].data.compact();
+        assert_eq!(l.rows(0), before);
+        reconciles(&l, 0);
+    }
+
+    /// Rows of about 100 bytes: a limit on the memory goes by megabytes.
+    fn long(from: usize, to: usize) -> Vec<String> {
+        (from..to).map(|i| format!("{i},{},{}", "x".repeat(88), i % 100)).collect()
+    }
+
+    #[test]
+    fn the_room_for_what_fits_is_taken_once_and_the_lists_stay_where_they_are() {
+        let mut l = live(&[]);
+        let mut first = vec!["id,name,n".to_string()];
+        first.extend(long(0, 100_000));
+        l.feed(&first);
+        // four times what is held fits: the room for it is taken now
+        let (used, limit) = room_for(&l, 4.0);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        let fit = fits(&l);
+        assert!((380_000..=420_000).contains(&fit), "{fit}");
+        let room = l.app.streams[0].data.room();
+        assert!(room >= fit + fit / 8, "{room} for {fit}");
+        let held_at = |l: &Live| l.app.streams[0].data.held();
+        let taken = held_at(&l);
+        // as the lines come, and the oldest go, no list is moved
+        let mut n = 100_000;
+        while gone(&l) == 0 {
+            l.feed(&long(n, n + 50_000));
+            n += 50_000;
+            l.app.fit_memory(used + (filled(&l) - (used - 50 * MB)));
+            assert!(n <= 600_000, "nothing went");
+        }
+        assert_eq!(held_at(&l), taken);
+        assert!(held(&l) <= fit + fit / 8 + 50_001, "{}", held(&l));
+        // a reading that makes room for many more: only as many fit as
+        // there is room in the lists for, an eighth over and a frame's
+        l.app.fit_memory(60 * MB);
+        let now = fits(&l);
+        assert!(now > fit && now + now / 8 < room, "{fit} then {now}, room for {room}");
+        // (in batches as a reader sends them under the limit)
+        for _ in 0..150 {
+            l.feed(&long(n, n + 4_000));
+            n += 4_000;
+        }
+        assert!(gone(&l) > 400_000, "{}", gone(&l));
+        assert_eq!(held_at(&l), taken);
+        assert_eq!(ids(&l, 0).last(), Some(&(n - 1)));
+        reconciles(&l, 0);
+        // without the limit the room that lines leave is given back
+        let mut plain = live(&[]);
+        plain.feed(&first);
+        let full = plain.app.streams[0].data.held();
+        ex(&mut plain, "limit 1000");
+        let after = plain.app.streams[0].data.held();
+        assert!(after.0 < full.0 / 10 && after.2 < full.2 / 10, "{full:?} then {after:?}");
+    }
+
+    #[test]
+    fn rows_take_what_the_readings_say_and_the_room_they_leave_is_given_back() {
+        let mut l = live(&[]);
+        let mut first = vec!["id,name,n".to_string()];
+        first.extend(long(0, 100_000));
+        l.feed(&first);
+        let (used, limit) = room_for(&l, 2.0);
+        let bytes = limit.bytes;
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        let cost = |l: &Live| l.app.memory_limit.unwrap().cost;
+        let plain = fits(&l);
+        assert_eq!(cost(&l), 1000);
+        // the rows take half as much again as they fill.  One reading is
+        // not gone by: lines that go for it are gone for good
+        let dear = |l: &Live| 50 * MB + filled(l) * 3 / 2;
+        l.app.fit_memory(dear(&l));
+        assert_eq!((cost(&l), fits(&l)), (1000, plain));
+        l.app.fit_memory(dear(&l));
+        assert!((1490..=1500).contains(&cost(&l)), "{}", cost(&l));
+        let fewer = fits(&l);
+        assert!(fewer.abs_diff(plain * 2 / 3) <= plain / 50, "{plain} then {fewer}");
+        // nor is one that is far out
+        l.app.fit_memory(50 * MB + filled(&l) * 3);
+        assert_eq!(fits(&l), fewer);
+        // lines go; while nless is not over the limit the lists stay
+        let now = Instant::now();
+        for b in 0..4 {
+            l.feed(&long(100_000 + b * 20_000, 120_000 + b * 20_000));
+        }
+        assert!(gone(&l) > 0);
+        let roomy = l.app.streams[0].data.held();
+        assert!(!l.app.give_back(bytes + bytes / 32, now));
+        assert_eq!(l.app.streams[0].data.held(), roomy);
+        // over it by more, they are moved to the room they need
+        let rows = l.rows(0);
+        assert!(l.app.give_back(bytes + bytes / 8, now));
+        let tight = l.app.streams[0].data.held();
+        assert!(tight.0 < roomy.0 * 3 / 4 && tight.2 < roomy.2 * 3 / 4, "{roomy:?} then {tight:?}");
+        assert_eq!(l.rows(0), rows);
+        reconciles(&l, 0);
+        // and not again until lines have gone, nor at once then
+        let s = Duration::from_secs;
+        assert!(!l.app.give_back(bytes + bytes / 8, now + s(5)));
+        l.app.fit_memory(dear(&l));
+        for b in 0..8 {
+            l.feed(&long(200_000 + b * 5_000, 205_000 + b * 5_000));
+        }
+        assert!(!l.app.give_back(bytes + bytes / 8, now + s(1)));
+        assert!(l.app.give_back(bytes + bytes / 8, now + s(5)));
+    }
+
+    #[test]
+    fn under_a_limit_on_the_memory_the_lines_are_taken_a_part_at_a_time() {
+        let mut l = fed(&[], 100);
+        // 16 MB: a frame takes an eighth of a sixteenth of it, 128 KiB
+        l.app.set_memory_limit(Some(MemoryLimit::new(16 * MB, LimitFrom::Command)));
+        assert_eq!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed), 128 << 10);
+        for b in 0..8 {
+            l.send(&long(b * 1_000, (b + 1) * 1_000), crate::input::now() - 1.0);
+        }
+        l.turn();
+        let first = held(&l);
+        assert!((1_101..8_101).contains(&first), "{first}");
+        assert!(l.app.behind && l.app.unfit > 0);
+        let mut turns = 1;
+        while held(&l) < 8_101 {
+            l.turn();
+            turns += 1;
+            assert!(turns < 20);
+        }
+        assert!(turns >= 3, "{turns}");
+        l.turn();
+        assert!(!l.app.behind);
+        // with no limit all that waits is taken at once
+        l.app.set_memory_limit(None);
+        assert_eq!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed), 0);
+        for b in 8..16 {
+            l.send(&long(b * 1_000, (b + 1) * 1_000), crate::input::now() - 1.0);
+        }
+        l.turn();
+        assert_eq!(held(&l), 16_101);
+    }
+
+    #[test]
+    fn the_lesser_of_two_limits_is_kept() {
+        let mut l = fed(&["--max-lines", "8000"], 9_000);
+        assert_eq!(held(&l), 8_001);
+        let (used, limit) = room_for(&l, 0.5);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        l.feed(&csv(9_000, 9_010));
+        assert!((3_900..=4_100).contains(&(held(&l) - 1)), "{}", held(&l));
+        assert!(status(&l).contains("(limit 8,000, --max-lines; "), "{}", status(&l));
+        ex(&mut l, "limit 300");
+        assert_eq!(held(&l), 301);
+        assert_eq!(l.app.memory_limit.map(|m| m.bytes), Some(limit.bytes));
+        // off takes both off
+        ex(&mut l, "limit off");
+        assert!(l.app.limit.is_none() && l.app.memory_limit.is_none() && l.app.streams[0].fits.is_none());
+        l.feed(&csv(0, 500));
+        assert_eq!(held(&l), 801);
+    }
+
+    #[test]
+    fn a_limit_under_what_nless_takes_alone_is_said_to_be() {
+        let mut l = fed(&[], 3_000);
+        l.app.set_memory_limit(Some(MemoryLimit::new(10 * MB, LimitFrom::Command)));
+        for _ in 0..3 {
+            l.app.fit_memory(50 * MB + filled(&l));
+            l.feed(&csv(0, 10));
+        }
+        // never down to nothing, and told of once
+        assert_eq!(held(&l), 1_001);
+        assert_eq!(titles(&l), ["The memory limit cannot be kept"]);
+        assert!(l.notices()[0].contains("nless takes 50.0 MB with no rows at all, and the limit is 10.0 MB"), "{:?}", l.notices());
+    }
+
+    #[test]
+    fn the_memory_limit_is_set_shown_and_saved() {
+        // (where the memory cannot be read the limit is refused)
+        if crate::memory::sample().is_none() {
+            return;
+        }
+        let mut l = fed(&["--max-memory", "64gb"], 100);
+        assert_eq!(l.app.memory_limit.map(|m| (m.bytes, m.from)), Some((64 << 30, LimitFrom::Flag)));
+        assert!(status(&l).contains("Limit[/bold]: 64.0 GB of memory, --max-memory"), "{}", status(&l));
+        ex(&mut l, "limit 32gb");
+        assert_eq!(l.app.memory_limit.map(|m| (m.bytes, m.from)), Some((32 << 30, LimitFrom::Command)));
+        assert_eq!(l.notices(), ["Keeping nless to about 32.0 GB: the oldest lines go as new ones come"]);
+        assert_eq!(held(&l), 101);
+        ex(&mut l, "limit 100k");
+        assert!(status(&l).contains("Limit[/bold]: newest 100,000 lines; 32.0 GB of memory"), "{}", status(&l));
+        l.app.toasts.clear();
+        ex(&mut l, "limit");
+        let said = &l.notices()[0];
+        assert!(said.contains("Row limit: the newest 100,000 lines of each input\nMemory limit: about 32.0 GB: the newest "), "{said}");
+        assert!(l.app.memory_report().contains("Memory limit: about 32.0 GB"));
+        l.app.toasts.clear();
+        ex(&mut l, "limit 5 parsecs");
+        assert!(l.notices()[0].starts_with("Not a limit: 5 parsecs"), "{:?}", l.notices());
+        assert_eq!(l.app.memory_limit.map(|m| m.bytes), Some(32 << 30));
+        // saved in megabytes, for the runs to come
+        ex(&mut l, "set max-memory 1.5gb");
+        assert_eq!(crate::config::Config::load().max_memory_mb, 1536);
+        assert_eq!(l.app.memory_limit.map(|m| (m.bytes, m.from)), Some((1536 * MB, LimitFrom::Setting)));
+        let next = App::new(options(&[]), false);
+        assert_eq!(next.memory_limit.map(|m| (m.bytes, m.from)), Some((1536 * MB, LimitFrom::Setting)));
+        assert!(App::new(options(&["--max-memory", "0"]), false).memory_limit.is_none());
+        ex(&mut l, "set max-memory off");
+        assert!(crate::config::Config::load().max_memory_mb == 0 && l.app.memory_limit.is_none());
+        // the config of a run that never set it does not name it
+        assert!(!std::fs::read_to_string(crate::config::Config::path()).unwrap_or_default().contains("max_memory"));
     }
 }

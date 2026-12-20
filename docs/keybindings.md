@@ -337,11 +337,21 @@ nless keeps every line it reads, so a stream that never ends (`kubectl get event
 |---------|--------|
 | `:limit <N\|off>` | Keep only the newest N lines of each input, in this run (`100000`, `100k`, `2m`). The older lines are dropped now and as new ones arrive |
 | `:set max-lines <N\|off>` | The same, saved to the config for every run. `--max-lines N` sets it for one run and goes before the saved limit; `--max-lines 0` turns the saved limit off for a run |
+| `:limit <size>` | Keep nless to about that much memory, in this run (`500mb`, `2gb`): the newest lines that fit are kept. A size ends in `mb` or `gb`; a number alone is a number of lines. `:limit` alone shows the limits, and `:limit off` takes both off |
+| `:set max-memory <size\|off>` | The same, saved to the config for every run. `--max-memory 500mb` sets it for one run and goes before the saved limit; `--max-memory 0` turns the saved limit off for a run |
 | `:drop` | Drop the rows read so far. The columns stay, and what arrives from now on is shown |
 | `:pause` / `:resume` | Stop and start reading the inputs. Nothing is lost while paused: a pipe's writer waits |
 | `:memory` | Show how much memory nless holds, how much is left, what takes it (lines, columns, views), how fast it grows and how long that leaves |
 
 **Dropped lines are counted, and are in no other count.** The status bar shows `Dropped: 12,400 oldest lines (limit 100,000)` from the first line that goes, and says `setting` or `--max-lines` when the limit was not typed in this run. Every buffer of the input loses the same rows: filters, pivots, sorted views and `~`. Counts, aggregates and [row accounting](#row-accounting) cover the lines that are held, and row accounting says how many were dropped. A header stays. With a large limit the lines go an eighth of the limit at a time, so a little more than N can be held.
+
+**A limit on the memory is a limit on the lines that nless works out for you.** Five times a second, and more often while a file is read, it reads how much memory the process holds, takes off what nless takes with no rows at all, and keeps the newest lines that fit in the rest. Long lines leave room for fewer, and several inputs share the room by what they hold. The status bar shows `Dropped: 12,400 oldest lines (limit 500 MB)`, and `:limit` shows how many lines fit now. Both limits can be set: the one that keeps fewer lines counts.
+
+- The limit is kept to within a few percent on a stream and on a file read from the start. In our runs a 1.5 GB CSV file under `--max-memory 300mb` stayed under 320 MB, and a stream of 50,000 lines a second under `200mb` under 205 MB.
+- A limit typed while nless already holds more goes down to it at once. The rows are moved to give their memory back, and while they are nless holds somewhat more than it did (in our runs about a fifth more, for under a second).
+- A file is read only as fast as its oldest lines can go: under a limit a big file takes longer to read to its end.
+- The limit is on the whole of nless, so it cannot be under what nless takes with no rows (some tens of megabytes). A limit that low is said to be, and each input keeps its newest 1,000 lines.
+- Sorting, grouping and other views of many rows take memory of their own for a moment, and can go over the limit while they are worked out.
 
 **nless watches its own memory** once a second, against what the machine (or the container's memory limit) has left:
 
@@ -349,7 +359,7 @@ nless keeps every line it reads, so a stream that never ends (`kubectl get event
 - at about 90%, while an input is still being read, it asks what to do: keep the newest half, drop the rows, pause, or carry on
 - at about 97%, it pauses reading and asks the same. The input waits, and nothing is lost. `:resume` reads on
 
-"Carry on, and don't ask again" stops both the question and the pause for the rest of the run. `--no-tui` has no limit: it reads the whole input, and `--max-lines` is an error there.
+"Carry on, and don't ask again" stops both the question and the pause for the rest of the run. `--no-tui` has no limit: it reads the whole input, and `--max-lines` and `--max-memory` are errors there.
 
 ## Excluded Lines
 
@@ -403,7 +413,9 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `set theme <name>` | | Switch theme |
 | `set keymap <name>` | | Switch keymap |
 | `set max-lines <N\|off>` | | Keep only the newest N lines of each input, in every run (see [Memory](#memory)) |
+| `set max-memory <size\|off>` | | Keep nless to about that much memory, in every run (see [Memory](#memory)) |
 | `limit <N\|off>` | | Keep only the newest N lines of each input, in this run |
+| `limit <size>` | | Keep the newest lines that fit that much memory (`500mb`, `2gb`), in this run |
 | `drop` | | Drop the rows read so far; the stream goes on |
 | `pause` | | Stop reading the inputs; nothing is lost |
 | `resume` | | Read the inputs again |

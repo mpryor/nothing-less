@@ -8,7 +8,7 @@
           s/pat/rep/gi  All columns, case-insensitive
 
                         Filtering & Sorting
- sort <col> [asc|desc]  Sort by column name                                                                                            ▂▂
+ sort <col> [asc|desc]  Sort by column name                                                                                            ▅▅
     filter <col> <pat>  Filter column by pattern (alias: f)
    exclude <col> <pat>  Exclude matches from column (alias: e)
      where <condition>  Filter by expression: latency > 500 && code != 200

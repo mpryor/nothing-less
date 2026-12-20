@@ -71,14 +71,53 @@ impl Data {
     /// and so do the rows: what holds a number of either is to be told.
     /// Returns for each table the rows that went, and how many of its
     /// lines that did not parse.
-    pub fn drop_lines(&mut self, lo: usize, hi: usize) -> Vec<(std::ops::Range<usize>, usize)> {
+    ///
+    /// With `slim` the room they leave is given back where it is most of
+    /// what there is.  Under a limit on the memory it is not: the room was
+    /// taken for all the lines that fit, and a list that is given less is
+    /// moved again when more of them come.
+    pub fn drop_lines(&mut self, lo: usize, hi: usize, slim: bool) -> Vec<(std::ops::Range<usize>, usize)> {
         let hi = hi.min(self.lines.len());
         if lo >= hi {
             return self.tables.iter().map(|_| (0..0, 0)).collect();
         }
         self.catch_up();
         self.lines.drop_range(lo, hi);
-        self.tables.iter_mut().map(|t| t.drop_lines(lo as u32, hi as u32)).collect()
+        let went = self.tables.iter_mut().map(|t| t.drop_lines(lo as u32, hi as u32)).collect();
+        if slim {
+            self.lines.slim();
+            self.tables.iter_mut().for_each(|t| t.slim());
+        }
+        went
+    }
+
+    /// Give back the room that lines taken out have left.
+    pub fn compact(&mut self) {
+        for t in &mut self.tables {
+            t.compact();
+        }
+        self.lines.compact();
+    }
+
+    /// Take room for `n` lines like the ones held, and their rows.
+    pub fn room_for(&mut self, n: usize) {
+        let lines = self.lines.len();
+        self.lines.room_for(n);
+        for t in &mut self.tables {
+            t.room_for(lines, n);
+        }
+    }
+
+    /// The lines like the ones held that there is room for, and for their
+    /// rows, with no list moved to grow.
+    pub fn room(&self) -> usize {
+        let lines = self.lines.len();
+        self.tables.iter().map(|t| t.room(lines)).fold(self.lines.room(), usize::min)
+    }
+
+    /// The memory the lines and the tables fill.
+    pub fn filled(&self) -> usize {
+        self.lines.filled() + self.tables.iter().map(|t| t.filled()).sum::<usize>()
     }
 
     /// The memory held: (the text of the lines, what is kept of each
@@ -540,6 +579,19 @@ impl Buffer {
     pub fn held(&self) -> usize {
         let cells = |c: &Option<Cells>| c.as_ref().map_or(0, |v| v.capacity() * 16 + v.iter().map(|s| s.len()).sum::<usize>());
         self.view.order.capacity() * 4 + self.columns.iter().map(|c| cells(&c.derived) + cells(&c.post)).sum::<usize>()
+    }
+
+    /// The memory the view and its worked-out cells fill: `held` without
+    /// the room kept to grow into, and quickly (a thousand cells of a
+    /// column stand for all of them).
+    pub fn filled(&self) -> usize {
+        let cells = |c: &Option<Cells>| {
+            let Some(v) = c.as_ref().filter(|v| !v.is_empty()) else { return 0 };
+            let step = (v.len() / 1024).max(1);
+            let (n, bytes) = v.iter().step_by(step).fold((0usize, 0usize), |(n, b), s| (n + 1, b + s.len()));
+            v.len() * 16 + bytes * v.len() / n
+        };
+        self.view.order.len() * 4 + self.columns.iter().map(|c| cells(&c.derived) + cells(&c.post)).sum::<usize>()
     }
 
     /// Forget the cells worked out for the rows: they are worked out again

@@ -68,6 +68,7 @@ Once data is loaded, press `?` to view all keybindings.
 | `--keymap` | `-k` | Keymap preset to use (e.g. `vim`, `less`, `emacs`) |
 | `--tail` | | Start in tail mode (cursor follows new data) |
 | `--max-lines` | | Keep only the newest N lines of each input, for a stream that never ends; the status bar counts the lines dropped. `0` turns a saved limit off for this run. See [Memory](keybindings.md#memory) |
+| `--max-memory` | | Keep nless to about this much memory (`500mb`, `2gb`): the oldest lines are dropped as new ones come, as many as it takes. `0` turns a saved limit off for this run. See [Memory](keybindings.md#memory) |
 | `--time-window` | `-w` | Show only rows within a time window (e.g. `5m`, `1h`, `30s`). Append `+` for rolling (e.g. `5m+`). Prefix with column name to filter by parsed timestamps (e.g. `timestamp 5m`) |
 | `--format-timestamp` | `-F` | Convert a timestamp column's format: `colname -> format` (e.g. `timestamp -> relative`, `ts -> epoch`, `ts -> UTC>US/Eastern %H:%M:%S`) |
 | `--columns` | `-c` | Regex to filter visible columns on startup (e.g. `name\|status`) |
