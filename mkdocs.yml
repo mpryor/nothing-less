@@ -44,6 +44,7 @@ nav:
 markdown_extensions:
   - admonition
   - pymdownx.details
+  - pymdownx.keys
   - pymdownx.superfences
   - pymdownx.tabbed:
       alternate_style: true
