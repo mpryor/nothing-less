@@ -331,7 +331,7 @@ A recipe describes one view built from one input. `:recipe` refuses, and lists w
 
 ## Memory
 
-nless keeps every line it reads, so a stream that never ends (`kubectl get events -w`, `tail -f`) takes more memory the longer it runs. Nothing is dropped unless you say so.
+nless keeps every line it reads, so a stream that never ends (`kubectl get events -w`, `tail -f`) takes more memory the longer it runs. Nothing is dropped unless you say so. A limit holds nless to a number of lines or an amount of memory, and at the limit either the oldest lines go as new ones come (`drop`, as it is unless you say) or reading stops and every line read is kept (`pause`).
 
 | Command | Action |
 |---------|--------|
@@ -339,6 +339,8 @@ nless keeps every line it reads, so a stream that never ends (`kubectl get event
 | `:set max-lines <N\|off>` | The same, saved to the config for every run. `--max-lines N` sets it for one run and goes before the saved limit; `--max-lines 0` turns the saved limit off for a run |
 | `:limit <size>` | Keep nless to about that much memory, in this run (`500mb`, `2gb`): the newest lines that fit are kept. A size ends in `mb` or `gb`; a number alone is a number of lines. `:limit` alone shows the limits, and `:limit off` takes both off |
 | `:set max-memory <size\|off>` | The same, saved to the config for every run. `--max-memory 500mb` sets it for one run and goes before the saved limit; `--max-memory 0` turns the saved limit off for a run |
+| `:limit <N\|size> pause` | Set the limit, and stop reading when it is reached: no line is dropped (`:limit 100k pause`, `:limit 500mb pause`). `:limit pause` alone changes what the limits already set do, and `:limit drop` lets the oldest lines go again |
+| `:set at-limit <drop\|pause>` | The same choice, saved to the config for every run. `--at-limit pause` sets it for one run and goes before the saved one |
 | `:drop` | Drop the rows read so far. The columns stay, and what arrives from now on is shown |
 | `:pause` / `:resume` | Stop and start reading the inputs. Nothing is lost while paused: a pipe's writer waits |
 | `:memory` | Show how much memory nless holds, how much is left, what takes it (lines, columns, views), how fast it grows and how long that leaves |
@@ -352,6 +354,14 @@ nless keeps every line it reads, so a stream that never ends (`kubectl get event
 - A file is read only as fast as its oldest lines can go: under a limit a big file takes longer to read to its end.
 - The limit is on the whole of nless, so it cannot be under what nless takes with no rows (some tens of megabytes). A limit that low is said to be, and each input keeps its newest 1,000 lines.
 - Sorting, grouping and other views of many rows take memory of their own for a moment, and can go over the limit while they are worked out.
+
+**A limit that pauses drops nothing.** With `--at-limit pause` (or `:limit 100k pause`) nless reads up to the limit and stops there: the status bar shows `Limit: reading pauses at 100,000 lines` until then, and `Full: reading waits (limit 100,000)` once it is reached, with a notice the first time. You have the first N lines of the input, where a limit that drops gives you the last N. The input waits as it does for `:pause`: a file is read no further, and a pipe's writer blocks once the pipe is full, so no line is lost on the way, though a program that cannot wait (one that drops what it cannot write) loses what it would have written. Reading goes on when there is room again:
+
+- `:limit <more>` raises the limit, and `:limit off` takes it off
+- `:drop` clears the rows read so far, and the next N are read
+- `:limit drop` changes the limit to one that lets the oldest lines go
+
+A header is not counted in the lines. Under a memory limit reading stops at the number of lines nless has worked out will fit, a little under the limit (in our runs a `200mb` limit stopped a CSV stream at 194 MB, and a `500mb` limit typed with 250 MB already held at 480 MB). When one input is full every input waits. A limit set under what is already held drops nothing either: reading waits until you make room.
 
 **nless watches its own memory** once a second, against what the machine (or the container's memory limit) has left:
 
@@ -414,8 +424,10 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `set keymap <name>` | | Switch keymap |
 | `set max-lines <N\|off>` | | Keep only the newest N lines of each input, in every run (see [Memory](#memory)) |
 | `set max-memory <size\|off>` | | Keep nless to about that much memory, in every run (see [Memory](#memory)) |
+| `set at-limit <drop\|pause>` | | What a full limit does, in every run: the oldest lines go, or reading stops |
 | `limit <N\|off>` | | Keep only the newest N lines of each input, in this run |
 | `limit <size>` | | Keep the newest lines that fit that much memory (`500mb`, `2gb`), in this run |
+| `limit <N\|size> pause` | | Stop reading at the limit and drop no line; `limit drop` lets the oldest go again |
 | `drop` | | Drop the rows read so far; the stream goes on |
 | `pause` | | Stop reading the inputs; nothing is lost |
 | `resume` | | Read the inputs again |

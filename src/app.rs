@@ -576,6 +576,16 @@ pub struct App {
     /// What nless may hold in all (`--max-memory`, `:set max-memory`,
     /// `:limit 500mb`).
     pub memory_limit: Option<crate::limit::MemoryLimit>,
+    /// What is done at a limit: the oldest lines go, or reading stops.
+    pub at_limit: crate::limit::AtLimit,
+    /// Lines (and the end of an input) that came for a stream that was
+    /// full, where reading stops at the limit: in the order they came, and
+    /// taken in before anything else once there is room.
+    pub stalled: std::collections::VecDeque<Event>,
+    /// A stream is full, and the readers wait for room.
+    pub full: bool,
+    /// That was said.
+    pub full_told: bool,
     /// What nless holds against what the machine has left.
     pub memory: crate::memory::Monitor,
     /// The user is to be asked what to do about the memory, once nothing
@@ -598,11 +608,16 @@ impl App {
         let km = config::resolve_keymap(opts.args.keymap.as_deref(), &config.keymap);
         let limit = crate::limit::at_start(opts.args.max_lines, config.max_lines);
         let memory_limit = crate::limit::memory_at_start(opts.args.max_memory, config.max_memory_mb);
+        let at_limit = crate::limit::at_limit_at_start(opts.args.at_limit, &config.at_limit);
         let gate = std::sync::Arc::new(input::Gate::default());
-        gate.most.store(crate::limit::may_wait(memory_limit), std::sync::atomic::Ordering::Relaxed);
+        gate.most.store(crate::limit::may_wait(memory_limit, limit, at_limit), std::sync::atomic::Ordering::Relaxed);
         App {
             limit,
             memory_limit,
+            at_limit,
+            stalled: Default::default(),
+            full: false,
+            full_told: false,
             memory: Default::default(),
             memory_ask: false,
             gate,
@@ -837,20 +852,58 @@ impl App {
         let mut n = 0;
         // Under a limit on the memory the lines are taken in a part of it
         // at a time, and those over it let go before more are taken.
-        let most = self.memory_limit.map(|m| crate::limit::frame(m.bytes));
+        // (so too where reading stops at a number of lines)
+        let most = Some(self.gate.most.load(std::sync::atomic::Ordering::Relaxed)).filter(|m| *m > 0);
         let mut taken = 0u64;
-        while let Ok(ev) = self.rx.try_recv() {
-            any = true;
+        // A stream that is full takes no more: its lines wait, and what
+        // comes after them from the inputs waits behind them.
+        let mut blocked = false;
+        loop {
+            let ev = if !blocked && let Some(ev) = self.stalled.pop_front() {
+                ev
+            } else if let Ok(ev) = self.rx.try_recv() {
+                if !self.stalled.is_empty() && matches!(ev, Event::Lines { .. } | Event::Paced { .. } | Event::Done { .. }) {
+                    self.stalled.push_back(ev);
+                    continue;
+                }
+                ev
+            } else {
+                break;
+            };
+            if !matches!(ev, Event::Lines { .. }) {
+                any = true;
+            }
             match ev {
                 Event::Lines { source, lines, at } => {
-                    self.gate.took(lines.text().len());
-                    taken += lines.text().len() as u64;
                     let (s, si) = self.inputs[source];
+                    let fit = self.room_left(s).map_or(lines.len(), |room| room.min(lines.len()));
+                    if fit < lines.len() {
+                        blocked = true;
+                    }
+                    if fit == 0 && !lines.is_empty() {
+                        self.stalled.push_front(Event::Lines { source, lines, at });
+                        continue;
+                    }
+                    any = true;
+                    // (the readers are told of the lines that were taken:
+                    // the ones that wait here are waiting still)
+                    let bytes = if fit == lines.len() { lines.text().len() } else { lines.starts()[fit] };
+                    self.gate.took(bytes);
+                    taken += bytes as u64;
                     let st = &mut self.streams[s];
                     st.first_at.get_or_insert(at);
-                    st.arrived += lines.len();
-                    st.data.lines.append(&lines, at, si);
-                    n += lines.len();
+                    st.arrived += fit;
+                    if fit == lines.len() {
+                        st.data.lines.append(&lines, at, si);
+                    } else {
+                        st.data.lines.extend(lines.iter().take(fit), at, si);
+                        let mut rest = input::Block::default();
+                        for line in lines.iter().skip(fit) {
+                            rest.push(line);
+                        }
+                        self.stalled.push_front(Event::Lines { source, lines: rest, at });
+                    }
+                    n += fit;
                 }
                 Event::Paced { source } => {
                     self.streams[self.inputs[source].0].paced = true;
@@ -891,6 +944,15 @@ impl App {
         }
         self.unfit += taken;
         self.behind = most.is_some_and(|m| taken >= m / 2);
+        if blocked != self.full {
+            self.full = blocked;
+            self.dirty = true;
+            if blocked {
+                self.tell_full();
+            } else {
+                self.toasts.retain(|t| t.title != crate::limit::AT_LIMIT);
+            }
+        }
         crate::joined::feed(self);
         let now = input::now();
         for gi in 0..self.groups.len() {

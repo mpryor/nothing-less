@@ -106,7 +106,10 @@ fn vars(app: &App) -> Vec<(String, String)> {
         crate::limit::LimitFrom::Command => String::new(),
     };
     // (the limit when nothing has gone yet, and beside the count when it has)
-    let lines = app.limit.map(|l| (format!("newest {} lines", commas(l.lines)), commas(l.lines), from(l.from, "--max-lines")));
+    let pause = app.at_limit == crate::limit::AtLimit::Pause;
+    let lines = app.limit.map(|l| {
+        (format!("{}{} lines", if pause { "" } else { "newest " }, commas(l.lines)), commas(l.lines), from(l.from, "--max-lines"))
+    });
     let memory = app.memory_limit.map(|m| {
         let size = crate::memory::size(m.bytes);
         (format!("{size} of memory"), size, from(m.from, "--max-memory"))
@@ -116,8 +119,16 @@ fn vars(app: &App) -> Vec<(String, String)> {
     put(
         "dropped",
         match (gone, limits.is_empty()) {
+            // (reading stops at the limit: the lines that went, went for
+            // `:drop` or before it was said)
+            (0, false) if app.full => format!("[bold]Full[/bold]: reading waits (limit {}) ", said(false)),
+            (n, false) if app.full => {
+                format!("[bold]Full[/bold]: reading waits (limit {}) [bold]Dropped[/bold]: {} oldest lines ", said(false), commas(n))
+            }
+            (0, false) if !stream.done && pause => format!("[bold]Limit[/bold]: reading pauses at {} ", said(true)),
             (0, false) if !stream.done => format!("[bold]Limit[/bold]: {} ", said(true)),
             (0, _) => String::new(),
+            (n, false) if pause => format!("[bold]Dropped[/bold]: {} oldest lines ", commas(n)),
             (n, false) => format!("[bold]Dropped[/bold]: {} oldest lines (limit {}) ", commas(n), said(false)),
             (n, true) => format!("[bold]Dropped[/bold]: {} oldest lines ", commas(n)),
         },

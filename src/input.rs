@@ -523,8 +523,12 @@ fn pump_inner(
             // (the wait was ours, not the source's)
             pace = Pace::new();
         }
+        // (a wait that is long is for a stream that is full: it is not
+        // looked at a thousand times a second)
+        let mut waits = 0;
         while gate.full() && !paused.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(1));
+            thread::sleep(Duration::from_millis(if waits < 200 { 1 } else { 20 }));
+            waits += 1;
         }
         let asked = Instant::now();
         let read = reader.read(&mut buf);

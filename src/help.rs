@@ -417,6 +417,7 @@ pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
             ("set keymap <name>", "", "Switch keymap", "keys bindings shortcuts"),
             ("set max-lines <N|off>", "", "Keep only the newest N lines of each input, in every run", "memory cap limit rows buffer endless stream tail"),
             ("set max-memory <size|off>", "", "Keep nless to about this much memory (500mb, 2gb), in every run", "cap limit ram rows rolling buffer endless stream tail"),
+            ("set at-limit <drop|pause>", "", "What a full limit does, in every run: the oldest lines go, or reading stops", "max cap rolling buffer hold wait keep rows"),
             ("delim <d>", "delimiter", "Change delimiter", "separator csv tsv parse"),
         ],
     ),
@@ -425,6 +426,7 @@ pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
         &[
             ("limit <N|off>", "", "Keep only the newest N lines of each input (this run)", "memory cap max rows buffer endless stream tail ring"),
             ("limit <size>", "", "Keep nless to about that much memory, e.g. 500mb (this run)", "cap max ram rows rolling buffer endless stream tail ring"),
+            ("limit <N|size> pause", "", "Stop reading there and drop no line; `limit drop` lets the oldest go again", "cap max full hold wait keep every row head"),
             ("drop", "", "Drop the rows read so far; the stream goes on", "clear empty flush buffer memory free"),
             ("pause", "", "Stop reading the inputs; nothing is lost", "freeze hold stream memory"),
             ("resume", "", "Read the inputs again", "continue unpause stream"),

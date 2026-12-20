@@ -46,12 +46,16 @@ pub struct Args {
     pub raw: bool,
     /// Keep only the newest N lines of each input, for streams that do not
     /// end (0: no limit in this run, whatever is saved)
-    #[arg(long = "max-lines", value_name = "N")]
+    #[arg(long = "max-lines", value_name = "N", value_parser = crate::limit::lines_flag)]
     pub max_lines: Option<usize>,
     /// Keep nless to about this much memory (500mb, 2gb): the oldest lines
     /// go as new ones come (0: no limit in this run, whatever is saved)
     #[arg(long = "max-memory", value_name = "SIZE", value_parser = crate::limit::memory_flag)]
     pub max_memory: Option<u64>,
+    /// What is done at a limit: drop the oldest lines (as it is with no
+    /// word said), or pause reading, so that no line is dropped
+    #[arg(long = "at-limit", value_name = "drop|pause", value_parser = crate::limit::at_limit_flag)]
+    pub at_limit: Option<crate::limit::AtLimit>,
     /// The first line names the columns, whatever it looks like
     #[arg(long, conflicts_with = "no_header")]
     pub header: bool,

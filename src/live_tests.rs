@@ -2003,6 +2003,141 @@ mod limits {
     }
 
     #[test]
+    fn reading_can_stop_at_the_limit_and_then_no_line_goes() {
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "pause"], 60);
+        assert!(status(&l).contains("reading pauses at 100 lines, --max-lines"), "{}", status(&l));
+        assert!(!l.app.full);
+        // more than fit: the first of them are taken, to the line
+        l.feed(&csv(60, 250));
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..100).collect::<Vec<_>>(), 0));
+        assert!(l.app.full && status(&l).contains("Full[/bold]: reading waits (limit 100, --max-lines)"), "{}", status(&l));
+        assert!(!status(&l).contains("Dropped"), "{}", status(&l));
+        assert_eq!(titles(&l).iter().filter(|t| *t == "At the limit: reading waits").count(), 1, "{:?}", titles(&l));
+        // what comes after them waits behind them, and is said once
+        l.feed(&csv(250, 300));
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 0));
+        assert_eq!(titles(&l).iter().filter(|t| *t == "At the limit: reading waits").count(), 1);
+        ex(&mut l, "resume");
+        assert!(l.notices().iter().any(|n| n.contains("Reading waits at the limit")), "{:?}", l.notices());
+        // a limit that is higher takes that many more of them
+        ex(&mut l, "limit 150");
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..150).collect::<Vec<_>>(), 0));
+        assert!(l.app.full);
+        ex(&mut l, "limit");
+        assert!(l.notices().iter().any(|n| n.contains("reading pauses at 150 lines of each input")), "{:?}", l.notices());
+        // rows that are cleared make room for the next
+        ex(&mut l, "drop");
+        l.turn();
+        assert_eq!((ids(&l, 0), gone(&l)), ((150..300).collect::<Vec<_>>(), 150));
+        assert!(!l.app.full && !titles(&l).iter().any(|t| t.contains("At the limit")), "{:?}", titles(&l));
+        assert_eq!((l.columns(0), l.header()), (v(&["id", "name", "n"]), "id,name,n"));
+        // the end of the input waits with the lines before it
+        l.feed(&csv(300, 320));
+        l.finish();
+        assert!(l.app.full && !l.app.streams[l.tab(0).stream].done);
+        assert_eq!(l.rows(0).len(), 150);
+        ex(&mut l, "limit off");
+        l.turn();
+        assert_eq!((ids(&l, 0), gone(&l)), ((150..320).collect::<Vec<_>>(), 150));
+        assert!(!l.app.full && l.app.streams[l.tab(0).stream].done && l.app.stalled.is_empty());
+        reconciles(&l, 0);
+    }
+
+    #[test]
+    fn a_limit_that_stops_reading_and_one_that_rolls_are_changed_for_each_other() {
+        // all in one batch, the header with it
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "pause"], 300);
+        l.turn();
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..100).collect::<Vec<_>>(), 0));
+        // every view has the same rows
+        ex(&mut l, "filter name a");
+        assert_eq!(ids(&l, 1), (0..100).filter(|i| i % 3 == 0).collect::<Vec<_>>());
+        // to roll: the lines that waited come in, and the oldest go
+        ex(&mut l, "limit drop");
+        l.turn();
+        assert_eq!((ids(&l, 0), gone(&l)), ((200..300).collect::<Vec<_>>(), 200));
+        assert_eq!(ids(&l, 1), (200..300).filter(|i| i % 3 == 0).collect::<Vec<_>>());
+        assert!(!l.app.full && status(&l).contains("200 oldest lines (limit 100, --max-lines)"), "{}", status(&l));
+        // and back, with a limit under what is held: nothing goes for it
+        ex(&mut l, "limit 50 pause");
+        assert_eq!((ids(&l, 0), gone(&l)), ((200..300).collect::<Vec<_>>(), 200));
+        l.feed(&csv(300, 310));
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 200));
+        assert!(l.app.full && status(&l).contains("Full[/bold]: reading waits (limit 50) [bold]Dropped[/bold]: 200 oldest lines"), "{}", status(&l));
+        // a word that is neither is not taken for a limit
+        ex(&mut l, "limit 50 hold");
+        assert!(l.notices().iter().any(|n| n.contains("Not a limit: 50 hold")), "{:?}", l.notices());
+        l.finish();
+        ex(&mut l, "limit off");
+        l.turn();
+        reconciles(&l, 0);
+        reconciles(&l, 1);
+    }
+
+    #[test]
+    fn without_a_limit_nothing_waits_whatever_is_done_at_one() {
+        let mut l = fed(&["--at-limit", "pause"], 500);
+        l.feed(&csv(500, 5000));
+        assert_eq!((l.rows(0).len(), gone(&l)), (5000, 0));
+        assert!(!l.app.full && l.app.stalled.is_empty() && !status(&l).contains("Limit"), "{}", status(&l));
+        assert_eq!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // the readers are held back once there is a limit to stop at
+        ex(&mut l, "limit 10k");
+        assert!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        ex(&mut l, "limit off");
+        assert_eq!(l.app.gate.most.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn what_is_done_at_a_limit_is_saved_and_the_flag_goes_before_it() {
+        use crate::limit::AtLimit;
+        let mut l = fed(&["--max-lines", "100"], 300);
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 200));
+        ex(&mut l, "set at-limit pause");
+        assert_eq!((crate::config::Config::load().at_limit.as_str(), l.app.at_limit), ("pause", AtLimit::Pause));
+        // it holds from now on in this run: the lines that are gone stay gone
+        l.feed(&csv(300, 400));
+        assert_eq!((l.rows(0).len(), gone(&l), l.app.full), (100, 200, true));
+        // the next run starts with it, and --at-limit goes before it
+        assert_eq!(App::new(options(&[]), false).at_limit, AtLimit::Pause);
+        assert_eq!(App::new(options(&["--at-limit", "drop"]), false).at_limit, AtLimit::Drop);
+        // `drop` is how it is with nothing saved, so nothing is
+        ex(&mut l, "set at-limit drop");
+        l.turn();
+        assert_eq!((crate::config::Config::load().at_limit.as_str(), l.app.at_limit), ("", AtLimit::Drop));
+        assert_eq!((ids(&l, 0), gone(&l), l.app.full), ((300..400).collect::<Vec<_>>(), 300, false));
+        ex(&mut l, "set at-limit wait");
+        assert!(l.notices().iter().any(|n| n.contains("Not a way to keep a limit: wait")), "{:?}", l.notices());
+    }
+
+    #[test]
+    fn reading_stops_at_the_lines_that_fit_the_memory() {
+        let mut l = fed(&["--at-limit", "pause"], 9_000);
+        let (used, limit) = room_for(&l, 1.0);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        // (all of the room is for rows: none is left for lines between cuts)
+        let fit = fits(&l);
+        assert!((10_000..=10_300).contains(&fit), "{fit}");
+        for batch in 0..5 {
+            l.feed(&csv(9_000 + batch * 1_000, 10_000 + batch * 1_000));
+        }
+        assert_eq!((held(&l), gone(&l)), (fit + 1, 0));
+        assert_eq!(ids(&l, 0), (0..fit).collect::<Vec<_>>());
+        assert!(l.app.full && status(&l).contains("Full"), "{}", status(&l));
+        // a limit under what is held takes nothing away
+        let (used, limit) = room_for(&l, 0.5);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        l.turn();
+        assert!(fits(&l) < fit && l.app.full);
+        assert_eq!((held(&l), gone(&l)), (fit + 1, 0));
+        ex(&mut l, "limit off");
+        l.turn();
+        assert_eq!((l.rows(0).len(), gone(&l)), (14_000, 0));
+    }
+
+    #[test]
     fn a_limit_on_the_memory_keeps_the_newest_lines_that_fit() {
         let mut l = fed(&[], 9_000);
         // nothing goes until a reading says what fits

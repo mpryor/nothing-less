@@ -106,10 +106,26 @@ pub fn submit(app: &mut App, value: &str) {
     }
 }
 
-/// `:limit <N|size|off>`: keep only the newest N lines of each input, or
-/// the newest that fit in that much memory, in this run.
+/// `:limit <N|size|off> [drop|pause]`: keep only the newest N lines of
+/// each input, or the newest that fit in that much memory, in this run;
+/// with `pause`, stop reading there and drop none.
 fn cmd_limit(app: &mut App, args: &str) -> bool {
-    use crate::limit::{Asked, Limit, LimitFrom, MemoryLimit, parse_limit};
+    use crate::limit::{Asked, AtLimit, Limit, LimitFrom, MemoryLimit, parse_limit, split_at_limit};
+    let (args, at) = split_at_limit(args);
+    if let Some(at) = at
+        && args.is_empty()
+    {
+        let before = app.lines_gone();
+        app.set_at_limit(at);
+        let none = if app.limit.is_none() && app.memory_limit.is_none() { " (no limit is set: :limit 100k, :limit 500mb)" } else { "" };
+        let msg = match (at, app.lines_gone() - before) {
+            (AtLimit::Pause, _) => format!("At a limit reading pauses and no line is dropped{none}"),
+            (AtLimit::Drop, 0) => format!("At a limit the oldest lines go as new ones come{none}"),
+            (AtLimit::Drop, n) => format!("At a limit the oldest lines go as new ones come; dropped {} older lines", commas(n)),
+        };
+        app.notify(msg, Severity::Info);
+        return true;
+    }
     if args.trim().is_empty() {
         let msg = match app.limits_said() {
             said if said.is_empty() => "No row limit. :limit N keeps only the newest N rows, :limit 500mb those that fit in 500 MB".to_string(),
@@ -123,7 +139,13 @@ fn cmd_limit(app: &mut App, args: &str) -> bool {
         0 => String::new(),
         n => format!("; dropped {} older lines", commas(n)),
     };
-    match parse_limit(args) {
+    let asked = parse_limit(args);
+    // (said before the limit is set: under `pause` no line goes for it)
+    if let (Ok(_), Some(at)) = (&asked, at) {
+        app.set_at_limit(at);
+    }
+    let pause = app.at_limit == AtLimit::Pause;
+    match asked {
         Err(e) => {
             app.notify(e, Severity::Error);
             false
@@ -136,7 +158,11 @@ fn cmd_limit(app: &mut App, args: &str) -> bool {
         }
         Ok(Asked::Lines(n)) => {
             app.set_limit(Some(Limit { lines: n, from: LimitFrom::Command }));
-            app.notify(format!("Keeping the newest {} lines of each input{}", commas(n), dropped(app)), Severity::Info);
+            if pause {
+                app.notify(format!("Reading pauses at {} lines of each input: no line is dropped (:limit drop keeps the newest instead)", commas(n)), Severity::Info);
+            } else {
+                app.notify(format!("Keeping the newest {} lines of each input{}", commas(n), dropped(app)), Severity::Info);
+            }
             true
         }
         Ok(Asked::Memory(bytes)) => {
@@ -147,7 +173,11 @@ fn cmd_limit(app: &mut App, args: &str) -> bool {
                 return false;
             }
             let size = crate::memory::size(bytes);
-            app.notify(format!("Keeping nless to about {size}: the oldest lines go as new ones come{}", dropped(app)), Severity::Info);
+            if pause {
+                app.notify(format!("Reading pauses when nless holds about {size}: no line is dropped (:limit drop keeps the newest instead)"), Severity::Info);
+            } else {
+                app.notify(format!("Keeping nless to about {size}: the oldest lines go as new ones come{}", dropped(app)), Severity::Info);
+            }
             true
         }
     }
@@ -185,6 +215,28 @@ fn save_max_memory(app: &mut App, value: &str) -> bool {
             true
         }
     }
+}
+
+/// `:set at-limit <drop|pause>`: what is done at a limit, saved for the
+/// runs to come.
+fn save_at_limit(app: &mut App, value: &str) -> bool {
+    use crate::limit::AtLimit;
+    let Some(at) = AtLimit::parse(value) else {
+        app.notify(format!("Not a way to keep a limit: {} (drop: the oldest lines go; pause: reading stops)", value.trim()), Severity::Error);
+        return false;
+    };
+    app.set_at_limit(at);
+    // (`drop` is how it is with nothing saved)
+    app.config.at_limit = if at == AtLimit::Pause { at.name().to_string() } else { String::new() };
+    let _ = app.config.save();
+    app.notify(
+        match at {
+            AtLimit::Pause => "Saved at_limit: reading pauses at a limit and no line is dropped",
+            AtLimit::Drop => "Saved at_limit: the oldest lines go at a limit",
+        },
+        Severity::Info,
+    );
+    true
 }
 
 /// `:set max-lines <N|off>`: the same, saved for the runs to come.
@@ -337,7 +389,7 @@ fn dispatch(app: &mut App, text: &str) -> bool {
         "set" => {
             let parts: Vec<&str> = args.splitn(2, char::is_whitespace).filter(|s| !s.is_empty()).collect();
             if parts.len() < 2 {
-                app.notify("Usage: set theme <name> | set keymap <name> | set max-lines <N|off> | set max-memory <size|off>", Severity::Error);
+                app.notify("Usage: set theme <name> | set keymap <name> | set max-lines <N|off> | set max-memory <size|off> | set at-limit <drop|pause>", Severity::Error);
                 return true;
             }
             let val = parts[1].trim();
@@ -346,6 +398,7 @@ fn dispatch(app: &mut App, text: &str) -> bool {
                 "keymap" => actions::apply_keymap(app, val),
                 "max-lines" | "max_lines" => return save_max_lines(app, val),
                 "max-memory" | "max_memory" | "max_memory_mb" => return save_max_memory(app, val),
+                "at-limit" | "at_limit" => return save_at_limit(app, val),
                 s => app.notify(format!("Unknown setting: {s}"), Severity::Error),
             }
             true
@@ -362,7 +415,9 @@ fn dispatch(app: &mut App, text: &str) -> bool {
         }
         "pause" | "resume" => {
             let pause = canon == "pause";
-            if pause == app.is_paused() {
+            if !pause && !app.is_paused() && app.full {
+                app.notify("Reading waits at the limit: :limit <more>, :drop or :limit off reads on", Severity::Info);
+            } else if pause == app.is_paused() {
                 app.notify(if pause { "Reading is already paused (:resume reads on)" } else { "Reading is not paused" }, Severity::Info);
             } else if pause && !app.reading() {
                 app.notify("Nothing is being read: every input has ended", Severity::Info);
