@@ -178,6 +178,26 @@ pub fn sample() -> Option<Sample> {
     Some(s)
 }
 
+/// The processor time nless has taken so far, on all its threads.
+#[cfg(unix)]
+pub fn cpu_time() -> Option<Duration> {
+    // SAFETY: the struct is plain numbers, filled by the call for this process.
+    let u = unsafe {
+        let mut u: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_SELF, &mut u) != 0 {
+            return None;
+        }
+        u
+    };
+    let of = |t: libc::timeval| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000);
+    Some(of(u.ru_utime) + of(u.ru_stime))
+}
+
+#[cfg(not(unix))]
+pub fn cpu_time() -> Option<Duration> {
+    None
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod os {
     use super::Sample;

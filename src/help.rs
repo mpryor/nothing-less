@@ -433,6 +433,8 @@ pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
             ("limit <N|size> disconnect", "", "Close the input there and keep what was read up to it", "cap max full head stop end writer free hang"),
             ("disconnect", "", "Close this tab's input for good: its writer is let go, what was read stays", "stop end detach hang up kill stream pipe free release"),
             ("memory", "mem", "What nless holds in memory, and what is left", "ram usage size free performance"),
+            ("prof", "profile", "Open a tab of bars: nless's own memory, speed and work, a reading a second", "performance stats monitor cpu ram live feed top gauge dashboard benchmark slow"),
+            ("prof table", "", "Show the readings as rows, to sort, filter and write out; `prof` shows the bars again", "performance stats history csv export vmstat"),
         ],
     ),
     ("Column Types", &[("type <col> <type>", "", "Set column type (numeric/date/string/auto)", "cast number int float convert parse")]),

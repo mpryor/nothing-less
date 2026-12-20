@@ -115,7 +115,8 @@ fn vars(app: &App) -> Vec<(String, String)> {
         let size = crate::memory::size(m.bytes);
         (format!("{size} of memory"), size, from(m.from, "--max-memory"))
     });
-    let limits: Vec<(String, String, String)> = lines.into_iter().chain(memory).collect();
+    // (the limits are on the inputs: nless's own feed has none)
+    let limits: Vec<(String, String, String)> = lines.into_iter().chain(memory).filter(|_| !stream.own).collect();
     let said = |long: bool| limits.iter().map(|(l, s, f)| format!("{}{f}", if long { l } else { s })).collect::<Vec<_>>().join("; ");
     put(
         "dropped",
@@ -455,6 +456,11 @@ fn with_alerts(fmt: &str, v: &[(String, String)]) -> String {
 }
 
 pub fn build(app: &App) -> String {
+    if app.prof_panel() {
+        // (the bars have no row or column to be at)
+        let m = app.theme.get("muted");
+        return format!("[bold]prof[/bold] a reading a second [{m}]|[/{m}] `:prof table` shows the readings as rows [{m}]|[/{m}] `q` closes ");
+    }
     let v = vars(app);
     let text = fill(&with_alerts(&app.config.status_format, &v), &v)
         .unwrap_or_else(|| fill(&with_alerts(crate::config::DEFAULT_STATUS_FORMAT, &v), &v).unwrap_or_default());

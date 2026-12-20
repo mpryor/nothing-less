@@ -97,7 +97,9 @@ fn draw_screen(f: &mut Frame, app: &mut App) {
         return;
     }
     let raw = app.cur_tab().is_some_and(|t| t.pager());
-    if app.cur_tab().is_some_and(|t| t.buf.is_none() && app.streams[t.stream].done && app.streams[t.stream].data.lines.len() == 0) {
+    if app.prof_panel() {
+        crate::prof::draw(f, app, view);
+    } else if app.cur_tab().is_some_and(|t| t.buf.is_none() && app.streams[t.stream].done && app.streams[t.stream].data.lines.len() == 0) {
         // empty input: nothing to show
     } else if app.cur_tab().is_some_and(|t| t.buf.is_none()) {
         let frame = SPINNER[app.frame as usize % SPINNER.len()];

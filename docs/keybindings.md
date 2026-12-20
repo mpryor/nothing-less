@@ -346,6 +346,8 @@ nless keeps every line it reads, so a stream that never ends (`kubectl get event
 | `:pause` / `:resume` | Stop and start reading the inputs. Nothing is lost while paused: a pipe's writer waits |
 | `:disconnect` | Close this tab's input for good. What was read stays, and the writer is let go, where `:pause` keeps it waiting. It cannot be connected again |
 | `:memory` | Show how much memory nless holds, how much is left, what takes it (lines, columns, views), how fast it grows and how long that leaves |
+| `:prof` | Open a tab of bars that shows nless's own memory, speed and work, a reading a second (see below) |
+| `:prof table` | Show the readings as rows of a table; `:prof` shows the bars again |
 
 **Dropped lines are counted, and are in no other count.** The status bar shows `Dropped: 12,400 oldest lines (limit 100,000)` from the first line that goes, and says `setting` or `--max-lines` when the limit was not typed in this run. Every buffer of the input loses the same rows: filters, pivots, sorted views and `~`. Counts, aggregates and [row accounting](#row-accounting) cover the lines that are held, and row accounting says how many were dropped. A header stays. With a large limit the lines go an eighth of the limit at a time, so a little more than N can be held.
 
@@ -364,6 +366,42 @@ nless keeps every line it reads, so a stream that never ends (`kubectl get event
 - `:limit drop` changes the limit to one that lets the oldest lines go
 
 A header is not counted in the lines. Under a memory limit reading stops at the number of lines nless has worked out will fit, a little under the limit (in our runs a `200mb` limit stopped a CSV stream at 194 MB, and a `500mb` limit typed with 250 MB already held at 480 MB). When one input is full every input waits. A limit set under what is already held drops nothing either: reading waits until you make room.
+
+**`:prof` watches nless itself.** It opens a tab named `prof` and takes a reading every second, from then until the tab is closed (`q`). The tab shows the newest reading as a bar for each number, with the number in words after the bar and, where the screen is wide enough, the readings before it as a line of marks (up to ten minutes of them, the newest on the right):
+
+```
+ ● reading   763,501 lines held   0 dropped   as of 09:22:59
+
+ Memory         ▊                           278 MB · 13.7 GB left · 1.9%      ▄▅▅▅▆▆▇▇▇██
+   lines        ████████████████▍           120 MB · 43%
+   columns      █████████████               95.1 MB · 34%
+   views        ▍                           2.9 MB · 1%
+   other        ████████▎                   60.1 MB · 22%
+
+ Lines read     ██████████████████████████  49,920 /s · 7.00 MB/s             ███████████
+ Waiting        ▋                           96.2 KB at most, not yet taken in ▃▃▃▄▃▃█▃▃▃▃
+
+ Processor      ▏                           3% of a core · 8 cores            ▆▄▅▇█▄▄▅▅▅▅
+ Loop work      ▋                           14.9 ms a second                  ▄▃▃▇▃█▃▃▃▃▃
+ Loop draw      ▍                           11.0 ms a second · 33 frames      ▆██▇███▇███
+ Slowest turn   ▎                           1.8 ms                            ▃▁▁▆▁█▁▁▁▂▁
+```
+
+| Bar | Full when | |
+|-----|-----------|---|
+| `Memory` | nless holds all the memory there is, or all of a limit on it (`--max-memory`) | What the nless process holds and what the machine or its container has left: the same reading as `:memory`. The bar turns yellow at 75% and red at 90% |
+| `lines`, `columns`, `views`, `other` | it is all that nless holds | What the lines, the columns split from them and the views fill, and the rest: the program, room kept to grow into, and memory freed but not yet given back |
+| `Lines read` | it is the most read in a second so far | Lines taken in during the second, and their text |
+| `Waiting` | it is the most that has waited so far, or all that may wait under a limit | The most text that was read and not yet in a table at one time in the second: what the readers got ahead of the main loop. It is a batch or two while nless keeps up, grows when a turn of the loop is slow, and stays at all that may wait while reading waits at a limit |
+| `Processor` | every core works all the second | Processor time nless took in the second, on all its threads, as a share of one core: it goes over 100% when several cores work |
+| `Loop work`, `Loop draw` | it takes the whole second | How long the main loop worked in the second (keys, taking lines in, bringing the views up to date), and how long it drew |
+| `Slowest turn` | 250 ms | The longest single turn of the loop in the second: a key pressed then waited about this long. Yellow from 100 ms, red from 250 ms |
+
+The first line says whether nless is `reading`, `paused` (`:pause`, or memory that ran out), `full` (a limit that pauses is reached) or `ended`, how many lines it holds from all inputs (header lines among them) and how many were taken out by a limit or `:drop`.
+
+**`:prof table` shows the readings as rows**, one a second, in the same tab: a table like any other, to sort by `slowest_ms`, filter to `state` `full`, or write out with `:w prof.csv`. `:prof` shows the bars again. Its columns are `time`, `memory_mb`, `left_mb`, `used_pct`, `lines`, `lines_per_s`, `mb_per_s`, `waiting_mb`, `dropped`, `cpu_pct`, `work_ms`, `draw_ms`, `slowest_ms`, `frames`, `lines_mb`, `columns_mb`, `views_mb`, `other_mb` and `state`: sizes in MB of 1,048,576 bytes and times in milliseconds, written without separators so that the columns sort as numbers. A filter or sort made from the bars opens a tab of rows beside them.
+
+The feed is nless's own and not an input: no limit drops or stops its rows, `:pause` does not stop it, it is not counted in the lines held, and it is not saved in a session. It costs a row of some 120 bytes a second. Where the memory or the processor time cannot be read (Windows), that bar says so and those cells are empty.
 
 **`:disconnect` lets the writer go.** A paused input keeps its writer: the program at the other end of the pipe sits in a write until you `:resume`, holding whatever it holds (a connection, a lock, a place in a queue). `:disconnect` closes the input: nless stops reading it and closes its end of the pipe, and the rows read so far stay to work with. The status bar shows `Disconnected (:disconnect)`, since the input did not end by itself and there may have been more.
 
@@ -445,6 +483,8 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `pause` | | Stop reading the inputs; nothing is lost |
 | `resume` | | Read the inputs again |
 | `disconnect` | | Close this tab's input for good: its writer is let go, what was read stays |
+| `prof` | `profile` | Open a tab of bars: nless's own memory, speed and work, a reading a second |
+| `prof table` | | Show the readings as rows, to sort, filter and write out; `prof` shows the bars again |
 | `memory` | `mem` | Show the memory nless holds and what is left |
 | `delim <d>` | `delimiter` | Change delimiter |
 | `header` | | Read the first line as the header |

@@ -27,6 +27,7 @@ mod output;
 mod pattern;
 mod prompt;
 mod procutil;
+mod prof;
 mod pyfmt;
 mod screens;
 mod pyjson;

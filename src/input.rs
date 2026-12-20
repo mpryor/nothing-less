@@ -99,6 +99,10 @@ pub struct Gate {
     /// holds, and under a limit on the memory a file is not to be read
     /// into it faster than its lines are taken in and let go.
     pub most: AtomicU64,
+    /// The most that waited since this was last asked ([`Gate::peak`]).
+    /// The app takes all that waits before it looks, so what waits when
+    /// it looks says nothing of how far behind it was in between.
+    peak: AtomicU64,
     /// Inputs that are to be closed (`:disconnect`): their readers stop,
     /// and a pipe's writer is let go with a broken pipe.
     closed: std::sync::Mutex<Vec<usize>>,
@@ -141,6 +145,12 @@ impl Gate {
     fn full(&self) -> bool {
         let most = self.most.load(Ordering::Relaxed);
         most > 0 && self.waiting.load(Ordering::Relaxed) > most
+    }
+
+    /// The most bytes that waited at one time since this was last called.
+    pub fn peak(&self) -> u64 {
+        let now = self.waiting.load(Ordering::Relaxed);
+        self.peak.swap(now, Ordering::Relaxed).max(now)
     }
 
     /// The app has taken lines of so many bytes.
@@ -512,7 +522,8 @@ impl Batcher<'_> {
         } else {
             std::mem::take(batch)
         };
-        self.gate.waiting.fetch_add(lines.text().len() as u64, Ordering::Relaxed);
+        let size = lines.text().len() as u64;
+        self.gate.peak.fetch_max(self.gate.waiting.fetch_add(size, Ordering::Relaxed) + size, Ordering::Relaxed);
         let _ = self.tx.send(Event::Lines { source: self.source, lines, at: now() });
         true
     }
@@ -1004,6 +1015,10 @@ mod tests {
         assert_eq!(reader.join().unwrap(), None);
         assert_eq!(lines, 65_536);
         assert_eq!(gate.waiting.load(Ordering::Relaxed), 0, "{bytes}");
+        // the most that waited is told of once, though none waits now
+        let peak = gate.peak();
+        assert!(peak >= waiting && peak < all / 2, "{peak} of {all}");
+        assert_eq!(gate.peak(), 0);
         // (more may not be taken off than was put on)
         gate.took(10);
         assert_eq!(gate.waiting.load(Ordering::Relaxed), 0);

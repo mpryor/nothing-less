@@ -7,7 +7,7 @@
            s/pat/rep/i  Case-insensitive substitute
           s/pat/rep/gi  All columns, case-insensitive
 
-                        Filtering & Sorting                                                                                            ▂▂
+                        Filtering & Sorting                                                                                            ▄▄
  sort <col> [asc|desc]  Sort by column name
     filter <col> <pat>  Filter column by pattern (alias: f)
    exclude <col> <pat>  Exclude matches from column (alias: e)

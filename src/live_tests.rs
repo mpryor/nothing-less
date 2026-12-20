@@ -2511,4 +2511,227 @@ mod limits {
         // the config of a run that never set it does not name it
         assert!(!std::fs::read_to_string(crate::config::Config::path()).unwrap_or_default().contains("max_memory"));
     }
+
+    /// The rows of the feed (`:prof`), and its columns.
+    fn prof(l: &Live) -> (Vec<String>, Vec<Vec<String>>) {
+        let p = l.app.prof.as_ref().expect("the feed is open");
+        let g = l.app.groups.iter().find(|g| g.stream == p.stream).expect("its tab is open");
+        l.app.view_rows(&g.tabs[0])
+    }
+
+    /// Write a row of the feed for the second that has gone by.
+    fn tick(l: &mut Live) {
+        let was = l.app.prof.as_ref().unwrap().last;
+        l.app.prof_tick(was + Duration::from_secs(1));
+        l.turn();
+    }
+
+    fn cell<'a>(table: &'a (Vec<String>, Vec<Vec<String>>), row: usize, column: &str) -> &'a str {
+        let c = table.0.iter().position(|n| n == column).unwrap_or_else(|| panic!("no column {column}: {:?}", table.0));
+        &table.1[row][c]
+    }
+
+    #[test]
+    fn prof_opens_a_tab_that_gets_a_row_a_second_of_what_nless_holds_and_does() {
+        let mut l = fed(&[], 100);
+        l.app.take_memory(at(300, 700), Instant::now());
+        ex(&mut l, "prof");
+        assert_eq!((l.app.groups.len(), l.app.cur_group, l.app.groups[1].name.as_str()), (2, 1, "prof"));
+        assert!(l.app.prof_panel());
+        let t = prof(&l);
+        assert_eq!(t.0, crate::prof::HEADER.split(',').collect::<Vec<_>>());
+        assert!(t.1.is_empty(), "{:?}", t.1);
+        // 50 lines of 3,000 bytes come in the second
+        let lines: Vec<String> = (100..150).map(|i| format!("{i},{},1", "x".repeat(3000 - 6))).collect();
+        l.feed(&lines);
+        l.app.prof.as_mut().unwrap().turn(Duration::from_millis(40), Duration::from_millis(10));
+        l.app.prof.as_mut().unwrap().turn(Duration::from_millis(5), Duration::ZERO);
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!(t.1.len(), 1);
+        let is = |column: &str| cell(&t, 0, column).to_string();
+        assert_eq!((is("memory_mb"), is("left_mb"), is("used_pct")), ("300.0".into(), "700.0".into(), "30.0".into()));
+        // (the lines held: the header is one of them)
+        assert_eq!((is("lines"), is("lines_per_s"), is("mb_per_s"), is("dropped")), ("151".into(), "50".into(), "0.14".into(), "0".into()));
+        assert_eq!((is("work_ms"), is("draw_ms"), is("slowest_ms"), is("frames")), ("35.0".into(), "10.0".into(), "40.0".into(), "1".into()));
+        assert_eq!(is("state"), "reading");
+        // the parts are of what is held, and what they leave is the rest
+        let n = |column: &str| is(column).parse::<f64>().unwrap_or_else(|_| panic!("{column}: {}", is(column)));
+        assert!(n("lines_mb") >= 0.1, "{:?}", t.1);
+        assert!((n("lines_mb") + n("columns_mb") + n("views_mb") + n("other_mb") - 300.0).abs() < 0.3, "{:?}", t.1);
+        assert_eq!(is("time").len(), 8);
+        // what was counted is of that second only
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!((t.1.len(), cell(&t, 1, "lines_per_s"), cell(&t, 1, "work_ms"), cell(&t, 1, "frames")), (2, "0", "0.0", "0"));
+        // what waited between two readings is in the later one, though the
+        // loop had taken it all in by then
+        let before = l.app.gate.peak();
+        l.app.gate.waiting.fetch_add(3 * MB, std::sync::atomic::Ordering::Relaxed);
+        l.app.gate.peak(); // (which notes what waits now, as a reader does)
+        l.app.gate.took(3 * MB as usize);
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!((before, cell(&t, t.1.len() - 1, "waiting_mb")), (0, "3.0"));
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!(cell(&t, t.1.len() - 1, "waiting_mb"), "0.0");
+        // the readings are a table like any other, and a view of them is one
+        ex(&mut l, "filter lines_per_s 50");
+        let g = &l.app.groups[1];
+        assert_eq!((g.tabs.len(), g.cur, l.app.view_rows(&g.tabs[g.cur]).1.len()), (2, 1, 1));
+        assert!(!l.app.prof_panel());
+    }
+
+    /// The screen as it is drawn, a row a string, and its cells.
+    fn drawn(l: &mut Live, width: u16) -> (Vec<String>, ratatui::buffer::Buffer) {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let rows = (0..30).map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect();
+        (rows, buf)
+    }
+
+    #[test]
+    fn the_tab_of_prof_is_drawn_as_a_bar_for_each_number_and_as_rows_when_asked() {
+        use crate::prof::Reading;
+        use ratatui::style::Color;
+        let mut l = fed(&[], 10);
+        ex(&mut l, "prof");
+        assert!(drawn(&mut l, 120).0.iter().any(|r| r.contains("Taking the first reading")));
+        let ms = Duration::from_millis;
+        let first = Reading { memory: Some(at(100, 900)), lines_per_s: 25_000.0, state: "reading", ..Default::default() };
+        let now = Reading {
+            time: "12:00:00".into(),
+            memory: Some(at(250, 750)),
+            lines: 1234,
+            dropped: 5,
+            lines_per_s: 50_000.0,
+            bytes_per_s: 7.0 * MB as f64,
+            waiting: 0,
+            cpu: Some(150.0),
+            work: ms(20),
+            draw: ms(500),
+            slowest: ms(300),
+            frames: 30,
+            parts: (100 * MB as usize, 50 * MB as usize, 0),
+            state: "paused",
+        };
+        l.app.prof.as_mut().unwrap().history.extend([first, now]);
+        let (rows, buf) = drawn(&mut l, 120);
+        let row = |name: &str| {
+            let y = rows.iter().position(|r| r.trim_start().starts_with(name)).unwrap_or_else(|| panic!("no {name}: {rows:#?}"));
+            (y as u16, rows[y].as_str())
+        };
+        assert!(rows.iter().any(|r| r == " ● paused   1,234 lines held   5 dropped   as of 12:00:00"), "{rows:#?}");
+        // a quarter of the 26 cells of a bar, to the eighth of a cell; then
+        // the number in words, and the readings so far
+        assert_eq!(row("Memory").1, format!(" Memory         {:<26}  {:<36}  ▄█", "██████▌", "250 MB · 750 MB left · 25.0%"));
+        assert_eq!(row("lines").1, format!("   lines        {:<26}  100 MB · 40%", "██████████▍"));
+        assert_eq!(row("columns").1, format!("   columns      {:<26}  50.0 MB · 20%", "█████▎"));
+        assert_eq!(row("views").1, "   views                                    0 B · 0%");
+        assert_eq!(row("other").1, format!("   other        {:<26}  100 MB · 40%", "██████████▍"));
+        // (the most that was read fills the bar)
+        assert_eq!(row("Lines read").1, format!(" Lines read     {}  {:<36}  ▅█", "█".repeat(26), "50,000 /s · 7.00 MB/s"));
+        assert!(row("Waiting").1.contains("0 B at most, not yet taken in"), "{rows:#?}");
+        assert!(row("Processor").1.contains("150% of a core · "), "{rows:#?}");
+        assert_eq!(row("Loop work").1, format!(" Loop work      {:<26}  {:<36}  ▁█", "▌", "20.0 ms a second"));
+        assert_eq!(row("Loop draw").1, format!(" Loop draw      {:<26}  {:<36}  ▁█", "█████████████", "500.0 ms a second · 30 frames"));
+        // a turn that was slow is red, and the bar is full
+        let (y, slowest) = row("Slowest turn");
+        assert_eq!(slowest, format!(" Slowest turn   {}  {:<36}  ▁█", "█".repeat(26), "300.0 ms"));
+        assert_eq!(buf[(16, y)].fg, Color::Red);
+        assert_ne!(buf[(16, row("Loop draw").0)].fg, Color::Red);
+        assert!(status(&l).contains(":prof table") && !status(&l).contains("Row"), "{}", status(&l));
+        // memory that is short is told of by the colour of its bar
+        let short = Reading { memory: Some(at(800, 200)), ..l.app.prof.as_ref().unwrap().history[1].clone() };
+        l.app.prof.as_mut().unwrap().history.push_back(short);
+        let (rows, buf) = drawn(&mut l, 120);
+        let y = rows.iter().position(|r| r.starts_with(" Memory")).unwrap() as u16;
+        assert_eq!(buf[(16, y)].fg, Color::Yellow);
+        // under a limit on the memory the bar is of the limit
+        ex(&mut l, "limit 500mb");
+        ex(&mut l, "prof");
+        let (rows, _) = drawn(&mut l, 120);
+        assert!(rows.iter().any(|r| r.contains("800 MB of a 500 MB limit · 160%")), "{rows:#?}");
+        ex(&mut l, "limit off");
+        ex(&mut l, "prof");
+        // a narrow screen has the bars and the numbers
+        let (rows, _) = drawn(&mut l, 70);
+        assert!(rows.iter().any(|r| r == &format!(" Lines read     {}  50,000 /s · 7.00 MB/s", "█".repeat(13))), "{rows:#?}");
+        assert!(!rows.iter().any(|r| r.contains('▅') || r.contains('▁')), "{rows:#?}");
+        // `:prof table` shows the readings as rows, and `:prof` the bars again
+        tick(&mut l);
+        ex(&mut l, "prof table");
+        assert!(!l.app.prof_panel() && status(&l).contains("Row"), "{}", status(&l));
+        let (rows, _) = drawn(&mut l, 120);
+        assert!(rows.iter().any(|r| r.contains("memory_mb")) && !rows.iter().any(|r| r.contains("Lines read")), "{rows:#?}");
+        ex(&mut l, "prof");
+        assert!(l.app.prof_panel());
+        ex(&mut l, "prof sideways");
+        assert!(l.notices().iter().any(|n| n.contains("Unknown: sideways")), "{:?}", l.notices());
+        // the tabs of the inputs are drawn as they were
+        l.app.cur_group = 0;
+        let (rows, _) = drawn(&mut l, 120);
+        assert!(!l.app.prof_panel() && rows.iter().any(|r| r.contains("name")) && !rows.iter().any(|r| r.contains("Lines read")), "{rows:#?}");
+    }
+
+    #[test]
+    fn the_feed_of_prof_is_not_an_input_and_no_limit_is_on_it() {
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "pause"], 300);
+        l.turn();
+        assert!(l.app.full);
+        ex(&mut l, "prof");
+        for _ in 0..150 {
+            tick(&mut l);
+        }
+        let t = prof(&l);
+        assert_eq!((t.1.len(), cell(&t, 149, "lines"), cell(&t, 149, "state")), (150, "101", "full"));
+        // (the limit is told of in the tabs of the inputs)
+        assert!(!status(&l).contains("Full") && !status(&l).contains("imit"), "{}", status(&l));
+        l.app.cur_group = 0;
+        assert!(status(&l).contains("Full"), "{}", status(&l));
+        // `:pause` stops the inputs, and the feed goes on
+        ex(&mut l, "limit off");
+        ex(&mut l, "pause");
+        tick(&mut l);
+        let t = prof(&l);
+        assert_eq!((t.1.len(), cell(&t, 150, "lines"), cell(&t, 150, "state")), (151, "301", "paused"));
+        ex(&mut l, "resume");
+        // it has no input to close
+        l.app.cur_group = 1;
+        ex(&mut l, "disconnect");
+        assert!(l.notices().iter().any(|n| n.contains("This tab has no input")), "{:?}", l.notices());
+        assert!(!l.app.gate.is_closed(l.source));
+        // when the inputs have ended nothing is being read, feed or no feed:
+        // short memory then asks nothing
+        l.finish();
+        assert!(!l.app.reading());
+        tick(&mut l);
+        assert_eq!(cell(&prof(&l), 151, "state"), "ended");
+        let t0 = Instant::now();
+        l.app.take_memory(at(980, 20), t0);
+        assert!(!l.app.memory_ask && !l.app.is_paused());
+    }
+
+    #[test]
+    fn prof_goes_to_the_feed_that_is_open_and_closing_its_tab_ends_it() {
+        let mut l = fed(&[], 10);
+        ex(&mut l, "prof");
+        tick(&mut l);
+        let s = l.app.prof.as_ref().unwrap().stream;
+        l.app.cur_group = 0;
+        ex(&mut l, "profile");
+        assert_eq!((l.app.groups.len(), l.app.cur_group, prof(&l).1.len()), (2, 1, 1));
+        l.app.close_group();
+        l.turn();
+        assert_eq!(l.app.groups.len(), 1);
+        let was = Instant::now();
+        l.app.prof_tick(was + Duration::from_secs(1));
+        assert!(l.app.prof.is_none() && l.app.streams[s].done && l.app.streams[s].data.lines.is_empty());
+        // and it is opened anew
+        ex(&mut l, "prof");
+        tick(&mut l);
+        assert_eq!((l.app.groups.len(), l.app.cur_group, prof(&l).1.len()), (2, 1, 1));
+    }
 }

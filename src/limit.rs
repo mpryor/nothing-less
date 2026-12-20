@@ -469,6 +469,9 @@ impl App {
     /// The newest lines stream `si` is held to: the limit on the lines, or
     /// what fits the limit on the memory, if that is less.
     fn kept(&self, si: usize) -> Option<usize> {
+        if self.streams[si].own {
+            return None;
+        }
         match (self.limit.map(|l| l.lines), self.streams[si].fits) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -594,9 +597,11 @@ impl App {
     /// (lines, bytes) of each stream: the bytes its lines, its columns and
     /// the views of its tabs fill.
     pub fn rows_filled(&self) -> Vec<(usize, u64)> {
-        let mut each: Vec<(usize, u64)> = self.streams.iter().map(|s| (s.data.lines.len(), s.data.filled() as u64)).collect();
+        // (nless's own feed is not held to a limit: it is no part of this)
+        let of = |s: &crate::app::Stream| if s.own { (0, 0) } else { (s.data.lines.len(), s.data.filled() as u64) };
+        let mut each: Vec<(usize, u64)> = self.streams.iter().map(of).collect();
         for t in self.groups.iter().flat_map(|g| &g.tabs) {
-            if let (Some(b), Some(e)) = (t.buf.as_ref(), each.get_mut(t.stream)) {
+            if let (Some(b), Some(e)) = (t.buf.as_ref(), each.get_mut(t.stream).filter(|e| e.0 > 0)) {
                 e.1 += b.filled() as u64;
             }
         }
@@ -905,7 +910,7 @@ impl App {
 
     /// Whether an input is still being read.
     pub fn reading(&self) -> bool {
-        self.streams.iter().any(|s| !s.done)
+        self.streams.iter().any(|s| !s.done && !s.own)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -991,7 +996,7 @@ impl App {
     }
 
     fn ask_about_memory(&mut self, held: &str) {
-        let most = self.streams.iter().filter(|s| !s.done).map(|s| s.data.lines.len()).max().unwrap_or(0);
+        let most = self.streams.iter().filter(|s| !s.done && !s.own).map(|s| s.data.lines.len()).max().unwrap_or(0);
         // (half, as a round number: 452,750 is 450,000)
         let unit = 10usize.pow(((most / 2).max(1).ilog10()).saturating_sub(1));
         let half = ((most / 2) / unit * unit).max(1);
@@ -1023,7 +1028,7 @@ impl App {
                 }
             }
             _ if choice == "drop" => {
-                let n: usize = (0..self.streams.len()).map(|si| self.keep_newest(si, 0, 1)).sum();
+                let n: usize = (0..self.streams.len()).map(|si| if self.streams[si].own { 0 } else { self.keep_newest(si, 0, 1) }).sum();
                 self.notify(format!("Cleared {} lines", commas(n)), Severity::Info);
             }
             _ if choice == "pause" => {

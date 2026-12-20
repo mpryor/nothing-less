@@ -67,6 +67,9 @@ pub struct Stream {
     pub fits: Option<usize>,
     /// Its inputs were closed by nless (`:disconnect`, or at a limit).
     pub closed: Option<crate::limit::Closed>,
+    /// It has no input: nless writes its lines itself (`:prof`).  The
+    /// limits are on the inputs, and are not on it.
+    pub own: bool,
 }
 
 /// The tables one input is opened as, at most: what prints one after
@@ -262,6 +265,9 @@ pub struct Tab {
     /// Set while the lines are to be read again as more of them come
     /// ([`Reread`]).
     pub redetect: Option<Reread>,
+    /// The tab of nless's own feed (`:prof`): it is drawn as bars, and
+    /// not as a table, unless the table is asked for.
+    pub panel: bool,
     /// The lines as they came, for a tab on JSON objects joined from them.
     pub origin: Option<Box<crate::joined::Origin>>,
 }
@@ -305,6 +311,7 @@ impl Tab {
             unparsed_of: None,
             skip: None,
             redetect: None,
+            panel: false,
             origin: None,
         }
     }
@@ -607,6 +614,9 @@ pub struct App {
     /// the memory, and whether there are more to take at once.
     pub unfit: u64,
     pub behind: bool,
+    /// The feed of what nless holds and does, while its tab is open
+    /// (`:prof`).
+    pub prof: Option<crate::prof::Prof>,
 }
 
 impl App {
@@ -636,6 +646,7 @@ impl App {
             gate,
             unfit: 0,
             behind: false,
+            prof: None,
             groups: vec![],
             cur_group: 0,
             streams: vec![],
@@ -694,6 +705,7 @@ impl App {
             tables_at: vec![],
             fits: None,
             closed: None,
+            own: false,
         });
         self.streams.len() - 1
     }
@@ -838,7 +850,7 @@ impl App {
         self.cur_group = self.groups.len() - 1;
     }
 
-    fn add_group(&mut self, name: String, stream: usize, cli: bool) {
+    pub(crate) fn add_group(&mut self, name: String, stream: usize, cli: bool) {
         let id = self.next_gid;
         self.next_gid += 1;
         let pane = self.next_pane;
@@ -983,6 +995,10 @@ impl App {
         }
         self.unfit += taken;
         self.behind = most.is_some_and(|m| taken >= m / 2);
+        if let Some(p) = &mut self.prof {
+            p.lines += n;
+            p.bytes += taken;
+        }
         if blocked != self.full {
             self.full = blocked;
             self.dirty = true;
@@ -2061,7 +2077,11 @@ impl App {
             // (lines that wait under a limit on the memory are taken at
             // once: their reader reads no further until they are)
             let wait = Duration::from_millis(if self.behind { 1 } else { 30 });
-            if event::poll(wait)? {
+            let keys = event::poll(wait)?;
+            // (what the turn takes from here is work, and is timed for `:prof`)
+            let turn = Instant::now();
+            let mut drew = Duration::ZERO;
+            if keys {
                 loop {
                     let ev = event::read()?;
                     self.on_event(ev);
@@ -2083,6 +2103,7 @@ impl App {
             if last_memory.elapsed() >= Duration::from_secs(1) {
                 last_memory = Instant::now();
                 self.check_memory();
+                self.prof_tick(Instant::now());
             }
             // (what fits a limit on the memory is worked out more often:
             // a file is read at a hundred megabytes in that second)
@@ -2127,12 +2148,17 @@ impl App {
                         search_wait = true;
                     }
                 }
+                let before = Instant::now();
                 term.draw(|f| crate::ui::draw(f, self)).map_err(|e| std::io::Error::other(e.to_string()))?;
+                drew = before.elapsed();
                 self.dirty = false;
                 last_draw = Instant::now();
                 if std::mem::take(&mut search_wait) {
                     self.dirty = true;
                 }
+            }
+            if let Some(p) = &mut self.prof {
+                p.turn(turn.elapsed(), drew);
             }
         }
         for s in self.streams.iter_mut() {

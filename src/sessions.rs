@@ -847,7 +847,11 @@ fn abspath(p: &str) -> String {
 }
 
 fn capture_session(app: &App, name: &str) -> Session {
-    let groups = (0..app.groups.len())
+    // (nless's own feed, `:prof`, is of this run: it is not saved)
+    let saved: Vec<usize> = (0..app.groups.len()).filter(|&gi| !app.streams[app.groups[gi].stream].own).collect();
+    let current = saved.iter().position(|&gi| gi == app.cur_group).unwrap_or(0);
+    let groups = saved
+        .into_iter()
         .map(|gi| {
             let g = &app.groups[gi];
             // the tabs of the tables under the first are not saved, nor
@@ -872,7 +876,7 @@ fn capture_session(app: &App, name: &str) -> Session {
             }
         })
         .collect();
-    Session::new(name.to_string(), groups, app.cur_group as i64)
+    Session::new(name.to_string(), groups, current as i64)
 }
 
 /// `capture_view_state`: no cursor, no tab name.

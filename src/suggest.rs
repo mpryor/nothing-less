@@ -1068,9 +1068,9 @@ impl Provider for FilePathProvider {
 // ---------------------------------------------------------------------------
 
 /// Ex-mode command names, in dropdown order.
-pub const EX_COMMANDS: [&str; 38] = [
+pub const EX_COMMANDS: [&str; 39] = [
     "sort", "filter", "f", "exclude", "e", "where", "let", "agg", "bucket", "s/", "type", "clear",
-    "cols", "w", "write", "recipe", "o", "open", "q", "q!", "limit", "drop", "pause", "resume", "disconnect", "memory",
+    "cols", "w", "write", "recipe", "o", "open", "q", "q!", "limit", "drop", "pause", "resume", "disconnect", "memory", "prof",
     "delim", "delimiter", "set theme", "set keymap", "set max-lines", "set max-memory", "set at-limit", "mark", "marks", "delmark",
     "delmarks!", "help",
 ];
@@ -1108,6 +1108,7 @@ pub fn ex_description(item: &str) -> Option<&'static str> {
         "resume" => "read the inputs again",
         "disconnect" => "close this tab's input for good: its writer is let go, what was read stays",
         "memory" => "what nless holds in memory, and what is left",
+        "prof" => "a tab of bars: nless's own memory, speed and work, a reading a second (:prof table for the readings as rows)",
         "mark" => "set mark at current row (e.g. :mark a)",
         "marks" => "list all marks in current buffer",
         "delmark" => "delete mark(s) (e.g. :delmark a or :delmark abc)",

@@ -49,6 +49,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("disconnect", "disconnect"),
     ("memory", "memory"),
     ("mem", "memory"),
+    ("prof", "prof"),
+    ("profile", "prof"),
     ("help", "help"),
     ("clear", "clear"),
     ("reset", "clear"),
@@ -439,6 +441,10 @@ fn dispatch(app: &mut App, text: &str) -> bool {
         "disconnect" => {
             use crate::limit::Disconnected;
             let Some(s) = app.cur_tab().map(|t| app.input_stream(t.stream)) else { return true };
+            if app.streams[s].own {
+                app.notify("This tab has no input: nless writes it.  q closes it", Severity::Info);
+                return true;
+            }
             let did = app.disconnect(s, false);
             app.notify(
                 match did {
@@ -454,6 +460,14 @@ fn dispatch(app: &mut App, text: &str) -> bool {
             app.check_memory();
             let report = app.memory_report();
             app.notify_titled("Memory", report, Severity::Info, 20.0);
+            true
+        }
+        "prof" => {
+            match args.trim() {
+                "" | "bars" => app.open_prof(false),
+                "table" | "rows" => app.open_prof(true),
+                other => app.notify(format!("Unknown: {other}. Use :prof, or :prof table for the readings as rows"), Severity::Error),
+            }
             true
         }
         "help" => {
