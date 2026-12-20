@@ -66,6 +66,7 @@ fn context(app: &App) -> ExContext {
         ..Default::default()
     };
     if let Some(t) = app.cur_tab() {
+        ctx.marks = t.marks.iter().map(|(c, r)| (*c, *r)).collect();
         if let Some(b) = t.buf.as_ref() {
             let d = app.data_of(t);
             ctx.columns = b.columns.iter().map(|c| ColumnInfo { name: c.name.clone(), hidden: c.hidden }).collect();

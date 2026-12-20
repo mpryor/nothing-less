@@ -452,7 +452,16 @@ In the help screen, `/` searches the keybindings or the ex-mode commands. The wo
 
 ## Ex Mode
 
-Press `:` to open the ex-mode command prompt. Ex mode supports the following commands:
+Press `:` to open the ex-mode command prompt. It suggests commands as you type, and once a command is typed it helps with what the command takes:
+
+- **The suggestions are the command's arguments**: columns, then what goes with a column (`asc` or `desc` for `:sort`, the column's values for `:filter` and `:exclude`, a type for `:type`), sizes and what to do at the limit for `:limit`, the delimiters for `:delim`, files for `:w`, `:o` and `:recipe`, the marks there are for `:delmark`, and the settings and their values for `:set`. A suggestion that needs it says what it does beside it (`limit 500mb pause — at the limit, stop reading: nothing is dropped`).
+- **A line above the suggestions shows how the command is written**, with the argument you are typing in bold and what it is beside it: `sort <column> [asc|desc]  the column to sort by`. A command with nothing to suggest (`:mark`, `:s/…/…/`) shows the line alone, and a command that takes nothing says so.
+- **`:where` and `:let` are completed a piece at a time**: a column or a function, then a comparison, then the values of the column being compared (a number bare, text in quotes), then `&&` or `||` to go on.
+- The values suggested are those of the first 2,000 rows shown, so a value further down may be missing from the list. Typing it works all the same.
+
+`Tab` and `Shift+Tab` go through the suggestions, `Enter` on a highlighted one runs it, and `Esc` puts the list and the line away (a second `Esc` closes the prompt).
+
+Ex mode supports the following commands:
 
 | Command | Alias | Action |
 |---------|-------|--------|

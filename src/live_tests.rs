@@ -2734,4 +2734,68 @@ mod limits {
         tick(&mut l);
         assert_eq!((l.app.groups.len(), l.app.cur_group, prof(&l).1.len()), (2, 1, 1));
     }
+
+    /// What is typed after `:` so far.
+    fn typed(l: &Live) -> String {
+        l.app.prompt.as_ref().expect("no prompt is open").input.text().to_string()
+    }
+
+    #[test]
+    fn the_prompt_of_ex_mode_helps_with_the_arguments_of_a_command() {
+        let mut l = fed(&[], 30);
+        ex(&mut l, "mark a");
+
+        // the usage is over the suggestions, which are the columns
+        press(&mut l, ": s o r t space");
+        let (rows, _) = drawn(&mut l, 100);
+        assert!(rows.iter().any(|r| r.contains("─ sort <column> [asc|desc]  the column to sort by ─")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("sort id")), "{rows:#?}");
+        // a column taken, then an order with what it means beside it
+        press(&mut l, "tab tab tab space");
+        assert_eq!(typed(&l), "sort n ");
+        let (rows, _) = drawn(&mut l, 100);
+        assert!(rows.iter().any(|r| r.contains("sort n desc") && r.contains("largest first")), "{rows:#?}");
+        press(&mut l, "d down enter");
+        assert!(l.app.prompt.is_none());
+        let n: Vec<usize> = l.rows(0).iter().map(|r| r[2].parse().unwrap()).collect();
+        assert_eq!(n.len(), 30);
+        assert!(n.windows(2).all(|w| w[0] >= w[1]), "{n:?}");
+
+        // taking a suggestion keeps the command it belongs to
+        press(&mut l, ": d e l i m space r tab");
+        assert_eq!(typed(&l), "delim raw");
+        press(&mut l, "escape escape");
+        assert!(l.app.prompt.is_none());
+
+        // the marks of this tab are the ones offered for deleting
+        press(&mut l, ": d e l m a r k space");
+        assert_eq!(l.app.prompt.as_ref().unwrap().input.items(), ["delmark a"]);
+        press(&mut l, "down enter");
+        assert!(l.app.cur_tab().unwrap().marks.is_empty());
+
+        // a command with nothing to suggest still says how it is written,
+        // on one row, and the table keeps the rest of the screen
+        press(&mut l, ": m a r k space");
+        let (rows, _) = drawn(&mut l, 100);
+        let at = rows.iter().position(|r| r.contains("── mark <a-z>  a letter to name the cursor's row")).expect("no hint row");
+        assert!(rows[at + 1].starts_with('▊'), "{:?}", rows[at + 1]);
+        assert!(!rows[at - 1].contains('┌') && !rows[at - 1].contains('└'), "{:?}", rows[at - 1]);
+        press(&mut l, "escape");
+        assert!(l.app.prompt.is_none());
+
+        // a condition, a piece at a time: column, comparison, a value of that column
+        press(&mut l, ": w h e r e space n a tab space");
+        assert_eq!(typed(&l), "where name ");
+        press(&mut l, "tab");
+        assert_eq!(typed(&l), "where name == ");
+        // Tab took a suggestion without asking again; a key typed asks
+        press(&mut l, "' b");
+        assert_eq!(l.app.prompt.as_ref().unwrap().input.items(), ["where name == 'b'"]);
+        press(&mut l, "down enter");
+        assert!(l.app.prompt.is_none());
+        // the rows that pass are a tab of their own
+        let names: Vec<String> = l.rows(1).iter().map(|r| r[1].clone()).collect();
+        assert_eq!(names.len(), 20);
+        assert!(names.iter().all(|v| v == "b"));
+    }
 }
