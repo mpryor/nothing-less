@@ -331,7 +331,7 @@ A recipe describes one view built from one input. `:recipe` refuses, and lists w
 
 ## Memory
 
-nless keeps every line it reads, so a stream that never ends (`kubectl get events -w`, `tail -f`) takes more memory the longer it runs. Nothing is dropped unless you say so. A limit holds nless to a number of lines or an amount of memory, and at the limit either the oldest lines go as new ones come (`drop`, as it is unless you say) or reading stops and every line read is kept (`pause`).
+nless keeps every line it reads, so a stream that never ends (`kubectl get events -w`, `tail -f`) takes more memory the longer it runs. Nothing is dropped unless you say so. A limit holds nless to a number of lines or an amount of memory, and at the limit either the oldest lines go as new ones come (`drop`, as it is unless you say) or reading stops and every line read is kept (`pause`), or the input is closed for good with what was read up to there (`disconnect`).
 
 | Command | Action |
 |---------|--------|
@@ -340,9 +340,11 @@ nless keeps every line it reads, so a stream that never ends (`kubectl get event
 | `:limit <size>` | Keep nless to about that much memory, in this run (`500mb`, `2gb`): the newest lines that fit are kept. A size ends in `mb` or `gb`; a number alone is a number of lines. `:limit` alone shows the limits, and `:limit off` takes both off |
 | `:set max-memory <size\|off>` | The same, saved to the config for every run. `--max-memory 500mb` sets it for one run and goes before the saved limit; `--max-memory 0` turns the saved limit off for a run |
 | `:limit <N\|size> pause` | Set the limit, and stop reading when it is reached: no line is dropped (`:limit 100k pause`, `:limit 500mb pause`). `:limit pause` alone changes what the limits already set do, and `:limit drop` lets the oldest lines go again |
-| `:set at-limit <drop\|pause>` | The same choice, saved to the config for every run. `--at-limit pause` sets it for one run and goes before the saved one |
+| `:limit <N\|size> disconnect` | Set the limit, and close the input when it is reached: the lines up to it are kept and the writer is let go (`:limit 100k disconnect`). `:limit disconnect` alone changes what the limits already set do |
+| `:set at-limit <drop\|pause\|disconnect>` | The same choice, saved to the config for every run. `--at-limit pause` sets it for one run and goes before the saved one |
 | `:drop` | Drop the rows read so far. The columns stay, and what arrives from now on is shown |
 | `:pause` / `:resume` | Stop and start reading the inputs. Nothing is lost while paused: a pipe's writer waits |
+| `:disconnect` | Close this tab's input for good. What was read stays, and the writer is let go, where `:pause` keeps it waiting. It cannot be connected again |
 | `:memory` | Show how much memory nless holds, how much is left, what takes it (lines, columns, views), how fast it grows and how long that leaves |
 
 **Dropped lines are counted, and are in no other count.** The status bar shows `Dropped: 12,400 oldest lines (limit 100,000)` from the first line that goes, and says `setting` or `--max-lines` when the limit was not typed in this run. Every buffer of the input loses the same rows: filters, pivots, sorted views and `~`. Counts, aggregates and [row accounting](#row-accounting) cover the lines that are held, and row accounting says how many were dropped. A header stays. With a large limit the lines go an eighth of the limit at a time, so a little more than N can be held.
@@ -362,6 +364,16 @@ nless keeps every line it reads, so a stream that never ends (`kubectl get event
 - `:limit drop` changes the limit to one that lets the oldest lines go
 
 A header is not counted in the lines. Under a memory limit reading stops at the number of lines nless has worked out will fit, a little under the limit (in our runs a `200mb` limit stopped a CSV stream at 194 MB, and a `500mb` limit typed with 250 MB already held at 480 MB). When one input is full every input waits. A limit set under what is already held drops nothing either: reading waits until you make room.
+
+**`:disconnect` lets the writer go.** A paused input keeps its writer: the program at the other end of the pipe sits in a write until you `:resume`, holding whatever it holds (a connection, a lock, a place in a queue). `:disconnect` closes the input: nless stops reading it and closes its end of the pipe, and the rows read so far stay to work with. The status bar shows `Disconnected (:disconnect)`, since the input did not end by itself and there may have been more.
+
+- A writer that is waiting to write, or writes again, gets a broken pipe at once, as it does from `head`. Most programs end on it. A writer that is quiet does not learn of it until it next writes: nless cannot tell another program to end
+- A command opened with `!` is told to end (SIGTERM), and killed if it has not two seconds on. In a pipeline (`a | b`) that is the shell that runs it: its programs end on the broken pipe when they next write
+- A file is no longer followed: what is added to it afterwards is not read (`Not followed (:disconnect)`)
+- Only the input of the current tab is closed, with every view of it; other inputs read on. A line that was cut short by the close is not shown
+- An input that was closed cannot be read again in the same run, and `:resume` does not bring it back
+
+**A limit that disconnects** (`--at-limit disconnect`, `:limit 100k disconnect`) reads up to the limit as one that pauses does, and then closes the input in place of waiting: you keep the first N lines, as from `head -n`, and the writer is not left blocked. Only the input that is full is closed. The reader is always a little ahead of the limit (a few megabytes); the lines it had read past it are not kept, and the status bar counts them: `Disconnected at the limit (100,000), 1,442 lines read after it not kept`. Under a memory limit the input is closed when it has been full for a second, since the number of lines that fit is worked out again with each reading.
 
 **nless watches its own memory** once a second, against what the machine (or the container's memory limit) has left:
 
@@ -424,13 +436,15 @@ Press `:` to open the ex-mode command prompt. Ex mode supports the following com
 | `set keymap <name>` | | Switch keymap |
 | `set max-lines <N\|off>` | | Keep only the newest N lines of each input, in every run (see [Memory](#memory)) |
 | `set max-memory <size\|off>` | | Keep nless to about that much memory, in every run (see [Memory](#memory)) |
-| `set at-limit <drop\|pause>` | | What a full limit does, in every run: the oldest lines go, or reading stops |
+| `set at-limit <drop\|pause\|disconnect>` | | What a full limit does, in every run: the oldest lines go, reading waits, or the input is closed |
 | `limit <N\|off>` | | Keep only the newest N lines of each input, in this run |
 | `limit <size>` | | Keep the newest lines that fit that much memory (`500mb`, `2gb`), in this run |
 | `limit <N\|size> pause` | | Stop reading at the limit and drop no line; `limit drop` lets the oldest go again |
+| `limit <N\|size> disconnect` | | Close the input at the limit and keep what was read up to it |
 | `drop` | | Drop the rows read so far; the stream goes on |
 | `pause` | | Stop reading the inputs; nothing is lost |
 | `resume` | | Read the inputs again |
+| `disconnect` | | Close this tab's input for good: its writer is let go, what was read stays |
 | `memory` | `mem` | Show the memory nless holds and what is left |
 | `delim <d>` | `delimiter` | Change delimiter |
 | `header` | | Read the first line as the header |

@@ -69,7 +69,7 @@ Once data is loaded, press `?` to view all keybindings.
 | `--tail` | | Start in tail mode (cursor follows new data) |
 | `--max-lines` | | Keep only the newest N lines of each input (`100000`, `100k`, `2m`), for a stream that never ends; the status bar counts the lines dropped. `0` turns a saved limit off for this run. See [Memory](keybindings.md#memory) |
 | `--max-memory` | | Keep nless to about this much memory (`500mb`, `2gb`): the oldest lines are dropped as new ones come, as many as it takes. `0` turns a saved limit off for this run. See [Memory](keybindings.md#memory) |
-| `--at-limit` | | What a full limit does: `drop` lets the oldest lines go (as it is without the flag), `pause` stops reading there and drops none. See [Memory](keybindings.md#memory) |
+| `--at-limit` | | What a full limit does: `drop` lets the oldest lines go (as it is without the flag), `pause` stops reading there and drops none, `disconnect` closes the input there, so that its writer is not left waiting. See [Memory](keybindings.md#memory) |
 | `--time-window` | `-w` | Show only rows within a time window (e.g. `5m`, `1h`, `30s`). Append `+` for rolling (e.g. `5m+`). Prefix with column name to filter by parsed timestamps (e.g. `timestamp 5m`) |
 | `--format-timestamp` | `-F` | Convert a timestamp column's format: `colname -> format` (e.g. `timestamp -> relative`, `ts -> epoch`, `ts -> UTC>US/Eastern %H:%M:%S`) |
 | `--columns` | `-c` | Regex to filter visible columns on startup (e.g. `name\|status`) |

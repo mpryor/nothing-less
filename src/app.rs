@@ -65,6 +65,8 @@ pub struct Stream {
     /// The newest lines that fit the limit on the memory, as last worked
     /// out ([`App::fit_memory`]).
     pub fits: Option<usize>,
+    /// Its inputs were closed by nless (`:disconnect`, or at a limit).
+    pub closed: Option<crate::limit::Closed>,
 }
 
 /// The tables one input is opened as, at most: what prints one after
@@ -586,6 +588,14 @@ pub struct App {
     pub full: bool,
     /// That was said.
     pub full_told: bool,
+    /// Since when, where the input is closed at the limit
+    /// ([`App::close_full`]).
+    pub full_since: Option<Instant>,
+    /// Inputs that nless closed ([`App::disconnect`]), and those that
+    /// have said they ended (a file that is followed says so at its end,
+    /// and is read on).
+    pub closed: std::collections::HashSet<usize>,
+    pub ended: std::collections::HashSet<usize>,
     /// What nless holds against what the machine has left.
     pub memory: crate::memory::Monitor,
     /// The user is to be asked what to do about the memory, once nothing
@@ -618,6 +628,9 @@ impl App {
             stalled: Default::default(),
             full: false,
             full_told: false,
+            full_since: None,
+            closed: Default::default(),
+            ended: Default::default(),
             memory: Default::default(),
             memory_ask: false,
             gate,
@@ -680,6 +693,7 @@ impl App {
             input: None,
             tables_at: vec![],
             fits: None,
+            closed: None,
         });
         self.streams.len() - 1
     }
@@ -793,7 +807,7 @@ impl App {
     }
 
     /// The stream that reads the input behind `s`.
-    fn input_stream(&self, s: usize) -> usize {
+    pub fn input_stream(&self, s: usize) -> usize {
         self.streams[s].input.unwrap_or(s)
     }
 
@@ -858,7 +872,8 @@ impl App {
         // A stream that is full takes no more: its lines wait, and what
         // comes after them from the inputs waits behind them.
         let mut blocked = false;
-        loop {
+        'frame: loop {
+          loop {
             let ev = if !blocked && let Some(ev) = self.stalled.pop_front() {
                 ev
             } else if let Ok(ev) = self.rx.try_recv() {
@@ -877,17 +892,30 @@ impl App {
                 Event::Lines { source, lines, at } => {
                     let (s, si) = self.inputs[source];
                     let fit = self.room_left(s).map_or(lines.len(), |room| room.min(lines.len()));
-                    if fit < lines.len() {
+                    // An input that was closed at the limit had read a
+                    // little past it: those lines are not kept, and are
+                    // counted (`Closed::past`).
+                    let cut = fit < lines.len() && self.at_limit == crate::limit::AtLimit::Close && self.closed.contains(&source);
+                    if cut {
+                        if let Some(c) = &mut self.streams[s].closed {
+                            c.past += lines.len() - fit;
+                        }
+                        self.dirty = true;
+                    } else if fit < lines.len() {
                         blocked = true;
                     }
                     if fit == 0 && !lines.is_empty() {
-                        self.stalled.push_front(Event::Lines { source, lines, at });
+                        if cut {
+                            self.gate.took(lines.text().len());
+                        } else {
+                            self.stalled.push_front(Event::Lines { source, lines, at });
+                        }
                         continue;
                     }
                     any = true;
                     // (the readers are told of the lines that were taken:
                     // the ones that wait here are waiting still)
-                    let bytes = if fit == lines.len() { lines.text().len() } else { lines.starts()[fit] };
+                    let bytes = if fit == lines.len() || cut { lines.text().len() } else { lines.starts()[fit] };
                     self.gate.took(bytes);
                     taken += bytes as u64;
                     let st = &mut self.streams[s];
@@ -895,6 +923,8 @@ impl App {
                     st.arrived += fit;
                     if fit == lines.len() {
                         st.data.lines.append(&lines, at, si);
+                    } else if cut {
+                        st.data.lines.extend(lines.iter().take(fit), at, si);
                     } else {
                         st.data.lines.extend(lines.iter().take(fit), at, si);
                         let mut rest = input::Block::default();
@@ -910,6 +940,7 @@ impl App {
                 }
                 Event::Done { source, error } => {
                     let (s, _) = self.inputs[source];
+                    self.ended.insert(source);
                     let st = &mut self.streams[s];
                     st.open = st.open.saturating_sub(1);
                     if st.open == 0 {
@@ -941,6 +972,14 @@ impl App {
             if n > 2_000_000 || most.is_some_and(|m| taken >= m) {
                 break;
             }
+          }
+          // (where the input is closed at the limit, it is closed here,
+          // and what came after the limit is taken off the queue)
+          if !self.close_full(blocked, Instant::now()) {
+              break 'frame;
+          }
+          blocked = false;
+          any = true;
         }
         self.unfit += taken;
         self.behind = most.is_some_and(|m| taken >= m / 2);

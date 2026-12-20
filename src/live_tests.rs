@@ -2075,6 +2075,131 @@ mod limits {
     }
 
     #[test]
+    fn an_input_that_is_disconnected_is_closed_and_what_was_read_stays() {
+        let mut l = fed(&[], 60);
+        assert!(!l.app.gate.is_closed(l.source) && !status(&l).contains("Disconnected"));
+        ex(&mut l, "disconnect");
+        assert!(l.app.gate.is_closed(l.source));
+        assert!(l.notices().iter().any(|n| n.contains("Disconnected: the input is closed")), "{:?}", l.notices());
+        assert!(status(&l).contains("Disconnected[/bold] (:disconnect)"), "{}", status(&l));
+        // the lines its reader had read whole come still, and then its end
+        l.feed(&csv(60, 70));
+        l.finish();
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..70).collect::<Vec<_>>(), 0));
+        let closed = l.app.streams[l.tab(0).stream].closed.unwrap();
+        assert_eq!((closed.at_limit, closed.past, closed.at, closed.files), (false, 0, 61, false));
+        assert!(l.app.streams[l.tab(0).stream].done && !l.app.reading());
+        // a view of it is of the same input
+        ex(&mut l, "filter name a");
+        assert!(status(&l).contains("Disconnected[/bold] (:disconnect)"), "{}", status(&l));
+        ex(&mut l, "disconnect");
+        assert!(l.notices().iter().any(|n| n.contains("Nothing to disconnect: the input has ended")), "{:?}", l.notices());
+        reconciles(&l, 0);
+        // an input that ended by itself was not closed by nless
+        let mut l = fed(&[], 10);
+        l.finish();
+        ex(&mut l, "disconnect");
+        assert!(l.notices().iter().any(|n| n.contains("Nothing to disconnect")), "{:?}", l.notices());
+        assert!(!l.app.gate.is_closed(l.source) && l.app.streams[l.tab(0).stream].closed.is_none());
+        assert!(!status(&l).contains("Disconnected"), "{}", status(&l));
+    }
+
+    #[test]
+    fn an_input_can_be_closed_at_the_limit_and_the_lines_up_to_it_are_kept() {
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "disconnect"], 60);
+        assert!(status(&l).contains("Limit[/bold]: the input is closed at 100 lines, --max-lines"), "{}", status(&l));
+        assert!(!l.app.gate.is_closed(l.source));
+        // more than fit: the first of them are taken, to the line, and
+        // the input is closed for the rest
+        l.feed(&csv(60, 250));
+        assert_eq!((ids(&l, 0), gone(&l)), ((0..100).collect::<Vec<_>>(), 0));
+        assert!(l.app.gate.is_closed(l.source) && !l.app.full && l.app.stalled.is_empty());
+        let closed = |l: &Live| l.app.streams[l.tab(0).stream].closed.unwrap();
+        assert_eq!((closed(&l).at_limit, closed(&l).past), (true, 150));
+        assert!(
+            status(&l).contains("Disconnected[/bold] at the limit (100, --max-lines), 150 lines read after it not kept"),
+            "{}",
+            status(&l)
+        );
+        assert_eq!(titles(&l).iter().filter(|t| *t == "Disconnected at the limit").count(), 1, "{:?}", titles(&l));
+        assert!(!titles(&l).iter().any(|t| t.contains("reading waits")), "{:?}", titles(&l));
+        assert!(l.notices().iter().any(|n| n.contains("The 101 lines read up to it are kept")), "{:?}", l.notices());
+        // what its reader had read by then is counted and not kept, and
+        // its end is not held back
+        l.feed(&csv(250, 260));
+        l.finish();
+        assert_eq!((l.rows(0).len(), closed(&l).past, gone(&l)), (100, 160, 0));
+        assert!(l.app.streams[l.tab(0).stream].done && l.app.stalled.is_empty() && !l.app.full);
+        assert_eq!(titles(&l).iter().filter(|t| *t == "Disconnected at the limit").count(), 1);
+        ex(&mut l, "limit");
+        assert!(l.notices().iter().any(|n| n.contains("the input is closed at 100 lines of each input")), "{:?}", l.notices());
+        reconciles(&l, 0);
+    }
+
+    #[test]
+    fn a_limit_can_be_set_to_disconnect_in_a_run_and_saved() {
+        use crate::limit::AtLimit;
+        // lines that waited at a limit that pauses are not kept when it
+        // is one that closes: they are past it
+        let mut l = fed(&["--max-lines", "100", "--at-limit", "pause"], 300);
+        l.turn();
+        assert_eq!((l.rows(0).len(), l.app.full), (100, true));
+        ex(&mut l, "limit 150 disconnect");
+        assert_eq!(l.app.at_limit, AtLimit::Close);
+        assert!(l.notices().iter().any(|n| n.contains("The input is disconnected at 150 lines of each input")), "{:?}", l.notices());
+        assert_eq!((ids(&l, 0), gone(&l), l.app.full), ((0..150).collect::<Vec<_>>(), 0, false));
+        assert!(l.app.gate.is_closed(l.source));
+        assert_eq!(l.app.streams[l.tab(0).stream].closed.map(|c| (c.at_limit, c.past)), Some((true, 150)));
+        // saved, for the runs to come
+        let mut l = fed(&["--max-lines", "100"], 50);
+        ex(&mut l, "set at-limit disconnect");
+        assert_eq!((crate::config::Config::load().at_limit.as_str(), l.app.at_limit), ("disconnect", AtLimit::Close));
+        assert_eq!(App::new(options(&[]), false).at_limit, AtLimit::Close);
+        assert_eq!(App::new(options(&["--at-limit", "pause"]), false).at_limit, AtLimit::Pause);
+        l.feed(&csv(50, 120));
+        assert_eq!((l.rows(0).len(), gone(&l)), (100, 0));
+        assert!(l.app.gate.is_closed(l.source));
+        // with no limit there is nothing to close an input at
+        let mut l = fed(&["--at-limit", "disconnect"], 500);
+        l.feed(&csv(500, 5000));
+        assert_eq!((l.rows(0).len(), gone(&l)), (5000, 0));
+        assert!(!l.app.gate.is_closed(l.source) && !status(&l).contains("Limit"), "{}", status(&l));
+    }
+
+    #[test]
+    fn under_a_limit_on_the_memory_an_input_is_closed_once_it_has_been_full_a_while() {
+        let mut l = fed(&["--at-limit", "disconnect"], 9_000);
+        let (used, limit) = room_for(&l, 1.0);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        let fit = fits(&l);
+        assert!((10_000..=10_300).contains(&fit), "{fit}");
+        for batch in 0..5 {
+            l.feed(&csv(9_000 + batch * 1_000, 10_000 + batch * 1_000));
+        }
+        // full, and waiting: what fits is worked out again with each
+        // reading, and the first is not what the input is closed for
+        assert_eq!((held(&l), gone(&l)), (fit + 1, 0));
+        assert!(l.app.full && !l.app.gate.is_closed(l.source) && l.app.full_since.is_some());
+        assert!(!titles(&l).iter().any(|t| t.contains("reading waits")), "{:?}", titles(&l));
+        // a reading that finds more room lets more in
+        let (used, limit) = room_for(&l, 1.1);
+        l.app.set_memory_limit(Some(limit));
+        l.app.fit_memory(used);
+        l.turn();
+        let fit = fits(&l);
+        assert_eq!((held(&l), l.app.full, l.app.gate.is_closed(l.source)), (fit + 1, true, false));
+        // and when it has been full for a second the input is closed
+        l.app.full_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        l.turn();
+        assert!(l.app.gate.is_closed(l.source) && !l.app.full && l.app.stalled.is_empty());
+        assert_eq!((held(&l), gone(&l)), (fit + 1, 0));
+        assert_eq!(l.app.streams[l.tab(0).stream].closed.map(|c| (c.at_limit, c.past)), Some((true, 14_000 - fit)));
+        assert!(status(&l).contains("Disconnected[/bold] at the limit ("), "{}", status(&l));
+        reconciles(&l, 0);
+    }
+
+    #[test]
     fn without_a_limit_nothing_waits_whatever_is_done_at_one() {
         let mut l = fed(&["--at-limit", "pause"], 500);
         l.feed(&csv(500, 5000));

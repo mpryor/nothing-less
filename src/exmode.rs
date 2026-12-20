@@ -46,6 +46,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("drop", "drop"),
     ("pause", "pause"),
     ("resume", "resume"),
+    ("disconnect", "disconnect"),
     ("memory", "memory"),
     ("mem", "memory"),
     ("help", "help"),
@@ -106,9 +107,10 @@ pub fn submit(app: &mut App, value: &str) {
     }
 }
 
-/// `:limit <N|size|off> [drop|pause]`: keep only the newest N lines of
-/// each input, or the newest that fit in that much memory, in this run;
-/// with `pause`, stop reading there and drop none.
+/// `:limit <N|size|off> [drop|pause|disconnect]`: keep only the newest N
+/// lines of each input, or the newest that fit in that much memory, in
+/// this run; with `pause`, stop reading there and drop none; with
+/// `disconnect`, close the input there.
 fn cmd_limit(app: &mut App, args: &str) -> bool {
     use crate::limit::{Asked, AtLimit, Limit, LimitFrom, MemoryLimit, parse_limit, split_at_limit};
     let (args, at) = split_at_limit(args);
@@ -120,6 +122,7 @@ fn cmd_limit(app: &mut App, args: &str) -> bool {
         let none = if app.limit.is_none() && app.memory_limit.is_none() { " (no limit is set: :limit 100k, :limit 500mb)" } else { "" };
         let msg = match (at, app.lines_gone() - before) {
             (AtLimit::Pause, _) => format!("At a limit reading pauses and no line is dropped{none}"),
+            (AtLimit::Close, _) => format!("At a limit the input is disconnected: its writer is let go, and the lines up to it are kept{none}"),
             (AtLimit::Drop, 0) => format!("At a limit the oldest lines go as new ones come{none}"),
             (AtLimit::Drop, n) => format!("At a limit the oldest lines go as new ones come; dropped {} older lines", commas(n)),
         };
@@ -144,7 +147,12 @@ fn cmd_limit(app: &mut App, args: &str) -> bool {
     if let (Ok(_), Some(at)) = (&asked, at) {
         app.set_at_limit(at);
     }
-    let pause = app.at_limit == AtLimit::Pause;
+    // (what is said in place of the lines that went, where none do)
+    let holds = match app.at_limit {
+        AtLimit::Drop => None,
+        AtLimit::Pause => Some(("Reading pauses", "no line is dropped (:limit drop keeps the newest instead)")),
+        AtLimit::Close => Some(("The input is disconnected", "the lines up to it are kept, and its writer is let go (:limit pause waits instead)")),
+    };
     match asked {
         Err(e) => {
             app.notify(e, Severity::Error);
@@ -158,8 +166,8 @@ fn cmd_limit(app: &mut App, args: &str) -> bool {
         }
         Ok(Asked::Lines(n)) => {
             app.set_limit(Some(Limit { lines: n, from: LimitFrom::Command }));
-            if pause {
-                app.notify(format!("Reading pauses at {} lines of each input: no line is dropped (:limit drop keeps the newest instead)", commas(n)), Severity::Info);
+            if let Some((what, then)) = holds {
+                app.notify(format!("{what} at {} lines of each input: {then}", commas(n)), Severity::Info);
             } else {
                 app.notify(format!("Keeping the newest {} lines of each input{}", commas(n), dropped(app)), Severity::Info);
             }
@@ -173,8 +181,8 @@ fn cmd_limit(app: &mut App, args: &str) -> bool {
                 return false;
             }
             let size = crate::memory::size(bytes);
-            if pause {
-                app.notify(format!("Reading pauses when nless holds about {size}: no line is dropped (:limit drop keeps the newest instead)"), Severity::Info);
+            if let Some((what, then)) = holds {
+                app.notify(format!("{what} when nless holds about {size}: {then}"), Severity::Info);
             } else {
                 app.notify(format!("Keeping nless to about {size}: the oldest lines go as new ones come{}", dropped(app)), Severity::Info);
             }
@@ -217,21 +225,22 @@ fn save_max_memory(app: &mut App, value: &str) -> bool {
     }
 }
 
-/// `:set at-limit <drop|pause>`: what is done at a limit, saved for the
-/// runs to come.
+/// `:set at-limit <drop|pause|disconnect>`: what is done at a limit,
+/// saved for the runs to come.
 fn save_at_limit(app: &mut App, value: &str) -> bool {
     use crate::limit::AtLimit;
     let Some(at) = AtLimit::parse(value) else {
-        app.notify(format!("Not a way to keep a limit: {} (drop: the oldest lines go; pause: reading stops)", value.trim()), Severity::Error);
+        app.notify(format!("Not a way to keep a limit: {} (drop: the oldest lines go; pause: reading waits; disconnect: the input is closed)", value.trim()), Severity::Error);
         return false;
     };
     app.set_at_limit(at);
     // (`drop` is how it is with nothing saved)
-    app.config.at_limit = if at == AtLimit::Pause { at.name().to_string() } else { String::new() };
+    app.config.at_limit = if at.holds() { at.name().to_string() } else { String::new() };
     let _ = app.config.save();
     app.notify(
         match at {
             AtLimit::Pause => "Saved at_limit: reading pauses at a limit and no line is dropped",
+            AtLimit::Close => "Saved at_limit: the input is disconnected at a limit, and the lines up to it are kept",
             AtLimit::Drop => "Saved at_limit: the oldest lines go at a limit",
         },
         Severity::Info,
@@ -389,7 +398,7 @@ fn dispatch(app: &mut App, text: &str) -> bool {
         "set" => {
             let parts: Vec<&str> = args.splitn(2, char::is_whitespace).filter(|s| !s.is_empty()).collect();
             if parts.len() < 2 {
-                app.notify("Usage: set theme <name> | set keymap <name> | set max-lines <N|off> | set max-memory <size|off> | set at-limit <drop|pause>", Severity::Error);
+                app.notify("Usage: set theme <name> | set keymap <name> | set max-lines <N|off> | set max-memory <size|off> | set at-limit <drop|pause|disconnect>", Severity::Error);
                 return true;
             }
             let val = parts[1].trim();
@@ -425,6 +434,20 @@ fn dispatch(app: &mut App, text: &str) -> bool {
                 app.set_paused(pause);
                 app.notify(if pause { "Reading is paused; the input waits (:resume reads on)" } else { "Reading again" }, Severity::Info);
             }
+            true
+        }
+        "disconnect" => {
+            use crate::limit::Disconnected;
+            let Some(s) = app.cur_tab().map(|t| app.input_stream(t.stream)) else { return true };
+            let did = app.disconnect(s, false);
+            app.notify(
+                match did {
+                    Disconnected::Closed => "Disconnected: the input is closed and its writer let go.  What was read stays; nothing more is read",
+                    Disconnected::Unfollowed => "The file is no longer followed.  What was read stays",
+                    Disconnected::Ended => "Nothing to disconnect: the input has ended",
+                },
+                Severity::Info,
+            );
             true
         }
         "memory" => {

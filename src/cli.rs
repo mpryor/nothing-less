@@ -53,8 +53,9 @@ pub struct Args {
     #[arg(long = "max-memory", value_name = "SIZE", value_parser = crate::limit::memory_flag)]
     pub max_memory: Option<u64>,
     /// What is done at a limit: drop the oldest lines (as it is with no
-    /// word said), or pause reading, so that no line is dropped
-    #[arg(long = "at-limit", value_name = "drop|pause", value_parser = crate::limit::at_limit_flag)]
+    /// word said), pause reading, so that no line is dropped, or
+    /// disconnect: close the input and keep what was read up to there
+    #[arg(long = "at-limit", value_name = "drop|pause|disconnect", value_parser = crate::limit::at_limit_flag)]
     pub at_limit: Option<crate::limit::AtLimit>,
     /// The first line names the columns, whatever it looks like
     #[arg(long, conflicts_with = "no_header")]

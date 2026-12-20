@@ -66,8 +66,9 @@ pub struct Config {
     /// Megabytes nless may hold in all; 0 is no limit (`:set max-memory`).
     #[serde(skip_serializing_if = "is_zero")]
     pub max_memory_mb: usize,
-    /// `pause`: reading stops at a limit and no line is dropped.  Empty
-    /// (and `drop`): the oldest lines go (`:set at-limit`).
+    /// `pause`: reading stops at a limit and no line is dropped.
+    /// `disconnect`: the input is closed there.  Empty (and `drop`): the
+    /// oldest lines go (`:set at-limit`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub at_limit: String,
 }

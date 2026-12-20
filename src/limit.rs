@@ -42,13 +42,17 @@ pub enum AtLimit {
     /// Reading stops: every line that was read is kept, and the input
     /// waits until there is room ([`App::room_left`]).
     Pause,
+    /// The input is closed ([`App::disconnect`]): every line read up to
+    /// the limit is kept, and the writer is let go.
+    Close,
 }
 
 impl AtLimit {
     pub fn parse(text: &str) -> Option<AtLimit> {
         match text.trim().to_lowercase().as_str() {
             "drop" | "roll" => Some(AtLimit::Drop),
-            "pause" | "stop" => Some(AtLimit::Pause),
+            "pause" => Some(AtLimit::Pause),
+            "disconnect" | "close" => Some(AtLimit::Close),
             _ => None,
         }
     }
@@ -57,13 +61,49 @@ impl AtLimit {
         match self {
             AtLimit::Drop => "drop",
             AtLimit::Pause => "pause",
+            AtLimit::Close => "disconnect",
         }
+    }
+
+    /// No line goes for the limit: the stream takes no more at it.
+    pub fn holds(self) -> bool {
+        self != AtLimit::Drop
     }
 }
 
+/// An input that was closed by nless (`:disconnect`, or at a limit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Closed {
+    /// For a limit, and not for `:disconnect`.
+    pub at_limit: bool,
+    /// Lines that had been read past the limit when the input was closed,
+    /// and are not kept.
+    pub past: usize,
+    /// The lines the stream held when it was closed.
+    pub at: usize,
+    /// Only files were closed: they are read to where they ended then,
+    /// and what is added to them is not.
+    pub files: bool,
+}
+
+/// What `:disconnect` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disconnected {
+    /// A pipe or a command was closed.
+    Closed,
+    /// Only files: they are no longer followed.
+    Unfollowed,
+    /// Nothing was open.
+    Ended,
+}
+
+/// How long a stream is full under a limit on the memory before its input
+/// is closed for it ([`App::close_full`]).
+const SETTLED: Duration = Duration::from_secs(1);
+
 /// `--at-limit`.
 pub fn at_limit_flag(text: &str) -> Result<AtLimit, String> {
-    AtLimit::parse(text).ok_or_else(|| format!("{}: drop (the oldest lines go) or pause (reading stops)", text.trim()))
+    AtLimit::parse(text).ok_or_else(|| format!("{}: drop (the oldest lines go), pause (reading waits) or disconnect (the input is closed)", text.trim()))
 }
 
 /// What a run starts with: the flag, else what is saved.
@@ -170,7 +210,7 @@ const ON_ITS_WAY: u64 = 16 << 20;
 pub fn may_wait(memory: Option<MemoryLimit>, lines: Option<Limit>, at: AtLimit) -> u64 {
     match (memory, lines, at) {
         (Some(m), ..) => frame(m.bytes),
-        (None, Some(_), AtLimit::Pause) => HELD_BACK,
+        (None, Some(_), AtLimit::Pause | AtLimit::Close) => HELD_BACK,
         (None, Some(_), AtLimit::Drop) => ON_ITS_WAY,
         _ => 0,
     }
@@ -439,7 +479,7 @@ impl App {
     /// much in it is cut in steps of an eighth of the limit: moving all of
     /// it down for every frame would cost more than the lines are worth.
     pub fn apply_limit(&mut self, si: usize) -> usize {
-        if self.at_limit == AtLimit::Pause {
+        if self.at_limit.holds() {
             return 0;
         }
         let Some(keep) = self.kept(si) else { return 0 };
@@ -457,7 +497,7 @@ impl App {
     /// Hold every stream to the limits now, to the line, and give back
     /// the memory of the lines that went.
     fn cut_now(&mut self) -> usize {
-        if self.at_limit == AtLimit::Pause {
+        if self.at_limit.holds() {
             return 0;
         }
         let mut gone = 0;
@@ -508,7 +548,7 @@ impl App {
     /// The lines stream `si` can take before it is full, where reading
     /// stops at the limit.  None where no line is held back.
     pub fn room_left(&self, si: usize) -> Option<usize> {
-        if self.at_limit != AtLimit::Pause {
+        if !self.at_limit.holds() {
             return None;
         }
         let keep = self.kept(si)?;
@@ -519,7 +559,9 @@ impl App {
 
     /// A stream is full and reading waits: said once for a limit.
     pub fn tell_full(&mut self) {
-        if std::mem::replace(&mut self.full_told, true) {
+        // (an input that is to be closed at the limit waits a moment at
+        // the most, and that it was closed is said then)
+        if self.at_limit == AtLimit::Close || std::mem::replace(&mut self.full_told, true) {
             return;
         }
         let lines = self.stalled.iter().find_map(|e| match e {
@@ -603,7 +645,7 @@ impl App {
         }
         // (a ninth is for the lines between two cuts: none where reading
         // stops at what fits)
-        let pause = self.at_limit == AtLimit::Pause;
+        let pause = self.at_limit.holds();
         let room = if pause { left / 20 * 19 } else { left / 20 * 19 / 9 * 8 };
         let room = room as u128 * 1000 / limit.cost as u128;
         let line_limit = self.limit.map(|l| l.lines);
@@ -721,21 +763,32 @@ impl App {
     /// The limits in force, as `:limit` and `:memory` say them.
     pub fn limits_said(&self) -> Vec<String> {
         let mut out = vec![];
-        let pause = self.at_limit == AtLimit::Pause;
+        let at = self.at_limit;
         if let Some(l) = self.limit {
-            let what = if pause { "reading pauses at" } else { "the newest" };
+            let what = match at {
+                AtLimit::Drop => "the newest",
+                AtLimit::Pause => "reading pauses at",
+                AtLimit::Close => "the input is closed at",
+            };
             out.push(format!("Row limit: {what} {} lines of each input{}", commas(l.lines), limit_source(l.from)));
         }
         if let Some(m) = self.memory_limit {
-            let fits = match self.cur_tab().and_then(|t| self.streams[t.stream].fits) {
-                Some(n) if pause => format!(": reading pauses at {} lines", commas(n)),
-                Some(n) => format!(": the newest {} lines fit", commas(n)),
-                None => String::new(),
+            let fits = match (self.cur_tab().and_then(|t| self.streams[t.stream].fits), at) {
+                (Some(n), AtLimit::Pause) => format!(": reading pauses at {} lines", commas(n)),
+                (Some(n), AtLimit::Close) => format!(": the input is closed at {} lines", commas(n)),
+                (Some(n), AtLimit::Drop) => format!(": the newest {} lines fit", commas(n)),
+                (None, _) => String::new(),
             };
             out.push(format!("Memory limit: about {}{}{fits}", memory::size(m.bytes), memory_source(m.from)));
         }
-        if pause && !out.is_empty() {
-            out.push("At the limit reading pauses and no line is dropped (:limit drop keeps the newest instead)".to_string());
+        if !out.is_empty() {
+            match at {
+                AtLimit::Drop => {}
+                AtLimit::Pause => out.push("At the limit reading pauses and no line is dropped (:limit drop keeps the newest instead)".to_string()),
+                AtLimit::Close => out.push(
+                    "At the limit the input is disconnected and its writer let go; the lines up to it are kept (:limit pause waits instead)".to_string(),
+                ),
+            }
         }
         out
     }
@@ -769,6 +822,85 @@ impl App {
     /// Lines taken out of the stream the current tab shows.
     pub fn lines_gone(&self) -> usize {
         self.cur_tab().map_or(0, |t| self.streams[t.stream].data.lines.gone)
+    }
+
+    /// `:disconnect`, and a limit that closes (`at_limit`): close the
+    /// inputs of stream `s` for good.  What was read stays; a pipe's
+    /// writer gets a broken pipe when it next writes (at once, where it
+    /// was waiting to), a command is told to end, and a file is no longer
+    /// followed.
+    pub fn disconnect(&mut self, s: usize, at_limit: bool) -> Disconnected {
+        let (mut pipes, mut files) = (0, 0);
+        for source in 0..self.inputs.len() {
+            if self.inputs[source].0 != s || self.closed.contains(&source) {
+                continue;
+            }
+            // (a file that was read to its end is followed still; any
+            // other input that ended is closed already)
+            let file = self.input_paths[source].as_deref().is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()));
+            if self.ended.contains(&source) && !file {
+                continue;
+            }
+            self.gate.close(source);
+            self.closed.insert(source);
+            if file { files += 1 } else { pipes += 1 }
+        }
+        if pipes + files == 0 {
+            return Disconnected::Ended;
+        }
+        if let Some(child) = self.streams[s].child.take() {
+            crate::input::end_child(child);
+        }
+        let st = &mut self.streams[s];
+        let closed = st.closed.get_or_insert(Closed { at_limit, past: 0, at: st.data.lines.len(), files: true });
+        closed.at_limit |= at_limit;
+        closed.files &= pipes == 0;
+        self.dirty = true;
+        if pipes > 0 { Disconnected::Closed } else { Disconnected::Unfollowed }
+    }
+
+    /// Where an input is closed at the limit: close the one that is full.
+    /// False while it waits (`blocked` is whether a stream took less than
+    /// came for it in this frame).
+    ///
+    /// Under a limit on the memory what fits is an estimate that moves
+    /// with each reading, so the input is closed when the stream has been
+    /// full for a while, and not at the first, low, estimate.
+    pub fn close_full(&mut self, blocked: bool, now: Instant) -> bool {
+        if !blocked || self.at_limit != AtLimit::Close {
+            self.full_since = None;
+            return false;
+        }
+        let since = *self.full_since.get_or_insert(now);
+        if self.memory_limit.is_some() && now.duration_since(since) < SETTLED {
+            return false;
+        }
+        let Some(s) = self.stalled.iter().find_map(|e| match e {
+            crate::input::Event::Lines { source, .. } => Some(self.inputs[*source].0),
+            _ => None,
+        }) else {
+            return false;
+        };
+        self.full_since = None;
+        if self.disconnect(s, true) == Disconnected::Ended {
+            return false;
+        }
+        let what = match (self.limit, self.memory_limit) {
+            (Some(l), None) => format!("the limit of {} lines", commas(l.lines)),
+            (_, Some(m)) => format!("the limit of about {}", memory::size(m.bytes)),
+            _ => "the limit".to_string(),
+        };
+        let held = self.streams[s].data.lines.len();
+        self.notify_titled(
+            "Disconnected at the limit",
+            format!(
+                "The input is closed at {what}: its writer is let go.\nThe {} lines read up to it are kept; nothing more is read (:limit pause waits instead).",
+                commas(held)
+            ),
+            Severity::Warning,
+            20.0,
+        );
+        true
     }
 
     /// Whether an input is still being read.
@@ -1017,7 +1149,12 @@ mod tests {
         assert_eq!(split_at_limit("100k pause"), ("100k", Some(AtLimit::Pause)));
         assert_eq!(split_at_limit(" 500 mb  drop "), ("500 mb", Some(AtLimit::Drop)));
         assert_eq!(split_at_limit("pause"), ("", Some(AtLimit::Pause)));
-        assert_eq!(split_at_limit("STOP"), ("", Some(AtLimit::Pause)));
+        assert_eq!(split_at_limit("PAUSE"), ("", Some(AtLimit::Pause)));
+        assert_eq!(split_at_limit("100k disconnect"), ("100k", Some(AtLimit::Close)));
+        assert_eq!(split_at_limit("500mb close"), ("500mb", Some(AtLimit::Close)));
+        // (`stop` would be either of the two that stop reading)
+        assert_eq!(split_at_limit("stop"), ("stop", None));
+        assert_eq!((AtLimit::Close.name(), AtLimit::parse("disconnect")), ("disconnect", Some(AtLimit::Close)));
         assert_eq!(split_at_limit("500 mb"), ("500 mb", None));
         assert_eq!(split_at_limit("off"), ("off", None));
         assert_eq!(split_at_limit(""), ("", None));
@@ -1030,6 +1167,8 @@ mod tests {
         let lines = Some(Limit { lines: 10, from: LimitFrom::Command });
         assert_eq!(may_wait(None, None, AtLimit::Drop), 0);
         assert_eq!(may_wait(None, None, AtLimit::Pause), 0);
+        assert_eq!(may_wait(None, None, AtLimit::Close), 0);
+        assert_eq!(may_wait(None, lines, AtLimit::Close), may_wait(None, lines, AtLimit::Pause));
         assert!(may_wait(None, lines, AtLimit::Pause) > 0 && may_wait(None, lines, AtLimit::Drop) > 0);
     }
 

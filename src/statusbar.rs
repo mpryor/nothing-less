@@ -106,7 +106,8 @@ fn vars(app: &App) -> Vec<(String, String)> {
         crate::limit::LimitFrom::Command => String::new(),
     };
     // (the limit when nothing has gone yet, and beside the count when it has)
-    let pause = app.at_limit == crate::limit::AtLimit::Pause;
+    let at = app.at_limit;
+    let pause = at.holds();
     let lines = app.limit.map(|l| {
         (format!("{}{} lines", if pause { "" } else { "newest " }, commas(l.lines)), commas(l.lines), from(l.from, "--max-lines"))
     });
@@ -121,7 +122,13 @@ fn vars(app: &App) -> Vec<(String, String)> {
         match (gone, limits.is_empty()) {
             // (reading stops at the limit: the lines that went, went for
             // `:drop` or before it was said)
+            // (for a moment: under a limit on the memory, until what
+            // fits has been the same for a second)
+            (_, false) if app.full && at == crate::limit::AtLimit::Close => {
+                format!("[bold]Full[/bold]: closing the input (limit {}) ", said(false))
+            }
             (0, false) if app.full => format!("[bold]Full[/bold]: reading waits (limit {}) ", said(false)),
+            (0, false) if !stream.done && at == crate::limit::AtLimit::Close => format!("[bold]Limit[/bold]: the input is closed at {} ", said(true)),
             (n, false) if app.full => {
                 format!("[bold]Full[/bold]: reading waits (limit {}) [bold]Dropped[/bold]: {} oldest lines ", said(false), commas(n))
             }
@@ -147,7 +154,14 @@ fn vars(app: &App) -> Vec<(String, String)> {
             }
         },
     );
-    put("paused", if app.is_paused() { "[bold]Paused[/bold] (:resume) ".into() } else { String::new() });
+    // an input that nless closed did not end by itself: there may have
+    // been more to read, and lines read past a limit are in no count
+    let closed = app.streams[app.input_stream(t.stream)].closed.map_or(String::new(), |c| {
+        let why = if c.at_limit { format!(" at the limit ({})", said(false)) } else { " (:disconnect)".to_string() };
+        let past = if c.past > 0 { format!(", {} lines read after it not kept", commas(c.past)) } else { String::new() };
+        format!("[bold]{}[/bold]{why}{past} ", if c.files { "Not followed" } else { "Disconnected" })
+    });
+    put("paused", if app.is_paused() { format!("{closed}[bold]Paused[/bold] (:resume) ") } else { closed });
     put(
         "pipe",
         if app.pipe_out {

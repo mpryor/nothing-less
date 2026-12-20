@@ -99,9 +99,45 @@ pub struct Gate {
     /// holds, and under a limit on the memory a file is not to be read
     /// into it faster than its lines are taken in and let go.
     pub most: AtomicU64,
+    /// Inputs that are to be closed (`:disconnect`): their readers stop,
+    /// and a pipe's writer is let go with a broken pipe.
+    closed: std::sync::Mutex<Vec<usize>>,
+    /// Whether there is one (so that a reader does not take the lock for
+    /// every read to find that there is none).
+    closing: AtomicBool,
+}
+
+/// How a reader ended.
+#[derive(Debug, PartialEq)]
+pub struct Ended {
+    pub error: Option<String>,
+    /// `Done` was sent already: a file that was followed past its end,
+    /// and then closed.
+    said: bool,
+}
+
+impl Ended {
+    fn tell(self, tx: &Sender<Event>, source: usize) {
+        if !self.said || self.error.is_some() {
+            let _ = tx.send(Event::Done { source, error: self.error });
+        }
+    }
 }
 
 impl Gate {
+    /// Close input `source`: its reader ends within a tenth of a second.
+    pub fn close(&self, source: usize) {
+        let mut closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
+        if !closed.contains(&source) {
+            closed.push(source);
+        }
+        self.closing.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_closed(&self, source: usize) -> bool {
+        self.closing.load(Ordering::Relaxed) && self.closed.lock().unwrap_or_else(|e| e.into_inner()).contains(&source)
+    }
+
     fn full(&self) -> bool {
         let most = self.most.load(Ordering::Relaxed);
         most > 0 && self.waiting.load(Ordering::Relaxed) > most
@@ -486,14 +522,94 @@ impl Batcher<'_> {
 /// (Some(true)), another delimiter (Some(false)) or inference (None).
 #[cfg(test)]
 pub fn pump(reader: impl Read, source: usize, json: Option<bool>, tx: &Sender<Event>) -> Option<String> {
-    pump_inner(reader, source, json, tx, false, &Gate::default())
+    pump_inner(reader, source, json, tx, false, &Gate::default(), None).error
 }
+
+/// Tell a command whose output is no longer read to end, and see that it
+/// has: it is asked to (so that it can tidy up), and killed if it has not
+/// ended two seconds on.
+pub fn end_child(mut child: Child) {
+    // SAFETY: a signal to a process of ours that was not waited for yet,
+    // so the id is still its own.
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    let _ = child.kill();
+    thread::spawn(move || {
+        for _ in 0..40 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    });
+}
+
+/// The descriptor of a pipe, to wait on (`readable`).
+#[cfg(unix)]
+fn fd_of(f: &impl std::os::fd::AsRawFd) -> Option<i32> {
+    Some(f.as_raw_fd())
+}
+
+#[cfg(not(unix))]
+fn fd_of<T>(_: &T) -> Option<i32> {
+    None
+}
+
+/// Wait until `fd` has something to read (or has ended); false when the
+/// input was closed first.  A read of a pipe waits for its writer for as
+/// long as the writer is quiet, and could not be told to stop.
+#[cfg(unix)]
+fn readable(fd: Option<i32>, gate: &Gate, source: usize) -> bool {
+    let Some(fd) = fd else { return !gate.is_closed(source) };
+    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    loop {
+        if gate.is_closed(source) {
+            return false;
+        }
+        // SAFETY: `p` is one pollfd, and it is ours for the call.
+        match unsafe { libc::poll(&mut p, 1, 100) } {
+            0 => {}
+            n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+            // (an error is the read's to report)
+            _ => return true,
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn readable(_: Option<i32>, gate: &Gate, source: usize) -> bool {
+    !gate.is_closed(source)
+}
+
+/// Put nothing where stdin was: the pipe is closed, and its writer gets a
+/// broken pipe when it next writes.  (Descriptor 0 stays taken, so that
+/// no file opened later is found there.)
+#[cfg(unix)]
+fn close_stdin() {
+    use std::os::fd::AsRawFd;
+    if let Ok(null) = std::fs::File::open("/dev/null") {
+        // SAFETY: both descriptors are open; dup2 closes what 0 was.
+        unsafe { libc::dup2(null.as_raw_fd(), 0) };
+    }
+}
+
+#[cfg(not(unix))]
+fn close_stdin() {}
 
 /// `pump`, but a file is followed like `tail -f`: at the end it sends
 /// Done once (everything there has been read) and keeps polling.
 ///
 /// While `paused` is set nothing is read (`:pause`).  Nothing is lost by
 /// it: a pipe fills and its writer waits, and a file is still there.
+///
+/// When the input is closed (`Gate::close`) the reader ends, wherever it
+/// waits; `fd` is the pipe it reads, which is waited on so that it ends
+/// while the writer is quiet too.  The lines read whole are sent.
 fn pump_inner(
     mut reader: impl Read,
     source: usize,
@@ -501,8 +617,10 @@ fn pump_inner(
     tx: &Sender<Event>,
     follow: bool,
     gate: &Gate,
-) -> Option<String> {
+    fd: Option<i32>,
+) -> Ended {
     let paused = &gate.paused;
+    let shut = || gate.is_closed(source);
     let mut caught_up = false;
     let mut split = LineSplitter::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -517,7 +635,7 @@ fn pump_inner(
             if out.send(&mut batch, false) {
                 (first, held_since) = (false, None);
             }
-            while paused.load(Ordering::Relaxed) {
+            while paused.load(Ordering::Relaxed) && !shut() {
                 thread::sleep(Duration::from_millis(50));
             }
             // (the wait was ours, not the source's)
@@ -526,11 +644,17 @@ fn pump_inner(
         // (a wait that is long is for a stream that is full: it is not
         // looked at a thousand times a second)
         let mut waits = 0;
-        while gate.full() && !paused.load(Ordering::Relaxed) {
+        while gate.full() && !paused.load(Ordering::Relaxed) && !shut() {
             thread::sleep(Duration::from_millis(if waits < 200 { 1 } else { 20 }));
             waits += 1;
         }
         let asked = Instant::now();
+        if !readable(fd, gate, source) {
+            // (a line that was cut short by the close is not a line of
+            // the input, and is not shown as one)
+            out.send(&mut batch, true);
+            return Ended { error: None, said: caught_up };
+        }
         let read = reader.read(&mut buf);
         // a file is all there when it is opened: a slow disk is not a pause
         if !follow && pace.read_took(asked.elapsed()) {
@@ -551,7 +675,7 @@ fn pump_inner(
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Some(e.to_string()),
+            Err(e) => return Ended { error: Some(e.to_string()), said: false },
         };
         split.feed(&buf[..n], &mut batch);
         // lines to send: new ones, or a JSON document held for its end
@@ -575,7 +699,7 @@ fn pump_inner(
     }
     split.finish(&mut batch);
     out.send(&mut batch, true);
-    None
+    Ended { error: None, said: false }
 }
 
 /// Start reading stdin, a file or a command on a thread.
@@ -589,20 +713,29 @@ pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>, 
     match src {
         Source::Stdin => {
             thread::spawn(move || {
-                let err = pump_inner(std::io::stdin().lock(), source, json, &tx, false, &paused);
-                let _ = tx.send(Event::Done { source, error: err });
+                let stdin = std::io::stdin();
+                let fd = fd_of(&stdin);
+                let end = pump_inner(stdin.lock(), source, json, &tx, false, &paused, fd);
+                if paused.is_closed(source) {
+                    close_stdin();
+                }
+                end.tell(&tx, source);
             });
             None
         }
         Source::File(path) => {
             thread::spawn(move || {
-                let err = match std::fs::File::open(&path) {
+                let end = match std::fs::File::open(&path) {
                     // a regular file is followed for appended lines
-                    Ok(f) if f.metadata().is_ok_and(|m| m.is_file()) => pump_inner(f, source, json, &tx, true, &paused),
-                    Ok(f) => pump_inner(f, source, json, &tx, false, &paused),
-                    Err(e) => Some(format!("{path}: {e}")),
+                    Ok(f) if f.metadata().is_ok_and(|m| m.is_file()) => pump_inner(f, source, json, &tx, true, &paused, None),
+                    // (a named pipe: closed when the reader ends)
+                    Ok(f) => {
+                        let fd = fd_of(&f);
+                        pump_inner(f, source, json, &tx, false, &paused, fd)
+                    }
+                    Err(e) => Ended { error: Some(format!("{path}: {e}")), said: false },
                 };
-                let _ = tx.send(Event::Done { source, error: err });
+                end.tell(&tx, source);
             });
             None
         }
@@ -618,8 +751,9 @@ pub fn spawn(src: Source, source: usize, json: Option<bool>, tx: Sender<Event>, 
                 Ok(mut child) => {
                     let out = child.stdout.take().unwrap();
                     thread::spawn(move || {
-                        let err = pump_inner(out, source, json, &tx, false, &paused);
-                        let _ = tx.send(Event::Done { source, error: err });
+                        // (the pipe is closed when the reader ends)
+                        let fd = fd_of(&out);
+                        pump_inner(out, source, json, &tx, false, &paused, fd).tell(&tx, source);
                     });
                     Some(child)
                 }
@@ -747,13 +881,100 @@ mod tests {
         let paused = &gate.paused;
         paused.store(true, Ordering::Relaxed);
         let flag = gate.clone();
-        let reader = thread::spawn(move || pump_inner(&b"a\nb\n"[..], 0, None, &tx, false, &flag));
+        let reader = thread::spawn(move || pump_inner(&b"a\nb\n"[..], 0, None, &tx, false, &flag, None).error);
         thread::sleep(Duration::from_millis(150));
         assert!(rx.try_recv().is_err());
         paused.store(false, Ordering::Relaxed);
         assert_eq!(reader.join().unwrap(), None);
         let Event::Lines { lines, .. } = rx.recv().unwrap() else { panic!() };
         assert_eq!(lines.to_vec(), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_reader_that_is_paused_or_held_back_ends_when_its_input_is_closed() {
+        for held_back in [false, true] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let gate = Arc::new(Gate::default());
+            if held_back {
+                gate.most.store(1, Ordering::Relaxed);
+                gate.waiting.store(2, Ordering::Relaxed);
+            } else {
+                gate.paused.store(true, Ordering::Relaxed);
+            }
+            let theirs = gate.clone();
+            let reader = thread::spawn(move || pump_inner(&b"a\nb\n"[..], 3, None, &tx, false, &theirs, None));
+            thread::sleep(Duration::from_millis(100));
+            assert!(!reader.is_finished());
+            // (another input's close is not its own)
+            gate.close(2);
+            thread::sleep(Duration::from_millis(100));
+            assert!(!reader.is_finished() && !gate.is_closed(3) && gate.is_closed(2));
+            gate.close(3);
+            assert_eq!(reader.join().unwrap(), Ended { error: None, said: false });
+            // nothing was read, so nothing is sent
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    /// The case `:disconnect` is for: a writer that says nothing, whose
+    /// reader would wait in a read with no end.
+    #[cfg(unix)]
+    #[test]
+    fn a_reader_that_waits_for_a_quiet_writer_ends_when_closed_and_the_writer_gets_a_broken_pipe() {
+        use std::io::Write;
+        let (read, mut write) = std::io::pipe().unwrap();
+        write.write_all(b"a\nb\nhalf a li").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let gate = Arc::new(Gate::default());
+        let theirs = gate.clone();
+        let fd = fd_of(&read);
+        assert!(fd.is_some());
+        let reader = thread::spawn(move || {
+            let end = pump_inner(read, 0, None, &tx, false, &theirs, fd);
+            end.tell(&tx, 0);
+            end_said(tx)
+        });
+        fn end_said(_: Sender<Event>) {}
+        let Event::Lines { lines, .. } = rx.recv().unwrap() else { panic!() };
+        assert_eq!(lines.to_vec(), ["a", "b"]);
+        thread::sleep(Duration::from_millis(150));
+        assert!(!reader.is_finished());
+        let asked = Instant::now();
+        gate.close(0);
+        reader.join().unwrap();
+        assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
+        // its end is said once, and the line that was cut short is no line
+        let rest: Vec<Event> = rx.iter().collect();
+        assert!(matches!(rest[..], [Event::Done { source: 0, error: None }]), "{}", rest.len());
+        // the pipe has no reader now
+        let err = write.write_all(b"ne\nc\n").and_then(|_| write.flush()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn a_file_that_is_no_longer_followed_does_not_end_twice() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("nless-unfollowed-{}.csv", std::process::id()));
+        std::fs::write(&path, "a,b\n1,2\n").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let gate = Arc::new(Gate::default());
+        let (theirs, file) = (gate.clone(), std::fs::File::open(&path).unwrap());
+        let reader = thread::spawn(move || {
+            let end = pump_inner(file, 0, None, &tx, true, &theirs, None);
+            let said = end.said;
+            end.tell(&tx, 0);
+            said
+        });
+        // read to its end, which is said, and followed from there
+        let Event::Lines { lines, .. } = rx.recv().unwrap() else { panic!() };
+        assert_eq!(lines.to_vec(), ["a,b", "1,2"]);
+        assert!(matches!(rx.recv().unwrap(), Event::Done { source: 0, error: None }));
+        gate.close(0);
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"3,4\n").unwrap();
+        assert!(reader.join().unwrap());
+        // no second end, and nothing of what was added after
+        assert_eq!(rx.iter().count(), 0);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -765,7 +986,7 @@ mod tests {
         let gate = Arc::new(Gate::default());
         gate.most.store(64 << 10, Ordering::Relaxed);
         let theirs = gate.clone();
-        let reader = thread::spawn(move || pump_inner(&data[..], 0, None, &tx, false, &theirs));
+        let reader = thread::spawn(move || pump_inner(&data[..], 0, None, &tx, false, &theirs, None).error);
         // with nothing taken it stops: no more is read than one read over
         thread::sleep(Duration::from_millis(200));
         let waiting = gate.waiting.load(Ordering::Relaxed);

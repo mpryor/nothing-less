@@ -45,6 +45,10 @@ num-traits = "0.2.19"
 # is piped in; this reads it with poll() instead.
 [target.'cfg(target_os = "macos")'.dependencies]
 crossterm = { version = "0.29.0", features = ["use-dev-tty"] }
+
+# poll() on a pipe, so that a reader that waits for a quiet writer can be
+# told to close it (`:disconnect`); memory.rs reads the process with it too.
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]

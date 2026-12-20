@@ -59,5 +59,5 @@ logfmt: as apache: the format is one inferred from the lines
 applog: as apache: the format is one inferred from the lines, which are split at `~` and not at spaces: the columns are poor, and they are the ones the TUI shows
 spring: as apache: the lines of the stack trace do not match the format and are left out, as in the TUI
 spring_early: as spring
-ex_history: the list of commands has `set max-lines`, `set max-memory` and `set at-limit` after `set keymap`; the eight shown are the last eight
-help_tab2: the list of commands is longer by the memory commands (`limit <size>`, `limit <N|size> pause`, `set max-memory` and `set at-limit` among them), so the scroll bar's thumb is shorter and higher
+ex_history: the list of commands has `set max-lines`, `set max-memory` and `set at-limit` (which names `disconnect` too) after `set keymap`; the eight shown are the last eight
+help_tab2: the list of commands is longer by the memory commands (`limit <size>`, `limit <N|size> pause`, `limit <N|size> disconnect`, `disconnect`, `set max-memory` and `set at-limit` among them), so the scroll bar's thumb is shorter and higher

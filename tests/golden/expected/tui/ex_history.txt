@@ -11,7 +11,7 @@ time @                 host   status #   latency # ▼   bytes #   path
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │set max-lines  — keep only the newest N lines of each input, in every run (off: keep all)                                                 │
 │set max-memory  — keep nless to about this much memory, in every run (e.g. 500mb; off: no limit)                                          │
-│set at-limit  — at a limit, drop the oldest lines or pause reading, in every run                                                          │
+│set at-limit  — at a limit, drop the oldest lines, pause reading or disconnect the input, in every run                                    │
 │mark  — set mark at current row (e.g. :mark a)                                                                                            │
 │marks  — list all marks in current buffer                                                                                                 │
 │delmark  — delete mark(s) (e.g. :delmark a or :delmark abc)                                                                               │

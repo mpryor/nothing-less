@@ -1068,9 +1068,9 @@ impl Provider for FilePathProvider {
 // ---------------------------------------------------------------------------
 
 /// Ex-mode command names, in dropdown order.
-pub const EX_COMMANDS: [&str; 37] = [
+pub const EX_COMMANDS: [&str; 38] = [
     "sort", "filter", "f", "exclude", "e", "where", "let", "agg", "bucket", "s/", "type", "clear",
-    "cols", "w", "write", "recipe", "o", "open", "q", "q!", "limit", "drop", "pause", "resume", "memory",
+    "cols", "w", "write", "recipe", "o", "open", "q", "q!", "limit", "drop", "pause", "resume", "disconnect", "memory",
     "delim", "delimiter", "set theme", "set keymap", "set max-lines", "set max-memory", "set at-limit", "mark", "marks", "delmark",
     "delmarks!", "help",
 ];
@@ -1101,11 +1101,12 @@ pub fn ex_description(item: &str) -> Option<&'static str> {
         "set keymap" => "switch keymap",
         "set max-lines" => "keep only the newest N lines of each input, in every run (off: keep all)",
         "set max-memory" => "keep nless to about this much memory, in every run (e.g. 500mb; off: no limit)",
-        "set at-limit" => "at a limit, drop the oldest lines or pause reading, in every run",
+        "set at-limit" => "at a limit, drop the oldest lines, pause reading or disconnect the input, in every run",
         "limit" => "keep only the newest N lines of each input, or those that fit a size (e.g. :limit 100k, :limit 500mb pause, :limit off)",
         "drop" => "drop the rows read so far; the stream goes on",
         "pause" => "stop reading the inputs (nothing is lost)",
         "resume" => "read the inputs again",
+        "disconnect" => "close this tab's input for good: its writer is let go, what was read stays",
         "memory" => "what nless holds in memory, and what is left",
         "mark" => "set mark at current row (e.g. :mark a)",
         "marks" => "list all marks in current buffer",
@@ -1412,7 +1413,7 @@ impl Provider for ExModeProvider {
                     "keymap" => self.source.keymap_names(),
                     "max-lines" => vec!["100000".into(), "1000000".into(), "off".into()],
                     "max-memory" => vec!["500mb".into(), "1gb".into(), "2gb".into(), "off".into()],
-                    "at-limit" => vec!["drop".into(), "pause".into()],
+                    "at-limit" => vec!["drop".into(), "pause".into(), "disconnect".into()],
                     _ => return vec![],
                 };
                 names.sort();
