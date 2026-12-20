@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.1 (2026-12-20)
+
+The same program as 2.0.0.
+
+### Fix
+
+- PyPI has the source package again, which 2.0.0 went out without: on a system with no ready-made package, such as Alpine, pip builds nless from source, which needs Rust; with 2.0.0 it installed 1.18.0, the Python version, or found nothing to install
+
 ## 2.0.0 (2026-12-20)
 
 nless is now written in Rust. The keys, commands, options, config files,
@@ -87,7 +95,7 @@ sessions, views and recipes are the same as before.
 ### BREAKING CHANGE
 
 - the `nless` Python module is gone: `import nless` no longer works
-- there are ready-made packages for macOS and for Linux with glibc, on x86-64 and ARM; elsewhere, such as Alpine, pip builds nless from source and needs Rust
+- there are ready-made packages for macOS and for Linux with glibc, on x86-64 and ARM; elsewhere, such as Alpine, pip builds nless from source and needs Rust (from 2.0.1; PyPI has no source package for 2.0.0)
 
 ## 1.18.0 (2026-12-17)
 
