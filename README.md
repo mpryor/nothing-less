@@ -44,9 +44,13 @@ kubectl get events -w | nless    # stream K8s events
 cat access.log | nless           # explore log files
 nless data.csv                   # open CSV directly
 nless < output.json              # redirect a file
+nless app.log worker.log         # one group per file (--merge reads them as one)
+
+kubectl logs -f my-pod | nless --max-lines 100k           # keep the newest lines of an endless stream
+nless --no-tui -f status=shipped -o markdown orders.csv   # no TUI: filter, and print a table
 ```
 
-Press `?` inside nless to view all keybindings.
+Press `?` inside nless to view all keybindings, and `/` there to search them.
 
 ## Demos
 
@@ -91,37 +95,54 @@ Press `?` inside nless to view all keybindings.
 I frequently need to explore streaming tabular data: server logs, kubectl output, CSV exports, CI pipelines. None of the existing tools had exactly the feature set I wanted, so I built nless.
 
 - **Zero config** — pipe in anything and nless infers the structure.
+- **Fast** — written in Rust. A CSV of a million rows is loaded in about a tenth of a second, and a stream of 50,000 lines a second stays sorted, filtered and grouped as it arrives. [How it got there](https://mpryor.github.io/nothing-less/rust-rewrite/).
+- **Numbers you can check** — `=` recounts a view from its source lines and shows where every line went: parsed or not, filtered out, grouped. Cells that are not numbers are counted and reported, never guessed at, and a view can be exported as a recipe that rebuilds and checks it later.
 - **Stream-native** — built for data that's still arriving, with streaming features like tail mode, arrival timestamps, and time window filtering.
 - **Vi-native** — if you know Vim, nless should feel familiar. If you don't, choose from the other built-in keymaps or build your own. 
 - **Mouse-friendly** — click column headers to sort, double-click pivot rows to drill in, right-click for context menus, navigate via the menu bar.
-- **One tool, many formats** — CSV, TSV, JSON, space-aligned, regex, raw. Switch between them without leaving the pager.
+- **One tool, many formats** — CSV, TSV, JSON, space-aligned, 22 common log formats, regex, raw. Switch between them without leaving the pager.
 
 ## Features
 
-- **Delimiter inference & swapping** — auto-detects CSV, TSV, space-aligned, JSON, and more. Swap with `D`, or use regex with named capture groups.
+- **Delimiter inference & swapping** — auto-detects CSV, TSV, space-aligned, JSON, and more. Swap with `D`, or use regex with named capture groups. `D`, `d` and `P` preview the data as you choose.
 - **Filtering & searching** — filter by column, cell value, or search match. Exclude rows. Full-text search with match navigation.
-- **Sorting & pivoting** — one-key sort on any column. Group by composite key with summary view and drill-in.
+- **Sorting & pivoting** — one-key sort on any column, as numbers, dates or text. Group by composite key with summary view and drill-in, and add sums, averages and other aggregates per group.
 - **Streaming & tail mode** — live-updating as new data arrives, with arrival timestamps and time window filtering. An endless stream can be held to its newest N lines (`--max-lines`) or to an amount of memory (`--max-memory 500mb`), with the dropped lines counted, or reading can stop at the limit so that no line is dropped (`--at-limit pause`). `:disconnect` closes an input and lets its writer go, keeping what was read. nless warns before its memory runs out, and `:prof` shows its own memory, speed and work as live bars.
-- **JSON & log parsing** — extract nested JSON fields into columns. Parse unstructured logs with regex.
-- **Pipe mode** — use nless as a pipeline stage with `Q` to pipe and exit, or `--no-tui` for batch mode.
+- **JSON & log parsing** — extract nested JSON fields into columns. 22 common log formats (syslog, Apache, HAProxy, Spring Boot, Rails, and more) are detected on load, also behind the prefix that `stern`, `kubectl logs --prefix` or `docker compose logs` puts on each line. Parse anything else with a regex, and save it as a format of your own.
+- **Results you can check** — row accounting (`=`) shows where every line of the input went, `V` shows how a view was built, and `:recipe` exports it as a file that `nless --replay` rebuilds and checks without the TUI.
+- **Pipe mode** — use nless as a pipeline stage with `Q` to pipe and exit, or `--no-tui` for batch mode. Output as CSV, TSV, JSON Lines, raw lines, Markdown or HTML.
+- **Agent control (experimental)** — with `--listen`, an AI agent such as Claude Code can read the view you are looking at and open filtered, grouped or sorted tabs in it, through the `nless-mcp` bridge that is installed with nless. See [Agent Control](https://mpryor.github.io/nothing-less/agents/).
 
 <details>
 <summary>All features</summary>
 
 - **Buffers** — mutating actions create a new buffer, letting you jump up and down your analysis history.
-- **Delimiter swapping** — swap between CSV, TSV, space-aligned, JSON, regex with named capture groups, and raw mode with `D`.
-- **Column delimiters** — split a column into more columns using JSON, regex, or string delimiters with `d`.
+- **Buffer groups** — open more files (`O`, or several on the command line) or run shell commands (`!`) into separate groups, and switch between them with `{`/`}`.
+- **Delimiter swapping** — swap between CSV, TSV, space-aligned, JSON, regex with named capture groups, and raw mode with `D`. The likeliest delimiters come first, and the data previews the highlighted one.
+- **Log formats** — 22 built-in formats and your own saved ones, detected on load or chosen with `P` from a list ordered by how well each fits, with a preview. Prefixes added by `stern`, `kubectl logs --prefix`, `docker compose logs` and CRI log files are recognized in front of any of them.
+- **Several tables in one output** — an output such as `kubectl get all` opens each table in a buffer of its own; `--table N` picks one.
+- **Header control** — `^`, `--header` and `--no-header` say whether the first line names the columns or is a row.
+- **Column delimiters** — split a column into more columns using JSON, key=value pairs (`kv`), a log format, regex, or string delimiters with `d`. Name the new columns as they are made, and undo a split with `u`.
 - **Filtering** — filter by column (`f`/`F`), exclude (`e`/`E`), across all columns (`|`), or from a search (`&`).
-- **Sorting** — toggle ascending/descending sort on any column with `s`.
+- **Expressions** — `:where latency > 500 && status != 200` filters by a condition over several columns, and `:let seconds = latency / 1000` adds a computed column, in exact decimal arithmetic.
+- **Sorting** — toggle ascending/descending sort on any column with `s`. Columns are read as numbers, dates or text, and text sorts in natural order (`web-2` before `web-10`).
 - **Searching** — search (`/`), search by cell value (`*`), navigate matches (`n`/`p`).
+- **Highlights** — pin a search as a lasting highlight with `+`, several at once in different colors, and manage them with `-`.
 - **Pivoting** — group records by composite key with `U`, focused summary view, dive into grouped data with `enter`. Add a sum, average, minimum, maximum or distinct count per group with `:agg sum(amount)`.
 - **Time buckets** — count rows per minute, hour or day by a column of timestamps with `:bucket time 5m`, in time order, with the same buckets on every machine. For a stream without timestamps, `:bucket _arrival 1m` goes by when each row was read.
-- **Column management** — show/hide columns (`C`), reorder columns (`<`/`>`).
+- **Row accounting** — `=` recounts the view from its source lines: how many were read, how many each step took, and whether the counts on screen add up. `a` gives the count, distinct count, sum, average, minimum and maximum of a column, and says how many cells were not numbers.
+- **Recipes** — `:recipe` writes how a view is made from its input, with hashes of the input and the result. `nless --replay` rebuilds it without the TUI and says whether the input or the result has changed.
+- **Column management** — show/hide columns (`C`, `X`), reorder columns (`<`/`>`), pin columns to the left (`m`).
 - **JSON extraction** — promote nested JSON fields to columns with `J`.
 - **Shell commands** — run a shell command and pipe its output into a new buffer with `!`.
 - **Tail mode** — keep the cursor at the bottom as new data arrives with `t`.
-- **Output** — write buffer contents to a file or stdout (`W`), copy cell values (`y`).
-- **Themes** — 10 built-in color themes (Dracula, Nord, Gruvbox, etc.) plus custom theme support, switch with `T`.
+- **Stream limits** — hold an endless stream to its newest lines (`--max-lines`, `:limit 100k`) or to an amount of memory (`--max-memory`, `:limit 500mb`). At the limit the oldest lines go, or reading waits, or the input is closed. `:pause`, `:resume`, `:drop` and `:disconnect` do the same by hand, and `:memory` and `:prof` show what nless holds.
+- **Output** — write buffer contents to a file or stdout (`W`) as CSV, TSV, JSON Lines, tab-separated text, a Markdown table or an HTML table, by the file's extension. Copy cell values (`y`).
+- **Sessions & views** — save a whole workspace and restore it when the same data is opened again (`S`), or save a buffer's filters, sort and columns as a view to apply to other data (`v`).
+- **Marks** — mark a row with `:mark a` and jump back to it with `'a`; `''` returns to where the cursor was.
+- **Ex mode** — `:` opens a command prompt for everything above by name (`:sort`, `:filter`, `:agg`, `:set`, `:50%`, …). It suggests commands, then columns, values and whatever else the command takes.
+- **Help & settings** — `?` lists every key and command, searchable with `/` by name or by what other tools call it (`cut`, `uniq`, `grep -v`). Its Config tab changes the theme, keymap and status bar in place.
+- **Themes & keymaps** — 10 built-in color themes (Dracula, Nord, Gruvbox, etc.) plus custom theme support, switch with `T`. Keymap presets for vim, less and emacs, or your own, switch with `K`.
 - **Arrival timestamps** — every row records when it was received. Toggle the `_arrival` column with `A`.
 - **Time window filtering** — show only recent rows with `@` (e.g. `5m`, `1h`). Append `+` for rolling windows. Prefix with a column name to filter by parsed timestamps (e.g. `timestamp 5m`).
 - **Timestamp parsing & conversion** — auto-detects datetime columns (epoch, ISO 8601, syslog, etc.) for type-aware sorting. Convert formats with `@colname -> target` (epoch, iso, relative, strftime, with optional timezone conversion). Also available from the CLI with `--format-timestamp` / `-F` for batch pipelines.
@@ -130,6 +151,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - **Pipe mode** — use nless as a pipeline stage. Interactive exploration with `Q` to pipe and exit, batch mode with `--no-tui`, or `--tui` to force interactive mode.
 - **Mouse support** — click column headers to sort, double-click pivot rows to drill in, right-click for context menus, navigate via the menu bar.
 - **Merge files** — combine multiple files into a single view with a `_source` column using `--merge`.
+- **Agent control (experimental)** — `nless --listen` lets an agent drive the session through `nless-mcp`. It sees what you see, the tabs it opens are marked `✦`, and it cannot close yours.
 
 </details>
 
@@ -164,15 +186,22 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - `G` - jump to final row
 - `w` - move cursor right
 - `b`/`B` - move cursor left
-- `ctrl+u` - page up
-- `ctrl+d` - page down
+- `ctrl+u` / `PageUp` - page up
+- `ctrl+d` / `PageDown` - page down
 - `c` - select a column to jump the cursor to
+- `:N` / `:N%` - jump to a row number, or to a percentage of the way through
+
+**Marks**:
+- `:mark a`–`z` - set a mark at the current row
+- `'` + `a`–`z` - jump to a mark
+- `''` - jump to the previous cursor position
 
 **Column visibility**:
 - `C` - prompt for a regex filter to selectively display columns, or `all` to see all columns
 - `m` - pin or unpin the current column to the left side of the screen
 - `>` - move the current column one to the right
 - `<` - move the current column one to the left
+- `X` - hide the current column
 - `A` - toggle the `_arrival` metadata column showing when each row was received
 
 **Pivoting**:
@@ -197,7 +226,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - `-` - navigate or manage pinned highlights
 
 **Output**:
-- `W` - prompt for a file to write the current buffer to (`-` writes to stdout)
+- `W` - prompt for a file to write the current buffer to; the format follows the extension (`.csv`, `.tsv`, `.json`, `.jsonl`, `.txt`, `.log`, `.md`, `.html`), and `-` writes to stdout
 - `y` - copy the contents of the currently highlighted cell to the clipboard
 
 **Shell Commands**:
@@ -206,6 +235,15 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 **Tail Mode**:
 - `t` - toggle tail mode
 - `x` - reset new-line highlights
+
+**Streams & Memory**:
+- `:limit 100k` / `:limit 500mb` - keep the newest lines of each input, by count or by memory (`:limit off` takes the limits off)
+- `:limit 100k pause` / `:limit 100k disconnect` - at the limit, stop reading so that no line is dropped, or close the input
+- `:pause` / `:resume` - stop and start reading the inputs
+- `:drop` - drop the rows read so far
+- `:disconnect` - close this tab's input for good, keeping what was read
+- `:memory` - show the memory nless holds and what is left
+- `:prof` - open a tab of live bars: nless's own memory, speed and work
 
 **Sessions & Views**:
 - `S` - open the session menu (save, load, rename, delete)
@@ -238,11 +276,27 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 
 **Delimiter/file parsing**:
 - `D` - swap the delimiter on the fly (common delimiters, regex with named capture groups, `raw`, `json`, or `  ` for double-space aligned output like kubectl)
-- `d` - split a column into more columns using a columnar delimiter (`json`, regex with named capture groups, or any string)
+- `d` - split a column into more columns using a columnar delimiter (`json`, `kv` for key=value pairs, a log format, regex with named capture groups, or any string)
+- `u` - undo the last column split
+- `^` - read the first line the other way: as a row, or as the header
 - `P` - choose how lines are split: a saved or built-in log format, or a delimiter (the likeliest come first, and the data previews the highlighted one)
 
+**Ex Mode**:
+- `:` - open the command prompt, with suggestions for the command and what it takes
+- `:sort <col> [asc|desc]`, `:filter <col> <pat>`, `:exclude <col> <pat>` - sort and filter by column name
+- `:s/pat/rep/` - substitute in the current column (`:s/pat/rep/g` in all columns)
+- `:agg sum(amount), avg(amount)` - in a pivot, add aggregates per group
+- `:bucket time 5m` - group rows into time buckets
+- `:w [path]`, `:o <path>`, `:q` - write, open, close
+- `:set theme <name>`, `:set keymap <name>`, `:set max-lines <N>` - change a setting and save it
+
 **Help**:
-- `?` - show the help screen with all keybindings
+- `?` - show the help screen with all keybindings; `/` searches them, and the Config tab changes settings in place
+- `#` - type a caption to show over the table for a few seconds (for demos)
+
+**Agents**:
+- `nless --listen` - open a local control socket for this session
+- `claude mcp add nless -- nless-mcp` - register the bridge with Claude Code, once
 
 **Mouse**:
 - Left-click column headers to sort
