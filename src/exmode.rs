@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::actions::{self, set_sort, toggle_unique};
-use crate::app::{App, Ask, Severity};
+use crate::app::{App, Ask, Severity, commas};
 use crate::buffer::{self, Derive, Filter};
 use crate::suggest::{ColumnInfo, ExContext, ExModeProvider};
 use crate::types::ColumnType;
@@ -39,7 +39,18 @@ const ALIASES: &[(&str, &str)] = &[
     ("quit!", "quit!"),
     ("delim", "delim"),
     ("delimiter", "delim"),
+    ("header", "header"),
+    ("noheader", "noheader"),
     ("set", "set"),
+    ("limit", "limit"),
+    ("drop", "drop"),
+    ("pause", "pause"),
+    ("resume", "resume"),
+    ("disconnect", "disconnect"),
+    ("memory", "memory"),
+    ("mem", "memory"),
+    ("prof", "prof"),
+    ("profile", "prof"),
     ("help", "help"),
     ("clear", "clear"),
     ("reset", "clear"),
@@ -55,6 +66,7 @@ fn context(app: &App) -> ExContext {
         ..Default::default()
     };
     if let Some(t) = app.cur_tab() {
+        ctx.marks = t.marks.iter().map(|(c, r)| (*c, *r)).collect();
         if let Some(b) = t.buf.as_ref() {
             let d = app.data_of(t);
             ctx.columns = b.columns.iter().map(|c| ColumnInfo { name: c.name.clone(), hidden: c.hidden }).collect();
@@ -95,6 +107,171 @@ pub fn submit(app: &mut App, value: &str) {
     }
     if !dispatch(app, text) {
         open_with(app, text);
+    }
+}
+
+/// `:limit <N|size|off> [drop|pause|disconnect]`: keep only the newest N
+/// lines of each input, or the newest that fit in that much memory, in
+/// this run; with `pause`, stop reading there and drop none; with
+/// `disconnect`, close the input there.
+fn cmd_limit(app: &mut App, args: &str) -> bool {
+    use crate::limit::{Asked, AtLimit, Limit, LimitFrom, MemoryLimit, parse_limit, split_at_limit};
+    let (args, at) = split_at_limit(args);
+    if let Some(at) = at
+        && args.is_empty()
+    {
+        let before = app.lines_gone();
+        app.set_at_limit(at);
+        let none = if app.limit.is_none() && app.memory_limit.is_none() { " (no limit is set: :limit 100k, :limit 500mb)" } else { "" };
+        let msg = match (at, app.lines_gone() - before) {
+            (AtLimit::Pause, _) => format!("At a limit reading pauses and no line is dropped{none}"),
+            (AtLimit::Close, _) => format!("At a limit the input is disconnected: its writer is let go, and the lines up to it are kept{none}"),
+            (AtLimit::Drop, 0) => format!("At a limit the oldest lines go as new ones come{none}"),
+            (AtLimit::Drop, n) => format!("At a limit the oldest lines go as new ones come; dropped {} older lines", commas(n)),
+        };
+        app.notify(msg, Severity::Info);
+        return true;
+    }
+    if args.trim().is_empty() {
+        let msg = match app.limits_said() {
+            said if said.is_empty() => "No row limit. :limit N keeps only the newest N rows, :limit 500mb those that fit in 500 MB".to_string(),
+            said => format!("{}\n:limit off takes it off", said.join("\n")),
+        };
+        app.notify(msg, Severity::Info);
+        return true;
+    }
+    let before = app.lines_gone();
+    let dropped = |app: &App| match app.lines_gone() - before {
+        0 => String::new(),
+        n => format!("; dropped {} older lines", commas(n)),
+    };
+    let asked = parse_limit(args);
+    // (said before the limit is set: under `pause` no line goes for it)
+    if let (Ok(_), Some(at)) = (&asked, at) {
+        app.set_at_limit(at);
+    }
+    // (what is said in place of the lines that went, where none do)
+    let holds = match app.at_limit {
+        AtLimit::Drop => None,
+        AtLimit::Pause => Some(("Reading pauses", "no line is dropped (:limit drop keeps the newest instead)")),
+        AtLimit::Close => Some(("The input is disconnected", "the lines up to it are kept, and its writer is let go (:limit pause waits instead)")),
+    };
+    match asked {
+        Err(e) => {
+            app.notify(e, Severity::Error);
+            false
+        }
+        Ok(Asked::Off) => {
+            app.set_limit(None);
+            app.set_memory_limit(None);
+            app.notify("Limit off: every line is kept from now on", Severity::Info);
+            true
+        }
+        Ok(Asked::Lines(n)) => {
+            app.set_limit(Some(Limit { lines: n, from: LimitFrom::Command }));
+            if let Some((what, then)) = holds {
+                app.notify(format!("{what} at {} lines of each input: {then}", commas(n)), Severity::Info);
+            } else {
+                app.notify(format!("Keeping the newest {} lines of each input{}", commas(n), dropped(app)), Severity::Info);
+            }
+            true
+        }
+        Ok(Asked::Memory(bytes)) => {
+            app.set_memory_limit(Some(MemoryLimit::new(bytes, LimitFrom::Command)));
+            if !app.hold_to_memory_now() {
+                app.set_memory_limit(None);
+                app.notify(NO_READING, Severity::Error);
+                return false;
+            }
+            let size = crate::memory::size(bytes);
+            if let Some((what, then)) = holds {
+                app.notify(format!("{what} when nless holds about {size}: {then}"), Severity::Info);
+            } else {
+                app.notify(format!("Keeping nless to about {size}: the oldest lines go as new ones come{}", dropped(app)), Severity::Info);
+            }
+            true
+        }
+    }
+}
+
+const NO_READING: &str = "The memory nless holds cannot be read on this system: give a number of lines (:limit 100k)";
+
+/// `:set max-memory <size|off>`: a limit on the memory, saved for the runs
+/// to come.
+fn save_max_memory(app: &mut App, value: &str) -> bool {
+    use crate::limit::{LimitFrom, MemoryLimit, parse_memory};
+    match parse_memory(value) {
+        Err(e) => {
+            app.notify(e, Severity::Error);
+            false
+        }
+        Ok(bytes) => {
+            // (kept in megabytes: a number a person can read in the file)
+            let mb = bytes.map_or(0, |b| ((b >> 20) as usize).max(1));
+            app.set_memory_limit((mb > 0).then(|| MemoryLimit::new((mb as u64) << 20, LimitFrom::Setting)));
+            if !app.hold_to_memory_now() {
+                app.set_memory_limit(None);
+                app.notify(NO_READING, Severity::Error);
+                return false;
+            }
+            app.config.max_memory_mb = mb;
+            let _ = app.config.save();
+            app.notify(
+                match mb {
+                    0 => "Saved max_memory_mb: off".to_string(),
+                    mb => format!("Saved max_memory_mb: nless is kept to about {}", crate::memory::size((mb as u64) << 20)),
+                },
+                Severity::Info,
+            );
+            true
+        }
+    }
+}
+
+/// `:set at-limit <drop|pause|disconnect>`: what is done at a limit,
+/// saved for the runs to come.
+fn save_at_limit(app: &mut App, value: &str) -> bool {
+    use crate::limit::AtLimit;
+    let Some(at) = AtLimit::parse(value) else {
+        app.notify(format!("Not a way to keep a limit: {} (drop: the oldest lines go; pause: reading waits; disconnect: the input is closed)", value.trim()), Severity::Error);
+        return false;
+    };
+    app.set_at_limit(at);
+    // (`drop` is how it is with nothing saved)
+    app.config.at_limit = if at.holds() { at.name().to_string() } else { String::new() };
+    let _ = app.config.save();
+    app.notify(
+        match at {
+            AtLimit::Pause => "Saved at_limit: reading pauses at a limit and no line is dropped",
+            AtLimit::Close => "Saved at_limit: the input is disconnected at a limit, and the lines up to it are kept",
+            AtLimit::Drop => "Saved at_limit: the oldest lines go at a limit",
+        },
+        Severity::Info,
+    );
+    true
+}
+
+/// `:set max-lines <N|off>`: the same, saved for the runs to come.
+fn save_max_lines(app: &mut App, value: &str) -> bool {
+    use crate::limit::{Limit, LimitFrom, parse_lines};
+    match parse_lines(value) {
+        Err(e) => {
+            app.notify(e, Severity::Error);
+            false
+        }
+        Ok(n) => {
+            app.config.max_lines = n.unwrap_or(0);
+            let _ = app.config.save();
+            app.set_limit(n.map(|lines| Limit { lines, from: LimitFrom::Setting }));
+            app.notify(
+                match n {
+                    Some(n) => format!("Saved max_lines: the newest {} lines of each input are kept", commas(n)),
+                    None => "Saved max_lines: off".to_string(),
+                },
+                Severity::Info,
+            );
+            true
+        }
     }
 }
 
@@ -217,17 +394,80 @@ fn dispatch(app: &mut App, text: &str) -> bool {
             }
             true
         }
+        "header" | "noheader" => {
+            actions::set_header(app, cmd == "header");
+            true
+        }
         "set" => {
             let parts: Vec<&str> = args.splitn(2, char::is_whitespace).filter(|s| !s.is_empty()).collect();
             if parts.len() < 2 {
-                app.notify("Usage: set theme <name> | set keymap <name>", Severity::Error);
+                app.notify("Usage: set theme <name> | set keymap <name> | set max-lines <N|off> | set max-memory <size|off> | set at-limit <drop|pause|disconnect>", Severity::Error);
                 return true;
             }
             let val = parts[1].trim();
             match parts[0].to_lowercase().as_str() {
                 "theme" => actions::apply_theme(app, val),
                 "keymap" => actions::apply_keymap(app, val),
+                "max-lines" | "max_lines" => return save_max_lines(app, val),
+                "max-memory" | "max_memory" | "max_memory_mb" => return save_max_memory(app, val),
+                "at-limit" | "at_limit" => return save_at_limit(app, val),
                 s => app.notify(format!("Unknown setting: {s}"), Severity::Error),
+            }
+            true
+        }
+        "limit" => cmd_limit(app, args),
+        "drop" => {
+            let n = app.clear_rows();
+            if n > 0 {
+                app.notify(format!("Dropped {} lines; what arrives from now on is shown", commas(n)), Severity::Info);
+            } else {
+                app.notify("No rows to drop", Severity::Info);
+            }
+            true
+        }
+        "pause" | "resume" => {
+            let pause = canon == "pause";
+            if !pause && !app.is_paused() && app.full {
+                app.notify("Reading waits at the limit: :limit <more>, :drop or :limit off reads on", Severity::Info);
+            } else if pause == app.is_paused() {
+                app.notify(if pause { "Reading is already paused (:resume reads on)" } else { "Reading is not paused" }, Severity::Info);
+            } else if pause && !app.reading() {
+                app.notify("Nothing is being read: every input has ended", Severity::Info);
+            } else {
+                app.set_paused(pause);
+                app.notify(if pause { "Reading is paused; the input waits (:resume reads on)" } else { "Reading again" }, Severity::Info);
+            }
+            true
+        }
+        "disconnect" => {
+            use crate::limit::Disconnected;
+            let Some(s) = app.cur_tab().map(|t| app.input_stream(t.stream)) else { return true };
+            if app.streams[s].own {
+                app.notify("This tab has no input: nless writes it.  q closes it", Severity::Info);
+                return true;
+            }
+            let did = app.disconnect(s, false);
+            app.notify(
+                match did {
+                    Disconnected::Closed => "Disconnected: the input is closed and its writer let go.  What was read stays; nothing more is read",
+                    Disconnected::Unfollowed => "The file is no longer followed.  What was read stays",
+                    Disconnected::Ended => "Nothing to disconnect: the input has ended",
+                },
+                Severity::Info,
+            );
+            true
+        }
+        "memory" => {
+            app.check_memory();
+            let report = app.memory_report();
+            app.notify_titled("Memory", report, Severity::Info, 20.0);
+            true
+        }
+        "prof" => {
+            match args.trim() {
+                "" | "bars" => app.open_prof(false),
+                "table" | "rows" => app.open_prof(true),
+                other => app.notify(format!("Unknown: {other}. Use :prof, or :prof table for the readings as rows"), Severity::Error),
             }
             true
         }

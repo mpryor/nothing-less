@@ -346,6 +346,18 @@ The `request` column is now split into `method`, `path`, and `query` columns.
 2. Press `d`, type `&`, press ++enter++
 3. Each query parameter is split into its own column
 
+**Split a column with a log format:**
+
+Tools such as `stern` put the pod and container in front of each log line. Split those off first, then let a log format read the rest:
+
+1. Press `D` and enter `(\S+) (\S+) (.*)`. Name the columns `pod`, `container` and `message`
+2. Move to `message` and press `d`. The log formats that match its values come first, with a confidence
+3. Choose one, such as **HAProxy HTTP**, or type its name. Your saved formats are there too
+
+As you move through the suggestions, or type a delimiter or regex, the table shows the rows around the cursor the way it would split them. Nothing changes until you press ++enter++.
+
+`message` stays, so lines the format does not match are still there, with the new columns empty. A new column whose name is taken gets the split column's name in front, such as `message.status`.
+
 ---
 
 ## 7. Kubectl and Aligned Output
@@ -383,6 +395,28 @@ nless auto-detects the double-space-aligned format. If it doesn't, press `D` and
 - Press `c` and select `RESTARTS`, then press `s` to find pods with the most restarts
 - Press `c` and select `STATUS`, then press `e` and type `Running` to see non-running pods
 
+### Several tables in one output
+
+Some commands print one table under another: `kubectl get all` prints the pods, then the services, then the deployments, each with its own header; `netstat -an` prints the connections and then the UNIX sockets, each under a title.
+
+```bash
+kubectl get all | nless
+```
+
+nless opens each table in a buffer of its own. The first stays in view, and a notice says where it ends:
+
+```
+Table ends at line 4: the table under it is in the buffer “table 2”
+```
+
+A buffer is named by the title above its table (`Active UNIX domain sockets`) or, without one, `table 2`, `table 3`. Press `L` and `H` to move between them, or a buffer's number. To start on another table, name it:
+
+```bash
+kubectl get all | nless --table 2
+```
+
+Each buffer has its own columns, filters and sort. The lines of the other tables are in the first buffer's `~` view, and `D` → `raw` shows the whole output as it was printed. A table ends at a blank line followed by lines that are not laid out like its rows, or at a title over a header of other columns. Up to ten tables of an input are opened.
+
 ---
 
 ## 8. Raw Pager Mode
@@ -396,7 +430,7 @@ Raw mode activates automatically when:
 - The input has no consistent delimiter (e.g. source code, config files, free-form logs)
 - You explicitly pass `--raw` on the command line
 
-You can also switch any buffer to raw mode (and back) with `D`.
+You can also switch any buffer to raw mode (and back) with `D`. While you choose or type a delimiter there, the table shows the first lines split by it. Scroll it with ++page-up++, ++page-down++ and ++shift++ with an arrow key, or the mouse. Nothing changes until you press ++enter++.
 
 ### Browsing unstructured text
 
@@ -431,7 +465,7 @@ nless detects no consistent delimiter and opens in raw mode. The background is s
 - `j` / `k` to scroll line by line
 - `g` to jump to the top, `G` to the bottom
 - `ctrl+d` / `ctrl+u` to page down and up
-- `h` / `l` to scroll horizontally for long lines
+- `←` / `→` or `h` / `l` to scroll horizontally for long lines, `$` to the end of the line and `0` back to its start
 
 **Search within raw text:**
 
@@ -478,6 +512,27 @@ nless --raw /var/log/syslog
 ```
 
 This is the fastest way to browse a file — nless loads data incrementally and renders only the visible lines, so even a million-line file is responsive immediately.
+
+### Data without a header
+
+Some output has no header line: `mount`, `du -sh *`, `wc -l *`, `/proc/meminfo`, an export of numbers.
+
+```bash
+du -sh /var/log/* | nless
+```
+
+When the first line is a row like the ones under it, nless keeps it as a row and names the columns `col1`, `col2` and so on. A notice says so when the data opens. Use those names where a column is asked for, as in `-s col1=desc`.
+
+nless only does this when the first line gives it away: it holds a value that could not name a column (a size, a path, a timestamp) in a column of such values, or a word that nearly every line has in the same place. A first line of plain words over plain words is taken as the header, as before.
+
+When nless reads the first line wrongly, say which it is. On the command line, `--no-header` makes the first line a row and `--header` makes it the header, in the TUI and with `--no-tui`:
+
+```bash
+nless --no-header names.csv
+cut -d, -f1,3 names.csv | nless --no-tui --no-header -s col1=asc
+```
+
+In the TUI, press `^` to read the first line the other way, and again to go back (`:header` and `:noheader` say which). The choice stays when you change the delimiter, and a saved session or recipe keeps it.
 
 ---
 
@@ -848,9 +903,9 @@ nless server.log -w 'timestamp 5m'
 
 ## 14. Auto-Detecting Log Formats
 
-nless can automatically detect common log formats and apply the right regex delimiter with a single keypress. This saves you from manually writing regex patterns for well-known formats like syslog, Apache access logs, Spring Boot, and more.
+nless detects common log formats when it opens your data, and applies the right regex delimiter. Press `P` to choose another. This saves you from manually writing regex patterns for well-known formats like syslog, Apache access logs, Spring Boot, and more.
 
-### One-press log parsing
+### Opening a log
 
 Create a file called `syslog.log`:
 
@@ -866,18 +921,40 @@ Jan  5 14:24:01 myhost systemd[1]: Starting Daily apt download activities...
 nless syslog.log
 ```
 
-1. The file opens in space-aligned or raw mode — not very useful for analysis
-2. Press `P` — nless samples the data, matches it against 19 built-in log formats, and detects "Syslog (RFC 3164)"
-3. The data is instantly parsed into columns: `timestamp`, `host`, `process`, `pid`, `message`
-4. The status bar shows `delim: Syslog (RFC 3164)` instead of a raw regex
+1. nless samples the data, matches it against 22 built-in log formats, and detects "Syslog (RFC 3164)"
+2. The data is parsed into columns: `timestamp`, `host`, `process`, `pid`, `message`
+3. The status bar shows `delim: Syslog (RFC 3164)` instead of a raw regex
+
+### Choosing another layout
+
+Press `P` to see every way nless can split the lines: the delimiters, your saved formats and the built-in ones, in one list sorted by confidence.
+
+The confidence comes from a sample of lines from across the data. It is the share of lines that fit, lowered when the match could be an accident. For example, a delimiter scores higher when there is a header row, and a format nless made up from the data scores lower than a built-in one. Of two saved formats that both match, the one with more columns scores higher.
+
+As you move through the list with ++up++ and ++down++, the table shows the first 200 lines the way the highlighted one would split them. Nothing changes until you press ++enter++, which applies it and clears the filters and sort; ++escape++ goes back to the view you had. Scroll the preview with ++left++ and ++right++, ++page-up++ and ++page-down++, or the mouse.
+
+### Logs behind a prefix
+
+Container tools put something in front of each line, such as the pod and container. `P` lists these prefixes too, alone and together with each saved or built-in format that matches the rest of the line:
+
+```
+ 93%  stern + HAProxy HTTP (pod, container, host, client_ip, client_port +19)
+ 85%  stern (pod, container, message)
+```
+
+With a pair like the first, lines the format does not match are kept, with their text in the `unparsed` column. When both parts have a column of the same name, the prefix's gets `log_` in front.
+
+nless knows the output of `stern` (also with `-A`), `kubectl logs --prefix`, `docker compose logs` and CRI log files, and the timestamps these add with `-t` or `--timestamps`. For any other prefix, split it off with `D` and then use `d` on the rest, as in [tutorial 6](#6-splitting-columns-with-regex-capture-groups).
+
+Type to filter the list. If nless picked the wrong format, this is the way back.
 
 Now you can use all the usual tools — filter by `host`, sort by `process`, pivot by `pid`, search within `message`.
 
 ### Supported formats
 
-Press `P` on any of these log formats and nless will detect them automatically:
+nless detects these log formats automatically:
 
-- **Web servers** — Apache/nginx Combined and Common, NGINX error logs
+- **Web servers** — Apache/nginx Combined and Common, NGINX error logs, HAProxy HTTP, HTTPS and TCP logs
 - **System logs** — Syslog RFC 3164 (BSD) and RFC 5424
 - **Java/Spring** — Spring Boot / Logback, ISO 8601 + Level + Logger
 - **Python** — `WARNING:root:message` format and `timestamp - logger - LEVEL - message` format
@@ -890,17 +967,25 @@ Press `P` on any of these log formats and nless will detect them automatically:
 - **AWS** — CloudWatch / Lambda log format
 - **Generic** — ISO 8601 timestamps with level, bracket timestamp formats
 
-If no known format matches (e.g. CSV data), nless shows "No known log format detected".
+CSV files and other tables with a header row keep their own columns, even when a broad saved format matches their lines.
 
 ### Saving custom log formats
 
-If your application uses a non-standard log format, you can save it for future `P` detection:
+If your application uses a non-standard log format, you can save it, and nless will detect it from then on:
 
 1. Press `D` and enter a regex that matches your log format (named or unnamed capture groups both work — the regex wizard will help you name any unnamed groups)
-2. After the delimiter is applied, nless prompts: "Save as log format? Enter name (Esc to skip)"
+2. After the delimiter is applied, nless prompts: "Enter name to save format or press <ESC> to skip"
 3. Type a name (e.g. "My App Log") and press ++enter++
 
-The format is saved to `~/.config/nless/log_formats.json` and will be checked first (with higher priority) the next time you press `P`. See [Custom Log Formats](configuration.md#custom-log-formats) for details on editing the file directly.
+When nless has guessed a format (**Auto-detected**), you can save it without writing a regex:
+
+1. Press `P` and choose **Auto-detected**, also when it is the one in use
+2. Type a name for the format and press ++enter++, or press ++escape++ to leave it unsaved
+3. nless goes through the columns one by one, with a sample value of each. Type a new name, or press ++enter++ to keep the one it made up. ++escape++ keeps the rest as they are
+
+The format is saved after the last column. Renaming a column clears the filters and sort. Names can hold letters, digits and underscores; spaces become underscores.
+
+The format is saved to `~/.config/nless/log_formats.json` and will be checked first (with higher priority) the next time you open matching data. See [Custom Log Formats](configuration.md#custom-log-formats) for details on editing the file directly.
 
 ---
 
@@ -939,6 +1024,30 @@ nless: 3 lines left out: not 5 columns like the header (first: line 1042)
 ```
 
 In the TUI the same lines are in the `~` view, and `=` counts them.
+
+A log is read by its format, as in the TUI, and the format is named on stderr:
+
+```bash
+nless --no-tui -f 'status=500' -c 'ip|path|status' access.log
+```
+
+```
+nless: detected log format: Apache/nginx Combined
+```
+
+Give `-d` (`-d raw` for the lines as they are, `-d ' '` to split at spaces) to read it another way.
+
+Of an output that holds several tables, batch mode writes the first and says where it ends. `--table` picks another:
+
+```bash
+kubectl get all | nless --no-tui --table 2 -o json
+```
+
+```
+nless: the table ends at line 4: the 4 lines under it are another table, left out (--table 2 reads it)
+```
+
+A number past the last table is an error (`nless: --table 4: the input has 3 tables`) and nothing is written.
 
 ### Interactive pipe mode
 

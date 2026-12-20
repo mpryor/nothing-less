@@ -75,6 +75,8 @@ pub struct BufferState {
     pub delimiter: Option<String>,
     pub delimiter_regex: Option<String>,
     pub delimiter_name: Option<String>,
+    /// The first line is a row, not the header (found so, or said so).
+    pub no_header: bool,
     pub raw_mode: bool,
     pub sort_column: Option<String>,
     pub sort_reverse: bool,
@@ -157,7 +159,7 @@ fn opt(s: &Option<String>) -> Value {
     s.as_ref().map_or(Value::Null, |s| Value::String(s.clone()))
 }
 
-fn state_to_value(s: &BufferState) -> Value {
+pub(crate) fn state_to_value(s: &BufferState) -> Value {
     let filters: Vec<Value> = s
         .filters
         .iter()
@@ -223,7 +225,7 @@ fn state_to_value(s: &BufferState) -> Value {
     for (k, v) in &s.marks {
         marks.insert(k.clone(), Value::from(*v));
     }
-    json!({
+    let mut v = json!({
         "delimiter": opt(&s.delimiter),
         "delimiter_regex": opt(&s.delimiter_regex),
         "delimiter_name": opt(&s.delimiter_name),
@@ -245,7 +247,12 @@ fn state_to_value(s: &BufferState) -> Value {
         "source_labels": s.source_labels,
         "marks": Value::Object(marks),
         "aggregates": s.aggregates,
-    })
+    });
+    // written only when so: a table with a header is saved as Python saves it
+    if s.no_header {
+        v["no_header"] = Value::Bool(true);
+    }
+    v
 }
 
 pub fn session_to_value(s: &Session) -> Value {
@@ -427,6 +434,7 @@ pub fn state_from_value(v: &Value) -> Result<BufferState, String> {
         delimiter: get_str(b, "delimiter"),
         delimiter_regex: get_str(b, "delimiter_regex"),
         delimiter_name: get_str(b, "delimiter_name"),
+        no_header: get_bool(b, "no_header", false),
         raw_mode: get_bool(b, "raw_mode", false),
         sort_column: get_str(b, "sort_column"),
         sort_reverse: get_bool(b, "sort_reverse", false),
@@ -702,6 +710,7 @@ pub fn capture_tab(t: &Tab, d: &Data, merged: bool) -> BufferState {
         cursor_row: t.row as i64,
         cursor_column: t.col as i64,
         delimiter_name: t.parse.name.clone(),
+        no_header: t.parse.splitter.as_ref().is_some_and(|sp| sp.headless),
         raw_mode: t.parse.raw_mode(),
         ..Default::default()
     };
@@ -838,19 +847,36 @@ fn abspath(p: &str) -> String {
 }
 
 fn capture_session(app: &App, name: &str) -> Session {
-    let groups = (0..app.groups.len())
+    // (nless's own feed, `:prof`, is of this run: it is not saved)
+    let saved: Vec<usize> = (0..app.groups.len()).filter(|&gi| !app.streams[app.groups[gi].stream].own).collect();
+    let current = saved.iter().position(|&gi| gi == app.cur_group).unwrap_or(0);
+    let groups = saved
+        .into_iter()
         .map(|gi| {
             let g = &app.groups[gi];
-            let st = &app.streams[g.stream];
+            // the tabs of the tables under the first are not saved, nor
+            // those made from them: a tab is made again as a view of the
+            // first table.  They open by themselves when the input is read
+            let start = g.tabs.first().map(|t| t.parse.start);
+            let kept = |t: &&Tab| Some(t.parse.start) == start;
+            let cur = g.tabs.get(g.cur).filter(kept).map_or(0, |_| g.tabs[..g.cur].iter().filter(kept).count());
             SessionGroup {
                 name: g.name.clone(),
                 data_source: data_source(app, gi),
-                buffers: g.tabs.iter().map(|t| capture_tab(t, &st.data, st.merged)).collect(),
-                active_buffer_idx: g.cur as i64,
+                buffers: g
+                    .tabs
+                    .iter()
+                    .filter(kept)
+                    .map(|t| {
+                        let st = &app.streams[t.stream];
+                        capture_tab(t, &st.data, st.merged)
+                    })
+                    .collect(),
+                active_buffer_idx: cur as i64,
             }
         })
         .collect();
-    Session::new(name.to_string(), groups, app.cur_group as i64)
+    Session::new(name.to_string(), groups, current as i64)
 }
 
 /// `capture_view_state`: no cursor, no tab name.
@@ -914,8 +940,16 @@ fn exact_resolver(names: &HashSet<String>) -> impl Fn(&str) -> Option<String> + 
 pub fn apply_state(t: &mut Tab, d: &mut Data, s: &BufferState, notes: &mut Notes) -> Vec<String> {
     let mut skipped = vec![];
 
-    // 1. delimiter
-    if !delimiters_match(t, s) {
+    // 1. delimiter, and the first line as it was read: a session from
+    // before a table could be found to have no header had one
+    let header_line = s.delimiter.as_deref().is_some_and(|d| !matches!(d, "" | "raw" | "json"))
+        && s.delimiter_regex.as_deref().is_none_or(str::is_empty)
+        && !s.raw_mode;
+    let header_differs = header_line && t.parse.splitter.as_ref().is_some_and(|sp| sp.headless != s.no_header);
+    if !delimiters_match(t, s) || header_differs {
+        if header_line {
+            t.parse.header_given = Some(!s.no_header);
+        }
         let input = s
             .delimiter_regex
             .clone()
@@ -1154,13 +1188,18 @@ fn now_secs() -> f64 {
 }
 
 /// Apply `s` to tab `ti` of group `gi` now, or once it is set up.
-fn apply_to(app: &mut App, gi: usize, ti: usize, s: &BufferState) -> Vec<String> {
-    let App { groups, streams, .. } = app;
-    let t = &mut groups[gi].tabs[ti];
+pub(crate) fn apply_to(app: &mut App, gi: usize, ti: usize, s: &BufferState) -> Vec<String> {
+    let t = &mut app.groups[gi].tabs[ti];
     if t.buf.is_none() {
         t.pending = Some(Box::new(s.clone()));
         return vec![];
     }
+    if !delimiters_match(t, s) {
+        let value = s.delimiter.as_deref().filter(|_| s.delimiter_regex.as_deref().is_none_or(str::is_empty));
+        crate::joined::prepare(app, gi, ti, value.unwrap_or_default());
+    }
+    let App { groups, streams, .. } = app;
+    let t = &mut groups[gi].tabs[ti];
     let d = &mut streams[t.stream].data;
     let mut notes = Notes::default();
     let skipped = apply_state(t, d, s, &mut notes);

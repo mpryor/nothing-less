@@ -23,4 +23,3 @@ PID #   TTY     TIME @     CMD
 
 Row: 1/3 Col: 1/4 | Delim: space
 --- toasts
-2 rows not matching columns, skipped. Use 'raw' delimiter (press D) to disable parsing.

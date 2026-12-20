@@ -1,0 +1,16 @@
+[package]
+name = "snip"
+description = "The Rust snippets of docs/rust-rewrite.md"
+publish = false
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+memchr = "2"
+mimalloc = "0.1"
+rayon = "1"
+regex = "1"
+ahash = "0.8"
+
+# not part of the nless package
+[workspace]

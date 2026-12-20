@@ -99,6 +99,9 @@ time_window: dates300.csv -- @ =30d enter
 highlight: web.csv -- l plus =b enter
 highlight_reset: web.csv -- l plus =b enter x
 detect_format: syslog.log -- P
+detect_haproxy: haproxy.log --
+preview_format: haproxy.log -- P down
+preview_csv: people-1000.csv -- P r a w
 rename_tab: web.csv -- r =mine enter
 add_buffer: web.csv -- N
 add_close: web.csv -- N q

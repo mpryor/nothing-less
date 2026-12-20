@@ -7,10 +7,10 @@
            s/pat/rep/i  Case-insensitive substitute
           s/pat/rep/gi  All columns, case-insensitive
 
-                        Filtering & Sorting
+                        Filtering & Sorting                                                                                            ▄▄
  sort <col> [asc|desc]  Sort by column name
     filter <col> <pat>  Filter column by pattern (alias: f)
-   exclude <col> <pat>  Exclude matches from column (alias: e)                                                                         ▅▅
+   exclude <col> <pat>  Exclude matches from column (alias: e)
      where <condition>  Filter by expression: latency > 500 && code != 200
    let <name> = <expr>  Add a computed column: secs = ms / 1000 (alias: add-column)
   agg <fn>(<col>), ...  Per-group sum, avg, min, max, distinct (alias: aggregate)

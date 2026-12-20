@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (2026-12-18)
+## 2.0.0 (2026-12-20)
 
 nless is now written in Rust. The keys, commands, options, config files,
 sessions, views and recipes are the same as before.
@@ -9,14 +9,78 @@ sessions, views and recipes are the same as before.
 
 - ship as a self-contained program; Python is no longer needed to run it
 - load and update views much faster: a CSV file with a million rows opens in under a second, and sorting, filtering and grouping it each take well under a second on an 8-core laptop
-- search keybindings and ex-mode commands in the help screen
+- split a file's lines into columns several times faster in the TUI, for every delimiter, for a regex with groups (the built-in log formats too) and for JSON: on an 8-core desktop a million JSON lines open in 0.15 s where they took 0.44 s, and a Spring Boot log of a million lines in 0.1 s where it took 0.43 s. `--no-tui` is as fast as before
+- search keybindings and ex-mode commands in the help screen, by their words in any order and form (`columns splitting` finds `Split column`) and by what other tools call them (`cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`)
 - edit settings from the help screen's Config tab
+- open each table of an output that holds several (`kubectl get all`, `netstat -an`) in a buffer of its own, named by the title above it or `table 2`, `table 3`; a notice says at which line the first ends. `--table N` shows the Nth first, and with `--no-tui` writes it instead of the first
+- choose any saved format, built-in format or delimiter from one list with `P`, sorted by confidence, with a live preview of the highlighted one
+- offer the prefixes of stern, kubectl, docker compose and CRI logs with `P`, alone and combined with each log format that matches the rest of the line
+- split a single column by a saved or built-in log format with `d`
+- preview the lines under a delimiter while choosing or typing it with `D`, and say so when it splits nothing or few of the lines fit it
+- preview the new columns while choosing or typing what to split a column by with `d`, and scroll to them
+- scroll a preview with page up, page down, shift and the arrow keys, or the mouse
+- scroll sideways with the left and right arrow keys, also along a raw line or a cell wider than the screen, and with a sideways wheel
+- rename the columns of an auto-detected format when saving it
+- detect HAProxy HTTP, HTTPS and TCP logs
+- list the delimiters for `D` sorted by confidence, as `P` does, with those typed before and `json`
+- keep the first line as a row when a table has no header (`mount`, `du -sh *`, `wc -l *`, `ls -l`, `/proc/meminfo`, a file of numbers): the columns are named `col1`, `col2`, … and a notice says so, where the first row used to be taken for the header. A first line of plain words over plain words is still the header
+- hold an endless stream to the newest N lines with `--max-lines N`, `:limit N` in a run, or `:set max-lines N` saved for every run. The status bar counts the lines dropped from the first one, and row accounting says that they are in no count. `:drop` clears the rows read so far, `:pause` and `:resume` stop and start reading. Nothing is dropped unless a limit is set
+- hold nless to an amount of memory with `--max-memory 500mb`, `:limit 500mb` in a run, or `:set max-memory 500mb` saved for every run: it reads what the process holds and keeps the newest lines that fit, dropping the oldest as new ones come. The dropped lines are counted as with `--max-lines`, and both limits can be set. A file larger than the limit is read without going over it: a 1.5 GB CSV file under `300mb` stays under 320 MB
+- stop reading at a limit in place of dropping the oldest lines, with `--at-limit pause`, `:limit 100k pause` (or `:limit 500mb pause`) in a run, or `:set at-limit pause` saved for every run. Every line read is kept; the status bar says `Full: reading waits` and the input waits, as for `:pause`, until `:limit <more>`, `:drop`, `:limit drop` or `:limit off` makes room
+- `:disconnect` closes the input of the current tab for good and keeps what was read. Where `:pause` leaves a pipe's writer waiting in a write, this lets it go: it gets a broken pipe, a command opened with `!` is told to end, and a file is no longer followed. `--at-limit disconnect` (`:limit 100k disconnect`, `:set at-limit disconnect`) does it when a limit is reached, so a stream is read up to the limit and then let go. The status bar says `Disconnected`, with the count of lines read past a limit that were not kept
+- `--max-lines` takes `100k` and `2m` as `:limit` does, and a file read under it is no longer held whole in memory before its oldest lines go: a 1.5 GB CSV file under `--max-lines 100k` takes 450 MB at the most where it took 3.2 GB, and is read as fast
+- give memory back to the system once a file has been read: nless held about twice what its rows take (730 MB for a 148 MB CSV file) until the next thing it did, and now settles at what they take (390 MB) within a second
+- `:prof` opens a tab that watches nless itself, a reading a second: a bar each for the memory it holds and what fills it (lines, columns, views, the rest), the lines and text read, what waits to be taken in, processor time, how long the main loop works and draws, and its slowest turn, each with the readings before it as a line of marks. `:prof table` shows the readings as rows to sort, filter and write out
+- help with the arguments of a command in the `:` prompt, where it only suggested the commands and a few of their arguments. A line above the suggestions shows how the command is written, the argument being typed in bold and what it is beside it (`sort <column> [asc|desc]  the column to sort by`), also for a command with nothing to suggest (`:mark`, `:s/…/…/`). The suggestions now cover `:limit` (sizes, units for a number typed, and what to do at the limit), `:prof`, `:recipe`, `:delmark` (the marks there are) and `:w -`, and each says what it does where a word alone would not (`limit 500mb pause — at the limit, stop reading: nothing is dropped`). `:where` and `:let` are completed a piece at a time: a column or function, a comparison, the values of the column compared (numbers bare, text in quotes), then `&&` or `||`
+- watch nless's own memory against what the machine or container has left: a warning when it gets short, a question when it is nearly full (keep the newest half, drop the rows, pause, or carry on), and a pause in reading when it is full. `:memory` shows what is held, what takes it, and how long the growth leaves
+- say what the first line is when nless reads it wrongly: `--header` and `--no-header` on the command line (in the TUI and with `--no-tui`), `^` in the TUI to read it the other way, and `:header` / `:noheader`. The choice stays when the delimiter changes; sessions and recipes record how the first line was read, and those saved before read it as the header it was then
 
 ### Fix
 
+- show the new rows of a fast stream in green: above about 100,000 lines a second no row was ever marked, because the stream never looked like it had finished loading. A source that stops between its writes is now taken as live at any rate
+- keep the command when a suggestion is taken for `:w`, `:o` or `:delim`: the suggestion was the file or delimiter alone, so Tab or Enter on it replaced `w out.csv` with `out.csv`, which is no command
+- suggest the second argument after a column in quotes: `:sort "took ms" ` offered nothing, and `:filter "took ms" ` no values
+- show log lines that start with a bracket (`[08:00:00.000] ...`, `[INFO] ...`) as they arrive: they were taken for the start of a JSON array and held back two seconds at a time
+- show a big file's columns at their full width as soon as it has loaded; they could stay as narrow as its first rows until a key was pressed
+- detect columns separated by two or more spaces as such (`space+`) also when a single space would split the first lines alike, so a value with a space further down stays in one cell
+- detect a table under title lines that do not split, instead of opening it as `raw`
+- read a table under a title of several words (`Active Internet connections (only servers)`) with its own header, instead of taking the title for the header
+- read a `space` table the same when the delimiter is given with `-d` or chosen with `D` as when it is inferred: going to another delimiter and back no longer loses rows or splits `Mounted on` in two
+- rate `space` in the `D` list by the columns the table is read with
+- keep the header of a table whose header names a column in two words over cells of several (`Date Modified` in `eza -lh`), instead of leaving it out as a line above the table
+- read an aligned table by its header: a column is what stands under a name, so a cell of several words (`Virtual Disk` in `lsblk`, a date in `lastlog`, `ps -eo lstart` and `systemctl list-timers`, a description in `systemctl list-units`), a cell left empty (`docker ps` without ports, `loginctl` without a seat, `ss` without a process) and a name of two words (`Peer Address:Port`, `CONTAINER ID`) stay in their column
+- end such a table at a blank line that is followed by lines not laid out like its rows (the legend and the count under `systemctl list-units`): they are counted as skipped instead of read as rows, or instead of the table being split on every space
+- end a table where the next one starts without a blank line between: at a title that is no row of it, over a header of other columns (`Active UNIX domain sockets` in `netstat -an`, whose rows were read as connections cut at the wrong places, or the whole output opened as `raw` where little was connected). `--no-tui` says on stderr where the table ends and which `--table` reads the next
+- read the first table of `kubectl get all` as it reads alone (`space+`), not by lines of the tables under it
+- keep a row whose last cells are one space apart in a `space+` table (`enabled-runtime disabled` in `systemctl list-unit-files`), instead of skipping it
+- read plain `ps` output with all its rows and columns, and other indented tables without skipping their rows
+- read a table under the summary a command prints first (`top`, `w`, `ss -s`, `vmstat`, the legend of `dpkg -l`): the lines above are left out and counted, in the TUI and with `--no-tui`, instead of being taken for the header or leaving the table `raw`
+- read a table whose first column has no name (`free`), one with a tree in its first column (`findmnt`), and one where a single cell is far longer than the rest (a long command in `ps aux` or `ps -ef`)
+- read `PCPU` and `WHAT` in `w` as two columns when a command has several words: the last name stands one character left of its values
+- leave out the rule under a header (`pip list`, `psql`) instead of reading it as a row, and infer the delimiter from the other lines, so a `psql` result of one row is split at its `|`
+- read a table drawn with borders (`+---+` and `|`, Markdown, the box lines of `sqlite3 -box`) by its cells, without empty columns at the edges or rows of dashes; `│` is offered by `D` and `P` for such a table
+- rate a table drawn with borders by its cells in the `D` and `P` lists: `| 98%: 3 columns`, where the lines drawn in it and what is outside the bars counted against it (`49%: 5 columns`)
+- keep a value whole when it is wider than its column in a row further down than the lines the columns are taken from: a size written to the right (`931.5G` in `lsblk` was cut into `0 93` and `1.5G`) stays the size, and a value that pushes the rest of its row right (an IPv6 address in `netstat`, a long name in `conda list`) leaves each value after it in its own column, where the row was cut mid-word or left out
+- read a table by its columns when such a row is among the lines the columns are taken from (a long IPv6 address near the top of `netstat -tuln`, or two in one row), where the whole output opened as `raw`: the columns are those of the other rows, when no more than one row in four is pushed
+- open lines that are not a table as `raw` instead of splitting them: sentences with commas (`lspci`), a tree (`cargo tree`), times in padded brackets (`dmesg`, which was also taken for a JSON array), names set against their colons (`timedatectl`, `hostnamectl`), and several headers without rows (`ipcs`)
+- list the delimiter in use first with `D` when the other of `space` and `space+` also finds the header
+- split `a | b | c` at the pipes, not at the spaces around them
+- keep the title lines above a table when switching to `json` finds no JSON
+- take the first line of the table, not a title above it, as the header when switching the delimiter with `D` or `P`
+- read pretty-printed JSON when switching a raw view to `json` with `D` or `P`
+- keep a delimiter chosen with `D` or `P` while the first lines are still coming in
+- show the columns that `d` splits raw lines into
 - highlight new rows while tailing when the cells have no other styling
 - keep a detected log format when a stack trace arrives early
+- open a single line of words (`uptime`, `date`, `uname -a`, `id`) as `raw` with the line as its one row, in the TUI and with `--no-tui`, where its words were taken for the names of columns with no rows under them. One line split by commas, tabs or another delimiter is still a header
+- take `\s+` given with `-d` or typed at `D` as `space`, and `\s{2,}` or `\s\s+` as `space+`, where the characters themselves were looked for in the lines and nothing was split
+- read the first lines of a slow stream again as more arrive: a header that came alone, or a line or two of a command that prints slowly, were taken for whatever they looked like and stayed that way (a `kubectl` header as `space`, a first row as the header, `timedatectl` as a table). Until 15 lines are in, or the stream ends, each batch is read together with the lines before it, and the tab says `Read again with N lines in: …` when the reading changes; a tab that was sorted, filtered or otherwise changed in the meantime is left as it is
+- detect Apache and nginx access logs whose lines all have the same number of words
+- read a CSV file as CSV when its cells hold many words
+- keep CSV files and other tables as they are when a broad saved format also matches their lines
 - read JSON arrays and pretty-printed JSON in batch mode
+- read a log by its format with `--no-tui`, as the TUI does when it opens the file: an access log, syslog or Spring Boot log comes out in the format's columns and the format is named on stderr, where the lines used to be split at spaces or printed as they were; lines that do not match (a stack trace) are left out and counted on stderr
+- take the delimiter with `--no-tui` from the same lines of a file as the TUI (some from its start, middle and end, where it was the first twenty), so the two agree on `last`, `ss` and other output with a note under its rows
 - read .tsv files in the TUI
 - work out the columns again after switching to the space delimiter
 

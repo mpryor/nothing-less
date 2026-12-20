@@ -44,9 +44,32 @@ pub struct Args {
     /// Start in raw pager mode (no delimiter parsing)
     #[arg(long)]
     pub raw: bool,
+    /// Keep only the newest N lines of each input, for streams that do not
+    /// end (0: no limit in this run, whatever is saved)
+    #[arg(long = "max-lines", value_name = "N", value_parser = crate::limit::lines_flag)]
+    pub max_lines: Option<usize>,
+    /// Keep nless to about this much memory (500mb, 2gb): the oldest lines
+    /// go as new ones come (0: no limit in this run, whatever is saved)
+    #[arg(long = "max-memory", value_name = "SIZE", value_parser = crate::limit::memory_flag)]
+    pub max_memory: Option<u64>,
+    /// What is done at a limit: drop the oldest lines (as it is with no
+    /// word said), pause reading, so that no line is dropped, or
+    /// disconnect: close the input and keep what was read up to there
+    #[arg(long = "at-limit", value_name = "drop|pause|disconnect", value_parser = crate::limit::at_limit_flag)]
+    pub at_limit: Option<crate::limit::AtLimit>,
+    /// The first line names the columns, whatever it looks like
+    #[arg(long, conflicts_with = "no_header")]
+    pub header: bool,
+    /// The first line is a row: the columns are numbered col1, col2, ...
+    #[arg(long = "no-header")]
+    pub no_header: bool,
     /// Skip the TUI — apply transforms and write to stdout
     #[arg(long = "no-tui")]
     pub no_tui: bool,
+    /// Of an output that holds several tables (kubectl get all), read the
+    /// Nth: with --no-tui the one written, in the TUI the buffer shown first
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub table: Option<u32>,
     /// Force TUI mode even when stdout is piped with transforms
     #[arg(long)]
     pub tui: bool,
@@ -90,6 +113,9 @@ pub struct Options {
     /// (column, descending)
     pub sort_by: Option<(String, bool)>,
     pub delimiter: Option<String>,
+    /// What `--header` or `--no-header` said of the first line; `None`
+    /// leaves it to be found.
+    pub header: Option<bool>,
     pub filename: Option<String>,
     pub filenames: Vec<String>,
     pub merge: bool,
@@ -144,7 +170,8 @@ pub fn validate(args: Args) -> Result<Options, (String, bool, i32)> {
         filename = Some(first.clone());
         filenames = rest.to_vec();
     }
-    Ok(Options { args, filters, unique_keys, sort_by, delimiter, filename, filenames, merge })
+    let header = if args.header { Some(true) } else { args.no_header.then_some(false) };
+    Ok(Options { args, filters, unique_keys, sort_by, delimiter, header, filename, filenames, merge })
 }
 
 impl Options {
@@ -202,6 +229,10 @@ mod tests {
             }
         }
         assert!(options(&["--tail"]).args.tail && options(&["--tui"]).args.tui && options(&["--no-tui"]).args.no_tui);
+        assert_eq!(
+            [options(&[]).header, options(&["--header"]).header, options(&["--no-header"]).header],
+            [None, Some(true), Some(false)]
+        );
         assert_eq!(options(&["myfile.csv"]).filename.as_deref(), Some("myfile.csv"));
         // a set in Python, so in no order there; sorted here
         assert_eq!(options(&["-u", "name", "-u", "city"]).unique_keys, ["city", "name"]);

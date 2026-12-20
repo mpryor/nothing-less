@@ -233,7 +233,7 @@ fn strip_non_data(
     if kind != SOURCE_INPUT {
         return (segs.into_iter().flatten().collect(), 0, 0, vec![]);
     }
-    let headered = p.delimiter().is_some_and(|d| !crate::ingest::headerless(d));
+    let headered = p.splitter.as_ref().is_some_and(|s| !crate::ingest::no_header(s));
     let header = p.header.map(|h| py_strip(d.lines.get(h as usize)).to_string()).unwrap_or_default();
     let (mut data, mut n_pre, mut n_head, mut notes) = (vec![], 0, 0, vec![]);
     for (i, mut seg) in segs.into_iter().enumerate() {
@@ -743,8 +743,14 @@ pub fn account(b: &Buffer, d: &Data, p: &Parse, streaming: bool) -> J {
         unverified = vec![format!("input was still arriving while counting ({})", problems.join("; "))];
         problems.clear();
     }
+    if d.lines.gone > 0 {
+        notes.push(format!(
+            "{} older lines were dropped (row limit or :drop) and are in no count here",
+            commas(d.lines.gone)
+        ));
+    }
     let mut r = json!({
-        "source": {"kind": kind, "lines": source_lines},
+        "source": {"kind": kind, "lines": source_lines, "dropped_lines": d.lines.gone},
         "steps": steps,
         "expected": {"rows": expected_rows},
         "shown": {"rows": shown_rows},
