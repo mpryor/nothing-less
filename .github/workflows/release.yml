@@ -3,12 +3,18 @@ name: Release
 # Run by hand; pushing to main never releases. Without "publish" it only
 # builds and checks the packages, which are kept as artifacts of the run.
 # To release: set the version in Cargo.toml, give it a section in
-# CHANGELOG.md, merge, and run this with "publish" ticked.
+# CHANGELOG.md, merge, and run this with "publish" ticked. That uploads to
+# PyPI, tags the commit, creates the GitHub release and, unless the version
+# is a pre-release, updates the Homebrew formula.
+#
+# If publishing stops part-way, re-run the failed jobs of the same run: files
+# PyPI already has are passed over. PyPI never takes a file name twice, even
+# after the file is deleted, so a version it refuses needs a new number.
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish to PyPI and create the GitHub release"
+        description: "Publish to PyPI, create the GitHub release and update Homebrew"
         type: boolean
         default: false
 
@@ -31,11 +37,16 @@ jobs:
         run: python3 scripts/release_notes.py notes.md >> "$GITHUB_OUTPUT"
 
       - name: Refuse a version that is already released
+        if: inputs.publish
         env:
           VERSION: ${{ steps.read.outputs.version }}
         run: |
           if git rev-parse -q --verify "refs/tags/$VERSION"; then
             echo "::error::$VERSION is already tagged; raise the version in Cargo.toml"
+            exit 1
+          fi
+          if curl -fs -o /dev/null "https://pypi.org/pypi/nothing-less/$VERSION/json"; then
+            echo "::error::$VERSION is already on PyPI; raise the version in Cargo.toml"
             exit 1
           fi
 
@@ -80,7 +91,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.os }}
+          name: wheel-${{ matrix.os }}
           path: dist
 
   sdist:
@@ -104,7 +115,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-sdist
+          name: sdist
           path: dist
 
   publish:
@@ -118,16 +129,32 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: dist-*
-          path: dist
+          name: sdist
+          path: sdist
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: wheels
           merge-multiple: true
 
       - uses: actions/download-artifact@v4
         with:
           name: notes
 
-      - name: Publish to PyPI
+      # The source package goes first: if PyPI refuses the version, it does
+      # so before anything of it is public.
+      - name: Publish the source package to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: sdist
+          skip-existing: true
+
+      - name: Publish the wheels to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels
+          skip-existing: true
 
       - name: GitHub Release
         uses: softprops/action-gh-release@v2
@@ -137,4 +164,17 @@ jobs:
           name: Release ${{ needs.version.outputs.version }}
           body_path: notes.md
           prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
-          files: dist/*
+          fail_on_unmatched_files: true
+          files: |
+            sdist/*.tar.gz
+            wheels/*.whl
+
+  # The formula builds from the source package of the GitHub release, so this
+  # follows it. The tap does not carry pre-releases.
+  homebrew:
+    if: needs.version.outputs.prerelease == 'false'
+    needs: [version, publish]
+    uses: ./.github/workflows/homebrew-update.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit

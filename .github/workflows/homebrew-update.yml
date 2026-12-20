@@ -1,12 +1,22 @@
 name: Update Homebrew Formula
 
-# Writes packaging/nless.rb.in, filled in for a version that is on PyPI, to
-# mpryor/homebrew-tap. Formula changes belong in that file, not in the tap.
+# Writes packaging/nless.rb.in, filled in for a version that has a GitHub
+# release, to mpryor/homebrew-tap. Formula changes belong in that file, not in
+# the tap. The Release workflow runs this after publishing; run it by hand to
+# repeat it for a version.
 on:
   workflow_dispatch:
     inputs:
       version:
         description: "Version to release (e.g. 2.0.0)"
+        required: true
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+    secrets:
+      HOMEBREW_TAP_TOKEN:
         required: true
 
 permissions:
@@ -44,5 +54,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/mpryor/homebrew-tap.git"
           git add Formula/n/nless.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has this formula"
+            exit 0
+          fi
           git commit -m "nless $VERSION"
           git push

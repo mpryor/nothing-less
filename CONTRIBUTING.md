@@ -32,8 +32,9 @@ cargo test --release --bin nless perf_tests -- --ignored --nocapture --test-thre
 Pushing to `main` never releases.
 
 1. Set the version in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and give the version a section in `CHANGELOG.md`.
-2. Run the **Release** workflow. It tests, builds and tries out the packages for every platform. Tick "publish" to also upload them to PyPI, tag the commit and create the GitHub release.
-3. Run **Update Homebrew Formula** with the same version.
+2. Run the **Release** workflow. It tests, builds and tries out the packages for every platform. Tick "publish" to also upload them to PyPI, tag the commit, create the GitHub release and update the Homebrew formula in `mpryor/homebrew-tap`. A pre-release does not go to Homebrew.
+
+If publishing stops part-way, re-run the failed jobs of that run; files PyPI already has are passed over. PyPI never accepts a file name twice, even after the file is deleted, so a version it refuses has to be released under a new number. The formula is built from the source package attached to the GitHub release; **Update Homebrew Formula** can be run by hand to repeat that step for a version.
 
 A pre-release is written `2.0.0-rc.1` in `Cargo.toml`, and is `2.0.0rc1` on PyPI and as a tag.
 
