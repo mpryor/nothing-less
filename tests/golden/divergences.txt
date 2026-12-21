@@ -30,9 +30,9 @@ json_header: the JSON parser's own error text
 ex_goto: :N scrolls in Python while the prompt still covers 3 rows, so the cursor lands 3 rows above the bottom; same cursor row
 ex_goto_pct: :N scrolls in Python while the prompt still covers 3 rows, so the cursor lands 3 rows above the bottom; same cursor row
 ex_cols: Python lists type marks as part of the column names
-detect_format: P opens a list of every format and delimiter; Python applied the only match, or listed just the matches
+detect_format: P opens a list of every format and delimiter; Python applied the only match, or listed just the matches; the list has "HAProxy" (HTTP and TCP lines), after the formats that match
 detect_haproxy: the Python version has no HAProxy format
-preview_format: the highlighted format in the P list is shown on the data; Python had no preview; `space` is previewed as the file would open with it (the notice line above the table, 15 columns); the lines have no header, so the columns are numbered and the first line is a row
+preview_format: the highlighted format in the P list is shown on the data; Python had no preview; `space` is previewed as the file would open with it (the notice line above the table, 15 columns); the lines have no header, so the columns are numbered and the first line is a row; "HAProxy" matches the lines too and comes second, so `space` is two down, and the longer list has a shorter scroll bar thumb
 preview_csv: the highlighted delimiter in the P list is shown on the data; Python had no preview
 load_apache: access logs with the same number of words in every line are now detected, not split on spaces
 load_nginx: access logs with the same number of words in every line are now detected, not split on spaces

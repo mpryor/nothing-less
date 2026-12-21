@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.1 (2026-12-21)
+
+### Feat
+
+- a new log format, `HAProxy`, reads a log of HTTP and TCP lines together, such as a router's with TLS passthrough routes: the columns only HTTP lines have are empty on a TCP line. A log of one kind is still `HAProxy HTTP` or `HAProxy TCP`
+
+### Fix
+
+- HAProxy lines behind a collector's prefix are read as HAProxy: with tabs between its fields, the host twice, and the accept time without brackets. They opened as tab-separated columns
+- `0` goes back to the first column of a grouped view, where the view stayed scrolled to the right: its first columns are pinned
+
 ## 2.1.0 (2026-12-21)
 
 ### Feat

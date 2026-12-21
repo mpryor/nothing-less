@@ -65,9 +65,8 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         "scroll_to_beginning" => with_tab(app, |t| {
             t.col = 0;
             t.into.1 = 0;
-            if t.pager() {
-                t.scroll_x = 0;
-            }
+            // the first column may be pinned, and a pinned cursor scrolls nothing
+            t.scroll_x = 0;
         }),
         "jump_columns" => jump_columns(app),
 
