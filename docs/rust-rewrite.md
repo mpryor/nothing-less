@@ -15,67 +15,69 @@ nless 1.x was written in Python, on top of [Textual](https://textual.textualize.
 
 "Rust is faster than Python" doesn't explain a table like that. The speedups run from 13× to 620×, and Python's own building blocks (`str.split`, `sorted`, `re`) are written in C and are not slow.
 
-So this post takes the gain apart, one technique at a time. Each technique gets a few lines of Python and a few lines of Rust that do the same job, timed on the same machine, so you can see what it is worth by itself. All of the code is in [`scripts/rewrite-bench`](https://github.com/mpryor/nothing-less/tree/main/scripts/rewrite-bench), and the [last section](#run-it-yourself) shows how to run it.
+This post takes the gain apart. Three changes account for most of it, and they get most of the space. Each one comes with a few lines of Python and a few lines of Rust that do the same job, timed on the same machine, so you can see what it is worth by itself. All of the code is in [`scripts/rewrite-bench`](https://github.com/mpryor/nothing-less/tree/main/scripts/rewrite-bench), and the [last section](#run-it-yourself) shows how to run it.
 
-## The short version
+## Key takeaways
 
-| | What changed | What it bought |
-|---|---|---|
-| [1](#1-compiled-loops) | Loops over rows and cells are compiled | 30–60× on any loop that touches every cell |
-| [2](#2-cells-as-positions-not-strings) | A cell is stored as a position in the text, not as a string | The split is 20× faster and holds a tenth of the memory |
-| [3](#3-memory-without-a-garbage-collector) | No garbage collector, and a faster allocator | The collector was 63% of Python's split. The allocator nearly halves a text sort |
-| [4](#4-all-the-cores) | Every core is used | 1.3× to 5×, depending on the action |
-| [5](#5-sort-keys-without-objects) | Sort keys are plain numbers | Keys are made 5× faster. The sort itself only gains from threads |
-| [6](#6-merging-new-rows-instead-of-re-sorting) | New rows are merged into a sorted view | Adding 5,000 rows to a sorted million takes 5 ms, not 170 ms |
-| [7](#7-simd-a-block-at-a-time) | Delimiters are found 32 bytes at a time | Commas are found 4× faster. With the layout changes around it, the load time halved |
-| [8](#8-parsers-for-the-lines-you-actually-get) | Regex and JSON lines get their own parsers | Those lines are split about 9× faster |
-| [9](#9-no-interpreter-to-start) | There is no interpreter to start | 271 ms of startup becomes 1.4 ms |
+<div class="nl-cards">
+<div class="nl-card">
+<p class="nl-num">30–60×</p>
+<p class="nl-unit">on any loop that touches every cell</p>
+<p class="nl-what"><a href="#1-compiled-loops">1. Loops are compiled</a></p>
+<p class="nl-why">Python's C functions were not slow. Getting from one to the next was: <code>str.split</code> did the real work of a load and took 3% of the time.</p>
+</div>
+<div class="nl-card">
+<p class="nl-num">20×</p>
+<p class="nl-unit">faster to split a file, in a tenth of the memory</p>
+<p class="nl-what"><a href="#2-cells-as-positions-not-strings">2. A cell is a position, not a string</a></p>
+<p class="nl-why">The text of the file is kept once. A cell is 8 bytes that say where it starts and how long it is, so nothing is allocated for it.</p>
+</div>
+<div class="nl-card">
+<p class="nl-num">35×</p>
+<p class="nl-unit">cheaper to add rows to a sorted view than to sort it again</p>
+<p class="nl-what"><a href="#3-only-the-work-that-changed">3. Only the work that changed is done</a></p>
+<p class="nl-why">1.x ran its whole pipeline on every action, and 60% of a search was sorting rows that had not moved. 2.0 keeps each view and adds to it.</p>
+</div>
+</div>
 
-Sections 1 to 4 are what the language gives you. Sections 5 and 6 are about sorting and streams, where the design mattered as much as the language. Sections 7 and 8 are optimisation done on top. Before any of that, it helps to see where the Python version was losing its time.
+Three things mattered less than expected:
 
-## Where the Python version spent its time
+- **Python's C code was not the slow part.** `str.split`, `sorted` and `re` hold their own. Rust splitting the file into a string per cell, the way Python does, takes 371 ms. Python takes 340 ms once its garbage collector is out of the way.
+- **Threads were not the main gain.** On a single core the Rust version is already 5 to 120 times faster than 1.x. Eight cores add another 1.3× to 5×.
+- **SIMD only paid the second time.** Asking for one comma at a time gained nothing. Reading 32 bytes at a time found commas 4× faster, and even then a layout change made alongside it gained more.
 
-1.x was not a careless program. It kept parsed rows and column widths between actions, sorted row numbers instead of rows, and batched streaming updates. Two problems were left.
+Everything else (the garbage collector, the allocator, the cores, sort keys, SIMD, parsers for regex and JSON lines, startup) is under [Smaller gains](#smaller-gains).
 
-### Python overhead between the fast parts
-
-This is a profile of 1.x reading the file and writing it back out with `--no-tui`. The profiler more than doubles the run time, so look at the proportions, not the seconds.
-
-| Where | Calls | Time in the function itself |
-|---|---:|---:|
-| The loop over the lines | 1 | 3.9 s |
-| `split_line`, which splits one line | 1,000,001 | 3.8 s |
-| A check of each cell, with `any()` and a generator | 1,000,001 | 3.5 s |
-| `csv.writer.writerow` | 1,000,001 | 1.6 s |
-| `str.strip` | 10,000,000 | 1.3 s |
-| `str.replace` | 8,000,000 | 1.2 s |
-| `len` | 10,000,000 | 0.8 s |
-| **`str.split`** | **1,000,000** | **0.6 s** |
-
-`str.split` does the real work, and it is the last row: 3% of the profile. Everything above it is Python code calling small C functions tens of millions of times. Each call is quick. The time goes to the interpreter getting from one call to the next.
-
-### Every action redid everything
-
-The second problem was a design decision. In 1.x, every action ran the whole pipeline again: filter, time window, groups, column types, sort, put the cells in display order, mark the search matches, measure the columns.
-
-Sampling the app's stack during a search shows what that cost:
-
-| During a search | Share of the time |
-|---|---:|
-| Marking the matches | 40% |
-| Making the sort keys again | 33% |
-| Putting cells in display order | 19% |
-| Sorting again | 8% |
-
-Sixty percent of a search went to sorting rows that the search had not changed. Sorting had the same problem: a sort by a number column spent 15% of its time sorting, and the rest making keys and reordering cells.
-
-This part is not Python's fault. A Python version that kept the sorted order between actions would have been much faster. That is why the snippets below don't compare Rust with what 1.x did. They compare it with the fastest way Python has of doing each job.
-
-A note on the snippets: the Python ones start from `lines`, a list of the million lines. The Rust ones start from `text`, the whole file as one `&str`, and `lines`, a `Vec<&str>` of slices of it.
+!!! note "About the code in this post"
+    The snippets don't compare Rust with what 1.x did. They compare it with the fastest way Python has of doing each job. The Python ones start from `lines`, a list of the million lines. The Rust ones start from `text`, the whole file as one `&str`, and `lines`, a `Vec<&str>` of slices of it.
 
 ## 1. Compiled loops
 
-Take the simplest loop a pager needs: find the widest cell in each column, so the table can be laid out.
+1.x was not a careless program. It kept parsed rows and column widths between actions, sorted row numbers instead of rows, and batched streaming updates. The time went somewhere else.
+
+### Where the load went in 1.x
+
+<figure class="nl-fig">
+<p class="nl-title">Loading a million rows in 1.x: the one call that splits a line is the shortest bar</p>
+<div class="nl-bars">
+<div class="nl-head"><span class="nl-lab">Where</span><span class="nl-note">Calls</span><span class="nl-of">Time in the function itself</span></div>
+<div class="nl-row"><span class="nl-lab">The loop over the lines</span><span class="nl-note">1</span><span class="nl-track"><span class="nl-bar" style="--v:1.000"></span><span class="nl-val">3.9 s</span></span></div>
+<div class="nl-row"><span class="nl-lab"><code>split_line</code>, which splits one line</span><span class="nl-note">1,000,001</span><span class="nl-track"><span class="nl-bar" style="--v:0.974"></span><span class="nl-val">3.8 s</span></span></div>
+<div class="nl-row"><span class="nl-lab">A check of each cell, with <code>any()</code></span><span class="nl-note">1,000,001</span><span class="nl-track"><span class="nl-bar" style="--v:0.897"></span><span class="nl-val">3.5 s</span></span></div>
+<div class="nl-row"><span class="nl-lab"><code>csv.writer.writerow</code></span><span class="nl-note">1,000,001</span><span class="nl-track"><span class="nl-bar" style="--v:0.410"></span><span class="nl-val">1.6 s</span></span></div>
+<div class="nl-row"><span class="nl-lab"><code>str.strip</code></span><span class="nl-note">10,000,000</span><span class="nl-track"><span class="nl-bar" style="--v:0.333"></span><span class="nl-val">1.3 s</span></span></div>
+<div class="nl-row"><span class="nl-lab"><code>str.replace</code></span><span class="nl-note">8,000,000</span><span class="nl-track"><span class="nl-bar" style="--v:0.308"></span><span class="nl-val">1.2 s</span></span></div>
+<div class="nl-row"><span class="nl-lab"><code>len</code></span><span class="nl-note">10,000,000</span><span class="nl-track"><span class="nl-bar" style="--v:0.205"></span><span class="nl-val">0.8 s</span></span></div>
+<div class="nl-row nl-hi"><span class="nl-lab"><code>str.split</code></span><span class="nl-note">1,000,000</span><span class="nl-track"><span class="nl-bar" style="--v:0.154"></span><span class="nl-val">0.6 s</span></span></div>
+</div>
+<figcaption>A profile of <code>nless --no-tui</code> in 1.18. The profiler more than doubles the run time, so read the proportions, not the seconds.</figcaption>
+</figure>
+
+`str.split` does the real work, and it is the shortest bar: 3% of the profile. Everything above it is Python code calling small C functions tens of millions of times. Each call is quick. The time goes to the interpreter getting from one call to the next.
+
+### The same loop, compiled
+
+To put a number on that, take the simplest loop a pager needs: find the widest cell in each column, so the table can be laid out.
 
 ```python
 def widest(rows):                      # rows: list[list[str]]
@@ -126,7 +128,27 @@ That layout is the next section.
 
 This is the change that mattered most.
 
-The obvious way to hold a table is a list of rows, each a list of strings. It is what `split` gives you:
+The obvious way to hold a table is a list of rows, each a list of strings. nless 2.0 keeps the text of the file once, and for each cell it records where the cell starts and how long it is.
+
+<figure class="nl-fig">
+<p class="nl-title">The same row, held two ways</p>
+<div class="nl-pair">
+<div>
+<p class="nl-what">1.x: an object for every cell</p>
+<svg class="nl-svg" viewBox="0 0 360 204" role="img" aria-label="A row is a list of eight pointers. Each points to a separate string object somewhere else in memory, and each object has a 40-byte header in front of its characters."><defs><marker id="nl-arrow" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto"><path class="nl-tip" d="M0 0L6 3L0 6z"/></marker></defs><text class="nl-s" x="10" y="13">one row: a list of 8 pointers</text><rect class="nl-cellbox" x="10" y="21" width="27" height="18"/><circle class="nl-tip" cx="23.5" cy="30.0" r="2"/><rect class="nl-cellbox" x="37" y="21" width="27" height="18"/><circle class="nl-tip" cx="50.5" cy="30.0" r="2"/><rect class="nl-cellbox" x="64" y="21" width="27" height="18"/><circle class="nl-tip" cx="77.5" cy="30.0" r="2"/><rect class="nl-cellbox" x="91" y="21" width="27" height="18"/><circle class="nl-tip" cx="104.5" cy="30.0" r="2"/><rect class="nl-cellbox" x="118" y="21" width="27" height="18"/><circle class="nl-tip" cx="131.5" cy="30.0" r="2"/><rect class="nl-cellbox" x="145" y="21" width="27" height="18"/><circle class="nl-tip" cx="158.5" cy="30.0" r="2"/><rect class="nl-cellbox" x="172" y="21" width="27" height="18"/><circle class="nl-tip" cx="185.5" cy="30.0" r="2"/><rect class="nl-cellbox" x="199" y="21" width="27" height="18"/><circle class="nl-tip" cx="212.5" cy="30.0" r="2"/><path class="nl-ln" marker-end="url(#nl-arrow)" d="M23.5 30.0C23.5 50 15 44 15 58V65"/><path class="nl-ln" marker-end="url(#nl-arrow)" d="M50.5 30.0C50.5 50 58 44 58 58V111"/><path class="nl-ln" marker-end="url(#nl-arrow)" d="M77.5 30.0C77.5 50 87 44 87 58V65"/><path class="nl-ln" marker-end="url(#nl-arrow)" d="M104.5 30.0C104.5 50 164 44 164 58V111"/><path class="nl-ln" marker-end="url(#nl-arrow)" d="M131.5 30.0C131.5 50 187 44 187 58V65"/><path class="nl-ln" marker-end="url(#nl-arrow)" d="M158.5 30.0C158.5 50 268 44 268 58V111"/><path class="nl-ln" marker-end="url(#nl-arrow)" d="M185.5 30.0C185.5 50 307 44 307 58V65"/><path class="nl-ln" marker-end="url(#nl-arrow)" d="M212.5 30.0C212.5 50 150 44 150 58V157"/><rect class="nl-over" x="8.0" y="66" width="14" height="20"/><rect class="nl-data" x="24.0" y="66" width="15" height="20"/><text class="nl-mono" x="28.0" y="80">0</text><rect class="nl-over" x="51.0" y="112" width="14" height="20"/><rect class="nl-data" x="67.0" y="112" width="75" height="20"/><text class="nl-mono" x="71.0" y="126">name911860</text><rect class="nl-over" x="80.0" y="66" width="14" height="20"/><rect class="nl-data" x="96.0" y="66" width="48" height="20"/><text class="nl-mono" x="100.0" y="80">dept00</text><rect class="nl-over" x="157.0" y="112" width="14" height="20"/><rect class="nl-data" x="173.0" y="112" width="55" height="20"/><text class="nl-mono" x="177.0" y="126">city193</text><rect class="nl-over" x="180.0" y="66" width="14" height="20"/><rect class="nl-data" x="196.0" y="66" width="62" height="20"/><text class="nl-mono" x="200.0" y="80">31135.60</text><rect class="nl-over" x="261.0" y="112" width="14" height="20"/><rect class="nl-data" x="277.0" y="112" width="75" height="20"/><text class="nl-mono" x="281.0" y="126">2020-09-13</text><rect class="nl-over" x="300.0" y="66" width="14" height="20"/><rect class="nl-data" x="316.0" y="66" width="35" height="20"/><text class="nl-mono" x="320.0" y="80">idle</text><rect class="nl-over" x="143.0" y="158" width="14" height="20"/><rect class="nl-data" x="159.0" y="158" width="75" height="20"/><text class="nl-mono" x="163.0" y="172">some text…</text><path class="nl-ln" d="M150 179v9h5"/><text class="nl-s" x="158" y="192">a 40-byte header on every string</text></svg>
+<p><strong>75 bytes</strong> a cell. A million rows: <strong>597 MB</strong>, built in <strong>923 ms</strong>.</p>
+</div>
+<div>
+<p class="nl-what">2.0: the text once, and a position for every cell</p>
+<svg class="nl-svg" viewBox="0 0 360 204" role="img" aria-label="The text of the file is kept once, in one block. Beside it is one array holding a start and a length for each cell, eight bytes a cell."><text class="nl-s" x="10" y="27">the text of the file, kept once</text><rect class="nl-data" x="10" y="36" width="340" height="24"/><text class="nl-mono" x="17" y="52" font-size="12" textLength="324.0" lengthAdjust="spacing">0,name911860,dept00,city193,31135.60,2020-09…</text><path class="nl-ln" d="M17.5 62v4H23.7v-4"/><path class="nl-ln" d="M20.6 66L39.0 126"/><rect class="nl-over" x="10" y="126" width="58" height="22"/><text class="nl-mono" x="39.0" y="141" text-anchor="middle">0, 1</text><path class="nl-ln" d="M31.9 62v4H102.9v-4"/><path class="nl-ln" d="M67.4 66L99.0 126"/><rect class="nl-over" x="70" y="126" width="58" height="22"/><text class="nl-mono" x="99.0" y="141" text-anchor="middle">2, 10</text><path class="nl-ln" d="M111.1 62v4H153.3v-4"/><path class="nl-ln" d="M132.2 66L159.0 126"/><rect class="nl-over" x="130" y="126" width="58" height="22"/><text class="nl-mono" x="159.0" y="141" text-anchor="middle">13, 6</text><path class="nl-ln" d="M161.5 62v4H210.9v-4"/><path class="nl-ln" d="M186.2 66L219.0 126"/><rect class="nl-over" x="190" y="126" width="58" height="22"/><text class="nl-mono" x="219.0" y="141" text-anchor="middle">20, 7</text><path class="nl-ln" d="M219.1 62v4H275.7v-4"/><path class="nl-ln" d="M247.4 66L279.0 126"/><rect class="nl-over" x="250" y="126" width="58" height="22"/><text class="nl-mono" x="279.0" y="141" text-anchor="middle">28, 8</text><rect class="nl-over" x="310" y="126" width="40" height="22"/><text x="330.0" y="141" text-anchor="middle">…</text><text class="nl-s" x="10" y="166">a start and a length for each cell: 8 bytes,</text><text class="nl-s" x="10" y="181">all of them side by side in one allocation</text></svg>
+<p><strong>8 bytes</strong> a cell. A million rows: <strong>62 MB</strong>, built in <strong>45 ms</strong>.</p>
+</div>
+</div>
+<div class="nl-key"><span class="nl-hi">The characters of the file</span><span>What is stored on top, for each cell</span></div>
+<figcaption>The first row of the test file. On the left, every cell is a separate allocation with a 40-byte header, reached through a pointer. On the right, nothing is allocated for a cell at all.</figcaption>
+</figure>
+
+In code, the layout on the left is what `split` gives you:
 
 ```python
 def split_rows(lines):
@@ -141,7 +163,7 @@ pub fn objects(lines: &[&str]) -> Vec<Vec<String>> {
 }
 ```
 
-And here is what nless 2.0 does. It keeps the text of the file once, and for each cell it records where the cell starts and how long it is:
+And here is the layout on the right:
 
 ```rust
 pub fn ranges(text: &str, lines: &[&str]) -> Vec<Cell> {
@@ -164,17 +186,22 @@ pub fn cell<'a>(text: &'a str, cells: &[Cell], row: usize, col: usize) -> &'a st
 }
 ```
 
-| Split 1,000,000 lines into 8,000,000 cells | Time | Memory held | Time to free it |
-|---|---:|---:|---:|
-| Python, list of lists of `str` | 923 ms | 597 MB | 106 ms |
-| Python, the same with the garbage collector off | 340 ms | 597 MB | |
-| Rust, `Vec<Vec<String>>`, system allocator | 371 ms | 465 MB | 158 ms |
-| Rust, `Vec<Vec<String>>`, mimalloc | 204 ms | 294 MB | 47 ms |
-| Rust, positions | 45 ms | 62 MB | 0.1 ms |
+<figure class="nl-fig">
+<p class="nl-title">Splitting a million lines: with a string per cell, Rust is no faster than Python</p>
+<div class="nl-bars">
+<div class="nl-head"><span class="nl-lab">1,000,000 lines into 8,000,000 cells</span><span class="nl-note">Memory held</span><span class="nl-of">Time</span></div>
+<div class="nl-row"><span class="nl-lab">Python, list of lists of <code>str</code></span><span class="nl-note">597 MB</span><span class="nl-track"><span class="nl-bar" style="--v:1.000"></span><span class="nl-val">923 ms</span></span></div>
+<div class="nl-row"><span class="nl-lab">Python, garbage collector off</span><span class="nl-note">597 MB</span><span class="nl-track"><span class="nl-bar" style="--v:0.368"></span><span class="nl-val">340 ms</span></span></div>
+<div class="nl-row"><span class="nl-lab">Rust, <code>Vec&lt;Vec&lt;String&gt;&gt;</code>, system allocator</span><span class="nl-note">465 MB</span><span class="nl-track"><span class="nl-bar" style="--v:0.402"></span><span class="nl-val">371 ms</span></span></div>
+<div class="nl-row"><span class="nl-lab">Rust, <code>Vec&lt;Vec&lt;String&gt;&gt;</code>, mimalloc</span><span class="nl-note">294 MB</span><span class="nl-track"><span class="nl-bar" style="--v:0.221"></span><span class="nl-val">204 ms</span></span></div>
+<div class="nl-row nl-hi"><span class="nl-lab">Rust, positions</span><span class="nl-note">62 MB</span><span class="nl-track"><span class="nl-bar" style="--v:0.049"></span><span class="nl-val">45 ms</span></span></div>
+</div>
+<figcaption>Freeing the table afterwards takes 106 ms in Python, 47 to 158 ms for the Rust strings, and 0.1 ms for the positions.</figcaption>
+</figure>
 
 Two things to notice.
 
-**Rust with Python's layout is not much faster than Python.** `str.split` is C. With the garbage collector out of the way (section 3), Python takes 340 ms and Rust takes 371 ms. Nine million small allocations cost about the same in any language.
+**Rust with Python's layout is not much faster than Python.** `str.split` is C. With the garbage collector out of the way ([more on that below](#no-garbage-collector-and-a-faster-allocator)), Python takes 340 ms and Rust takes 371 ms. Nine million small allocations cost about the same in any language.
 
 **The layout is where the gain is.** A Python `str` has a 40-byte header in front of its characters. The cells in this file average 9 characters, so the table works out at 75 bytes per cell, and an 83 MB file becomes 597 MB of objects. A position is 8 bytes, and all eight million of them sit in one block of memory that is allocated once and freed once.
 
@@ -206,11 +233,164 @@ Lines get the same treatment. The usual way to read a file gives you a `Vec<Stri
 
 The reader thread hands text to the UI thread in this form ([`Block` in `src/input.rs`](https://github.com/mpryor/nothing-less/blob/main/src/input.rs)), so a line is never an allocation of its own.
 
-## 3. Memory without a garbage collector
+### Searching the text, not the cells
 
-### The collector
+Keeping all the lines in one block of text pays off a second time. A search for plain text does not need to visit cells at all. It can run once over the whole text, and for each hit, work out which row the hit is in. Only those rows have their cells checked, to see which cell it was.
 
-The second row of the table in section 2 was the same Python code with the collector turned off:
+```rust
+pub fn matching_rows_text(text: &str, cells: &[Cell], re: &regex::Regex) -> Vec<u32> {
+    let n = cells.len() / 8;
+    let first = |row: usize| cells[row * 8].start as usize;
+    let mut rows = vec![];
+    let (mut row, mut at) = (0, first(0));
+    while let Some(m) = re.find_at(text, at) {
+        // the row the hit is in
+        while row + 1 < n && first(row + 1) <= m.start() {
+            row += 1;
+        }
+        if (0..8).any(|c| re.is_match(cell(text, cells, row, c))) {
+            rows.push(row as u32);
+        }
+        row += 1;
+        if row == n {
+            break;
+        }
+        at = first(row);
+    }
+    rows
+}
+```
+
+| Search 8,000,000 cells for `name0012` | Time |
+|---|---:|
+| Python, `re` on each cell | 612 ms |
+| Python, `"name0012" in line` on whole lines | 95 ms |
+| Rust, `regex` on each cell, 1 thread | 86 ms |
+| Rust, `regex` on each cell, 8 threads | 27 ms |
+| Rust, one pass over the text, 1 thread | 11 ms |
+
+With cells of nine characters, the search algorithm hardly matters. What costs is making a call for each cell: 8 million calls cost Python 612 ms and Rust 86 ms. One pass over the text makes a call for each hit instead, and the [`regex`](https://github.com/rust-lang/regex) crate uses SIMD of its own to find a fixed string.
+
+In the app, the search for `name0012` went from 106 ms to 17 ms. This only works when the pattern is plain text. A real regex is still tried on each cell.
+
+## 3. Only the work that changed
+
+The first two changes make each step faster. This one removes steps: work that 1.x repeated on every action, although nothing about it had changed. It matters most on a live stream, where it is the difference between keeping up and falling nearly two minutes behind.
+
+### In 1.x, every action redid everything
+
+In 1.x, every action ran the whole pipeline again: filter, time window, groups, column types, sort, put the cells in display order, mark the search matches, measure the columns. A search of a sorted view sorted it again.
+
+<figure class="nl-fig">
+<p class="nl-title">A search in 1.x: most of the time went to sorting rows that had not moved</p>
+<div class="nl-stack-top"><span class="nl-hi" style="--v:40">The search itself: 40%</span><span style="--v:60">Sorting again: 60%</span></div>
+<div class="nl-stack"><span class="nl-hi" style="--v:40"></span><span style="--v:33"></span><span style="--v:19"></span><span style="--v:8"></span></div>
+<div class="nl-stack-pct"><span style="--v:40">40%</span><span style="--v:33">33%</span><span style="--v:19">19%</span><span style="--v:8">8%</span></div>
+<figcaption>Samples of the app's stack during a search of a sorted view. Left to right: marking the matches (40%), making the sort keys again (33%), putting the cells back in display order (19%), and the sort itself (8%).</figcaption>
+</figure>
+
+Sixty percent of a search went to sorting rows that the search had not changed. Sorting had the same problem: a sort by a number column spent 15% of its time sorting, and the rest making keys and reordering cells.
+
+This part is not Python's fault. A Python version that kept the sorted order between actions would have been much faster.
+
+### In 2.0, a view is kept
+
+A buffer in 2.0 holds the list of row numbers it shows, in order, along with the sort keys that put them there. An action changes only what it has to. A search reads that list and leaves it alone.
+
+That leaves one hard case: a sorted view while new rows are still arriving.
+
+### Merging new rows instead of re-sorting
+
+Suppose a view of 995,000 rows is already sorted, and 5,000 more rows arrive. There is no need to sort a million rows again. Sort the 5,000, then merge them in:
+
+```rust
+pub fn merge_in(order: &[u32], keys: &[f64], new: &mut Vec<u32>) -> Vec<u32> {
+    new.sort_by(|a, b| keys[*a as usize].total_cmp(&keys[*b as usize]));
+    let mut out = Vec::with_capacity(order.len() + new.len());
+    let mut old = order.iter().copied().peekable();
+    for &row in new.iter() {
+        while let Some(&o) = old.peek() {
+            if keys[o as usize] > keys[row as usize] {
+                break;
+            }
+            out.push(o);
+            old.next();
+        }
+        out.push(row);
+    }
+    out.extend(old);
+    out
+}
+```
+
+The same merge in Python:
+
+```python
+def merge_in(order, keys, new):
+    new = sorted(new, key=keys.__getitem__)
+    out, i = [], 0
+    for row in new:
+        k = keys[row]
+        while i < len(order) and keys[order[i]] <= k:
+            out.append(order[i])
+            i += 1
+        out.append(row)
+    out.extend(order[i:])
+    return out
+```
+
+<figure class="nl-fig">
+<p class="nl-title">Adding 5,000 rows to 995,000 sorted ones: the merge only wins when the loop is compiled</p>
+<div class="nl-bars nl-two">
+<div class="nl-group">Python</div>
+<div class="nl-row"><span class="nl-lab">Sort all of them again</span><span class="nl-track"><span class="nl-bar" style="--v:0.605"></span><span class="nl-val">204 ms</span></span></div>
+<div class="nl-row"><span class="nl-lab">Sort the new ones, then merge</span><span class="nl-track"><span class="nl-bar" style="--v:1.000"></span><span class="nl-val">337 ms</span></span></div>
+<div class="nl-group">Rust</div>
+<div class="nl-row"><span class="nl-lab">Sort all of them again</span><span class="nl-track"><span class="nl-bar" style="--v:0.504"></span><span class="nl-val">170 ms</span></span></div>
+<div class="nl-row nl-hi"><span class="nl-lab">Sort the new ones, then merge</span><span class="nl-track"><span class="nl-bar" style="--v:0.015"></span><span class="nl-val">4.9 ms</span></span></div>
+</div>
+<figcaption>Python's other options are no better: finding each row's place with <code>bisect</code> takes 600 ms, and appending then calling <code>list.sort()</code> takes 208 ms.</figcaption>
+</figure>
+
+In Python, the fastest way to add 5,000 rows to a sorted million is to sort the million again. The merge is a million steps of bytecode, and that loses to a full sort in C. So 1.x did the sensible thing for Python: once a sorted view had more than 1,000 rows, new lines made it build the view again from scratch.
+
+In Rust, the merge is 35 times cheaper than the sort. So every buffer in 2.0 has two paths ([`src/buffer.rs`](https://github.com/mpryor/nothing-less/blob/main/src/buffer.rs)):
+
+- `rebuild` makes the view from nothing.
+- `update` filters only the new rows, makes keys only for them, and merges them in. Groups are updated in place.
+
+A test, `streaming_equals_rebuild`, checks that `update` always ends up with exactly what `rebuild` would give.
+
+### What that does to a live stream
+
+Each version was given 300,000 rows, then 200,000 more over four seconds, which is 50,000 lines a second:
+
+| | What happened |
+|---|---|
+| Python 1.18, plain view | All 200,000 lines were shown 7.1 s after the first was sent |
+| Python 1.18, view sorted by amount | All shown after 111.6 s |
+| Rust 2.0, with a sorted, a filtered and a grouped view open | Kept up, using 0.20 s of work for each second of input. The slowest batch of 5,000 lines took 82 ms |
+
+This is a gain from design more than from the language. But it was the language that made the cheap path cheap enough to be worth writing.
+
+## Smaller gains
+
+The remaining changes each help one part of the program. They are measured below in the same way, but they are smaller, and several of them only work because of the three above.
+
+| What changed | What it bought |
+|---|---|
+| [No garbage collector, and a faster allocator](#no-garbage-collector-and-a-faster-allocator) | The collector was 63% of Python's split. The allocator nearly halves a text sort |
+| [Every core is used](#all-the-cores) | 1.3× to 5×, depending on the action |
+| [Sort keys are plain numbers](#sort-keys-without-objects) | Keys are made 5× faster. The sort itself only gains from threads |
+| [Delimiters are found 32 bytes at a time](#simd-a-block-at-a-time) | Commas are found 4× faster. With the layout changes around it, the load time halved |
+| [Regex and JSON lines get their own parsers](#parsers-for-regex-and-json-lines) | Those lines are split about 9× faster |
+| [There is no interpreter to start](#no-interpreter-to-start) | 271 ms of startup becomes 1.4 ms |
+
+### No garbage collector, and a faster allocator
+
+#### The collector
+
+The second bar of the split figure in section 2 was the same Python code with the collector turned off:
 
 ```python
 import gc
@@ -224,13 +404,13 @@ CPython frees most objects by counting references to them. To catch objects that
 
 That was 63% of the split. Python lets you turn the collector off around a bulk load, and 1.x never did.
 
-### Reference counts
+#### Reference counts
 
 Every time Python code touches a cell, it adds one to a counter in the object's header, and later subtracts it again. So even reading a table writes to memory all over the heap. In Rust, ownership is settled when the program is compiled, and reading a cell writes nothing.
 
 Freeing is the same story. Dropping the Python table takes 106 ms, because nine million objects are freed one at a time. Dropping eight million positions is a single call.
 
-### The allocator
+#### The allocator
 
 Not everything in nless is a position. A sort by a text column makes a small list for each row (the name cut into text and number parts, so that `name2` sorts before `name10`), and it does this on every core at once. That is the kind of work where the allocator matters, and swapping it for [mimalloc](https://github.com/microsoft/mimalloc) is two lines:
 
@@ -248,7 +428,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 It nearly halves the action that allocates the most, and does nothing for the search, which allocates almost nothing.
 
-## 4. All the cores
+### All the cores
 
 Here is the split from section 2 again, in parallel. In Python:
 
@@ -307,7 +487,7 @@ Eight cores do not give 8×, though. This is the whole app, on one thread and on
 
 The cores give between 1.3× (the filter) and 5× (the search). The middle column is the more telling one: on a single core, the Rust version is already 5 to 120 times faster than the Python one. Threads help, but most of the gain was there without them.
 
-## 5. Sort keys without objects
+### Sort keys without objects
 
 Sorting is the one place where the two versions work the same way. Both make one key for each row, then sort a list of row numbers by those keys. The rows themselves never move.
 
@@ -339,79 +519,13 @@ pub fn sort_rows(keys: &[f64], par: bool) -> Vec<u32> {
 
 On one thread, Rust's sort is barely faster than Python's. `sorted` is C, and it has a fast path for a list of floats. The gains are elsewhere: making the keys without an object for each one is 5× faster, and using every core makes the sort 6× faster. In Rust that last step means writing `par_sort_by` where you had `sort_by`.
 
-If this snippet takes 310 ms in Python, why did the same sort take 5.8 s in the 1.x app? Because of the pipeline described earlier: a general key function called once per cell, and every row put back into display order afterwards.
+If this snippet takes 310 ms in Python, why did the same sort take 5.8 s in the 1.x app? Because of the pipeline in [section 3](#3-only-the-work-that-changed): a general key function called once per cell, and every row put back into display order afterwards.
 
-## 6. Merging new rows instead of re-sorting
-
-Now suppose a view of 995,000 rows is already sorted, and 5,000 more rows arrive. There is no need to sort a million rows again. Sort the 5,000, then merge them in:
-
-```rust
-pub fn merge_in(order: &[u32], keys: &[f64], new: &mut Vec<u32>) -> Vec<u32> {
-    new.sort_by(|a, b| keys[*a as usize].total_cmp(&keys[*b as usize]));
-    let mut out = Vec::with_capacity(order.len() + new.len());
-    let mut old = order.iter().copied().peekable();
-    for &row in new.iter() {
-        while let Some(&o) = old.peek() {
-            if keys[o as usize] > keys[row as usize] {
-                break;
-            }
-            out.push(o);
-            old.next();
-        }
-        out.push(row);
-    }
-    out.extend(old);
-    out
-}
-```
-
-The same merge in Python:
-
-```python
-def merge_in(order, keys, new):
-    new = sorted(new, key=keys.__getitem__)
-    out, i = [], 0
-    for row in new:
-        k = keys[row]
-        while i < len(order) and keys[order[i]] <= k:
-            out.append(order[i])
-            i += 1
-        out.append(row)
-    out.extend(order[i:])
-    return out
-```
-
-| 5,000 new rows into 995,000 sorted ones | Python | Rust |
-|---|---:|---:|
-| Sort all of them again | 204 ms | 170 ms |
-| Sort the new ones, then merge | 337 ms | 4.9 ms |
-| Find each one's place with `bisect` and insert it | 600 ms | |
-| Append the new ones, then `list.sort()` | 208 ms | |
-
-In Python, the fastest way to add 5,000 rows to a sorted million is to sort the million again. The merge is a million steps of bytecode, and that loses to a full sort in C. So 1.x did the sensible thing for Python: once a sorted view had more than 1,000 rows, new lines made it build the view again from scratch.
-
-In Rust, the merge is 35 times cheaper than the sort. So every buffer in 2.0 has two paths ([`src/buffer.rs`](https://github.com/mpryor/nothing-less/blob/main/src/buffer.rs)):
-
-- `rebuild` makes the view from nothing.
-- `update` filters only the new rows, makes keys only for them, and merges them in. Groups are updated in place.
-
-A test, `streaming_equals_rebuild`, checks that `update` always ends up with exactly what `rebuild` would give.
-
-Here is what that does to a live stream. Each version was given 300,000 rows, then 200,000 more over four seconds, which is 50,000 lines a second:
-
-| | What happened |
-|---|---|
-| Python 1.18, plain view | All 200,000 lines were shown 7.1 s after the first was sent |
-| Python 1.18, view sorted by amount | All shown after 111.6 s |
-| Rust 2.0, with a sorted, a filtered and a grouped view open | Kept up, using 0.20 s of work for each second of input. The slowest batch of 5,000 lines took 82 ms |
-
-This is a gain from design more than from the language. But it was the language that made the cheap path cheap enough to be worth writing.
-
-## 7. SIMD, a block at a time
+### SIMD, a block at a time
 
 SIMD instructions compare 16 or 32 bytes in one step. The first attempt to use them in nless gained nothing, and the second halved the load time. The difference was in how the question was asked.
 
-### Two ways to find a byte
+#### Two ways to find a byte
 
 **Ask for the next hit.** This is what the [`memchr`](https://github.com/BurntSushi/memchr) crate does. It moves through the text a block at a time until it reaches a block with the byte in it, tells you where the byte is, and you call it again for the next one.
 
@@ -457,7 +571,7 @@ Taking every block costs the same however close together the hits are. It finds 
 
 (Python is closer here than you might expect. `bytes.count` is C, and it does both jobs in about 65 ms.)
 
-### What it did for the load
+#### What it did for the load
 
 nless now splits lines this way, in [`src/scan.rs`](https://github.com/mpryor/nothing-less/blob/main/src/scan.rs). A few details:
 
@@ -478,57 +592,17 @@ SIMD was not the only change made at that point, and it was not the larger one. 
 
 On eight threads, the comma row reads 48 ms, 27 ms and 18 ms.
 
-Together with handing lines over in blocks (the end of section 2), this took the load of the million-row file from 141 ms to 70 ms.
+Together with handing lines over in blocks (section 2), this took the load of the million-row file from 141 ms to 70 ms.
 
 Line ends are the opposite case from commas. They are far apart, so the reader uses `memchr` to find them, on the bytes as they were read and without copying them first. Cutting a million lines out of the input went from 84 ms to 26 ms.
 
-### Searching the text, not the cells
-
-Keeping all the lines in one block of text pays off a second time. A search for plain text does not need to visit cells at all. It can run once over the whole text, and for each hit, work out which row the hit is in. Only those rows have their cells checked, to see which cell it was.
-
-```rust
-pub fn matching_rows_text(text: &str, cells: &[Cell], re: &regex::Regex) -> Vec<u32> {
-    let n = cells.len() / 8;
-    let first = |row: usize| cells[row * 8].start as usize;
-    let mut rows = vec![];
-    let (mut row, mut at) = (0, first(0));
-    while let Some(m) = re.find_at(text, at) {
-        // the row the hit is in
-        while row + 1 < n && first(row + 1) <= m.start() {
-            row += 1;
-        }
-        if (0..8).any(|c| re.is_match(cell(text, cells, row, c))) {
-            rows.push(row as u32);
-        }
-        row += 1;
-        if row == n {
-            break;
-        }
-        at = first(row);
-    }
-    rows
-}
-```
-
-| Search 8,000,000 cells for `name0012` | Time |
-|---|---:|
-| Python, `re` on each cell | 612 ms |
-| Python, `"name0012" in line` on whole lines | 95 ms |
-| Rust, `regex` on each cell, 1 thread | 86 ms |
-| Rust, `regex` on each cell, 8 threads | 27 ms |
-| Rust, one pass over the text, 1 thread | 11 ms |
-
-With cells of nine characters, the search algorithm hardly matters. What costs is making a call for each cell: 8 million calls cost Python 612 ms and Rust 86 ms. One pass over the text makes a call for each hit instead, and the [`regex`](https://github.com/rust-lang/regex) crate uses SIMD of its own to find a fixed string.
-
-In the app, the search for `name0012` went from 106 ms to 17 ms. This only works when the pattern is plain text. A real regex is still tried on each cell.
-
-## 8. Parsers for the lines you actually get
+### Parsers for regex and JSON lines
 
 Two kinds of input gained nothing from finding bytes faster: lines cut up by a regex with groups, and lines of JSON. Each took about 1.7 µs per line, six times as long as a CSV line, and most of that time was inside a library. For one it was the regex engine, for the other the JSON parser.
 
 Both libraries are correct, and both are general. A log file is a million lines that all look alike. So each kind of line got a fast path that handles the common shape, and passes anything it is not sure about back to the library.
 
-### Regex with groups
+#### Regex with groups
 
 The `regex` crate can say very quickly whether a line matches. Saying where each group starts and ends is much slower, because it has to switch to an engine that carries the group positions along at every step.
 
@@ -540,7 +614,7 @@ But a log format is nearly always a simple pattern. `(\S+) (\d+),(.*?),(.*)` is 
 
 The pattern is read with `fancy-regex`'s own parser, so it means the same thing in both places. Look-arounds, backreferences, possessive groups, Unicode classes, lines that are not ASCII, and lines that hit the work limit all go to the regex engine as before.
 
-### JSON
+#### JSON
 
 `serde_json` read each line into a tree: a map with a `String` for every key and every value, built and thrown away for each line. Each value was then written out again as a cell. [`src/jsonrow.rs`](https://github.com/mpryor/nothing-less/blob/main/src/jsonrow.rs) walks the line once and builds nothing:
 
@@ -551,7 +625,7 @@ The pattern is read with `fancy-regex`'s own parser, so it means the same thing 
 
 A key with an escape in it, a repeated key, `\u` in a string, `NaN`, and anything that is not valid JSON are left to `serde_json`, which has the last word on what is valid.
 
-### What they gained
+#### What they gained
 
 | Split 1,000,000 lines, 1 thread | Library on every line | With the fast path |
 |---|---:|---:|
@@ -565,7 +639,7 @@ The ratios are about the same on eight threads. In the app, a file of a million 
 
 How do you trust a hand-written parser? Each one is tested against its library on random input: 400 random patterns and every built-in log format against `fancy-regex`, and 60,000 random lines against `serde_json`. Both sides have to produce the same cells. Neither file has any `unsafe` in it.
 
-## 9. No interpreter to start
+### No interpreter to start
 
 | | Python 1.18 | Rust 2.0 |
 |---|---:|---:|
@@ -591,7 +665,7 @@ Before the Python version reads a byte, it imports about 600 modules. A pager is
 - Views are checked against the same query run in SQLite (`src/reconcile.rs`).
 - `streaming_equals_rebuild` holds the streaming path to the rebuild path.
 
-Each fast path in sections 7 and 8 is tested against the general code it stands in for.
+Each fast path (the SIMD scan, and the regex and JSON parsers) is tested against the general code it stands in for.
 
 **A little `unsafe`.** It is in two places. One is a pair of calls into libc (`getuid` and `kill`) for the control socket, and one line in a test. The other is `src/scan.rs`, the SIMD code, which reads 16 or 32 bytes at a time through a raw pointer. Each of those reads comes after a check that the whole block is inside the text. A test runs every SIMD routine against the plain byte loop on 16,000 short inputs and requires the same answer. Everything else in this post comes from code the compiler checks.
 
@@ -639,4 +713,4 @@ A few options:
 
 - Add `1000000 sample` to the `py_app.py` line to see where each step of the Python app spends its time.
 - Put `RAYON_NUM_THREADS=1` in front of a Rust command to hold it to one thread.
-- The speed test of nless also prints the split and line-reading figures from sections 7 and 8 (`split_ways` and `line_ends`).
+- The speed test of nless also prints the split and line-reading figures from the SIMD and parser sections (`split_ways` and `line_ends`).

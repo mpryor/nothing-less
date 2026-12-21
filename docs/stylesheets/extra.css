@@ -58,3 +58,317 @@
 .md-main__inner {
   margin-top: 0;
 }
+
+/* Figures in the Rust rewrite post.  One accent for the thing a figure is
+   about, grey for the rest; text always in the theme's text colours. */
+:root,
+[data-md-color-scheme="slate"] {
+  --nl-accent: #338ced;
+  --nl-muted: #565c69;
+  --nl-base: #4a5060;
+}
+
+[data-md-color-scheme="default"] {
+  --nl-accent: #257de0;
+  --nl-muted: #b3b8c0;
+  --nl-base: #c2c2c2;
+}
+
+.md-typeset .nl-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin: 1.2em 0;
+}
+
+.md-typeset .nl-card {
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-top: 3px solid var(--nl-accent);
+  border-radius: 4px;
+  padding: 0.7rem 0.8rem;
+}
+
+.md-typeset .nl-card p {
+  margin: 0;
+}
+
+.md-typeset .nl-card .nl-num {
+  font-size: 1.6rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.md-typeset .nl-card .nl-unit {
+  color: var(--md-default-fg-color--light);
+  font-size: 0.65rem;
+  margin-bottom: 0.6rem;
+}
+
+.md-typeset .nl-card .nl-what {
+  font-weight: 700;
+  margin-bottom: 0.3rem;
+}
+
+.md-typeset .nl-card .nl-why {
+  font-size: 0.7rem;
+}
+
+.md-typeset figure.nl-fig {
+  display: block;
+  width: 100%;
+  margin: 1.6em 0;
+  text-align: left;
+}
+
+.md-typeset .nl-fig .nl-title {
+  font-weight: 700;
+  margin: 0 0 0.6rem;
+}
+
+.md-typeset .nl-fig figcaption {
+  color: var(--md-default-fg-color--light);
+  font-size: 0.65rem;
+  font-style: normal;
+  margin: 0.6rem 0 0;
+  max-width: none;
+}
+
+.nl-bars {
+  font-size: 0.7rem;
+  line-height: 1.3;
+}
+
+.nl-row,
+.nl-head {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) 5rem minmax(0, 1fr);
+  column-gap: 0.7rem;
+  align-items: center;
+}
+
+.nl-two .nl-row,
+.nl-two .nl-head {
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+}
+
+.nl-head {
+  color: var(--md-default-fg-color--light);
+  font-size: 0.65rem;
+  padding-bottom: 0.2rem;
+}
+
+.nl-note {
+  color: var(--md-default-fg-color--light);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.nl-track {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  padding-block: 0.2rem;
+  border-left: 1px solid var(--nl-base);
+}
+
+.nl-bar {
+  flex: 0 0 auto;
+  width: max(2px, calc(var(--v) * (100% - 4.4rem)));
+  height: 0.75rem;
+  background: var(--nl-muted);
+  border-radius: 0 4px 4px 0;
+}
+
+.nl-val {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nl-hi .nl-bar {
+  background: var(--nl-accent);
+}
+
+.nl-hi .nl-lab,
+.nl-hi .nl-val {
+  font-weight: 700;
+}
+
+.nl-group {
+  color: var(--md-default-fg-color--light);
+  font-size: 0.65rem;
+  padding: 0.5rem 0 0.1rem;
+}
+
+.nl-group:first-child {
+  padding-top: 0;
+}
+
+.nl-stack,
+.nl-stack-top,
+.nl-stack-pct {
+  display: flex;
+  gap: 2px;
+  font-size: 0.7rem;
+  line-height: 1.3;
+}
+
+.nl-stack > span,
+.nl-stack-top > span,
+.nl-stack-pct > span {
+  flex: var(--v) 1 0;
+  min-width: 0;
+}
+
+.nl-stack-top > span {
+  align-self: end;
+  border-bottom: 1px solid var(--nl-base);
+  margin-bottom: 0.3rem;
+  padding-bottom: 0.2rem;
+}
+
+.nl-stack > span {
+  height: 1.4rem;
+  background: var(--nl-muted);
+}
+
+.nl-stack > span:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.nl-stack > span:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+.nl-stack > .nl-hi {
+  background: var(--nl-accent);
+}
+
+.nl-stack-top .nl-hi {
+  font-weight: 700;
+}
+
+.nl-stack-pct {
+  color: var(--md-default-fg-color--light);
+  font-variant-numeric: tabular-nums;
+  padding-top: 0.2rem;
+}
+
+.nl-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.2rem;
+}
+
+.md-typeset .nl-pair p {
+  font-size: 0.7rem;
+  margin: 0;
+}
+
+.md-typeset .nl-pair .nl-what {
+  font-weight: 700;
+  margin-bottom: 0.4rem;
+}
+
+.nl-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.nl-svg text {
+  fill: var(--md-default-fg-color);
+  font-size: 11px;
+}
+
+.nl-svg .nl-s {
+  fill: var(--md-default-fg-color--light);
+}
+
+.nl-svg .nl-mono {
+  font-family: var(--md-code-font-family, monospace);
+}
+
+.nl-svg .nl-over {
+  fill: var(--nl-muted);
+}
+
+.nl-svg .nl-data {
+  fill: var(--nl-accent);
+  fill-opacity: 0.35;
+}
+
+.nl-svg .nl-mask {
+  fill: var(--md-default-bg-color);
+}
+
+.nl-svg .nl-ln {
+  fill: none;
+  stroke: var(--md-default-fg-color--light);
+  stroke-width: 1;
+}
+
+.nl-svg .nl-tip {
+  fill: var(--md-default-fg-color--light);
+}
+
+.nl-svg .nl-cellbox {
+  fill: none;
+  stroke: var(--nl-base);
+}
+
+.nl-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1rem;
+  font-size: 0.65rem;
+  margin-top: 0.6rem;
+}
+
+.nl-key span::before {
+  content: "";
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-right: 0.3rem;
+  border-radius: 2px;
+  background: var(--nl-muted);
+}
+
+.nl-key .nl-hi::before {
+  background: var(--nl-accent);
+  opacity: 0.35;
+}
+
+@media screen and (max-width: 44.98em) {
+  .md-typeset .nl-cards,
+  .nl-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nl-row,
+  .nl-head {
+    grid-template-columns: 4.5rem minmax(0, 1fr);
+  }
+
+  .nl-two .nl-row,
+  .nl-two .nl-head {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nl-lab {
+    grid-column: 1 / -1;
+  }
+
+  .nl-head .nl-lab {
+    display: none;
+  }
+}
+
+/* the site's link green is unreadable on the light scheme at this size */
+.md-typeset .nl-card .nl-what a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--nl-accent);
+  text-underline-offset: 0.15em;
+}
