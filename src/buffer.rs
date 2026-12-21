@@ -92,6 +92,13 @@ impl Data {
         went
     }
 
+    /// Give back the room that is not in use, where it is most of what
+    /// there is.
+    pub fn slim(&mut self) {
+        self.lines.slim();
+        self.tables.iter_mut().for_each(|t| t.slim());
+    }
+
     /// Give back the room that lines taken out have left.
     pub fn compact(&mut self) {
         for t in &mut self.tables {
@@ -529,6 +536,57 @@ impl Buffer {
             Some(g) => self.group_cell(d, g, o as usize, c),
             None => self.row_cell(d, o as usize, c),
         }
+    }
+
+    /// The values of column `c` in the view that are not empty, the most
+    /// common first, and those as common in the order they are first shown
+    /// (`_get_column_values`).
+    pub fn values_by_count(&self, d: &Data, c: usize) -> Vec<String> {
+        // for each value: how many, and where it is first shown
+        type Counts<'a> = std::collections::HashMap<Cow<'a, str>, (usize, u32), ahash::RandomState>;
+        fn count<'a>(mut counts: Counts<'a>, v: Cow<'a, str>, at: u32) -> Counts<'a> {
+            if !v.is_empty() {
+                let e = counts.entry(v).or_insert((0, at));
+                e.0 += 1;
+                e.1 = e.1.min(at);
+            }
+            counts
+        }
+        fn join<'a>(x: Counts<'a>, y: Counts<'a>) -> Counts<'a> {
+            let (mut all, few) = if x.len() >= y.len() { (x, y) } else { (y, x) };
+            for (v, (n, at)) in few {
+                let e = all.entry(v).or_insert((0, at));
+                e.0 += n;
+                e.1 = e.1.min(at);
+            }
+            all
+        }
+        let counts = match &self.view.groups {
+            Some(g) => self
+                .view
+                .order
+                .par_iter()
+                .enumerate()
+                .fold(Counts::default, |counts, (i, &gi)| count(counts, self.group_cell(d, g, gi as usize, c), i as u32))
+                .reduce(Counts::default, join),
+            None => {
+                // read in the order of the table, which is the order the
+                // cells are in memory, whatever the view is sorted by
+                let mut shown = vec![u32::MAX; d.tables[self.table].rows()];
+                for (i, &r) in self.view.order.iter().enumerate() {
+                    shown[r as usize] = i as u32;
+                }
+                shown
+                    .par_iter()
+                    .enumerate()
+                    .filter(|(_, at)| **at != u32::MAX)
+                    .fold(Counts::default, |counts, (r, &at)| count(counts, self.row_cell(d, r, c), at))
+                    .reduce(Counts::default, join)
+            }
+        };
+        let mut v: Vec<(Cow<str>, (usize, u32))> = counts.into_iter().collect();
+        v.par_sort_unstable_by(|(_, x), (_, y)| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+        v.into_iter().map(|(s, _)| s.into_owned()).collect()
     }
 
     fn group_cell<'a>(&'a self, d: &'a Data, g: &'a Groups, gi: usize, c: usize) -> Cow<'a, str> {
@@ -1869,6 +1927,22 @@ mod tests {
         b.rebuild(&d);
         assert_eq!(shown(&d, &b), [["2", "a"], ["2", "c"], ["1", "b"], ["1", "d"]]);
         assert_eq!(b.columns[0].header(), "n #");
+    }
+
+    #[test]
+    fn values_by_count_then_by_where_first_shown() {
+        let (d, mut b) = setup("n,id\n2,c\n1,b\n3,\n2,a\n1,b\n9,d\n4,a");
+        b.rebuild(&d);
+        assert_eq!(b.values_by_count(&d, 1), ["b", "a", "c", "d"]);
+        // as often, so in the order of the view: sorted, `d` is shown first
+        b.sort = Some(("n".into(), true));
+        b.rebuild(&d);
+        assert_eq!(b.values_by_count(&d, 1), ["a", "b", "d", "c"]);
+        // and only what a filter keeps
+        b.filters.push(Filter::regex(Some("id".into()), "[a-c]", false).unwrap());
+        b.rebuild(&d);
+        assert_eq!(b.values_by_count(&d, 1), ["a", "b", "c"]);
+        assert_eq!(b.values_by_count(&d, 0), ["2", "1", "4"]);
     }
 
     #[test]

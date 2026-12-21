@@ -723,6 +723,16 @@ impl App {
             _ => None,
         });
         self.streams[stream].open += 1;
+        // A file's size is how much is to come: room is made for it once.
+        // (not under a limit, where what was read is let go again)
+        if let Source::File(f) = &src
+            && self.limit.is_none()
+            && self.memory_limit.is_none()
+            && let Ok(m) = std::fs::metadata(f)
+            && m.is_file()
+        {
+            self.streams[stream].data.lines.expect(m.len() as usize);
+        }
         let json = self.opts.delimiter.as_deref().map(|d| d == "json");
         if let Some(c) = input::spawn(src, id, json, self.tx.clone(), self.gate.clone()) {
             self.streams[stream].child = Some(c);
@@ -957,6 +967,13 @@ impl App {
                     st.open = st.open.saturating_sub(1);
                     if st.open == 0 {
                         st.done = true;
+                        if st.data.lines.sized_for() > 0 {
+                            // room was made for a file's size: what its
+                            // lines did not need (few of them were rows,
+                            // or it was not read to the end) is given back
+                            st.data.catch_up();
+                            st.data.slim();
+                        }
                     }
                     if let Some(e) = error {
                         let msg = if e.starts_with("Error running command: ") { e } else { format!("Error reading input: {e}") };

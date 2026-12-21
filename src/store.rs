@@ -28,6 +28,11 @@ pub struct Lines {
     /// Lines taken out to make room (`drop_range`): they were read, and
     /// are in no count but this one.
     pub gone: usize,
+    /// Bytes that are still to come, where that is known (the size of a
+    /// file): room is made for them when the first of them are here.
+    expected: usize,
+    /// How many lines room was made for (0: none was).
+    room: usize,
 }
 
 /// Where a line is once lines `lo..hi` are taken out and the later ones
@@ -217,8 +222,43 @@ impl Lines {
         }
     }
 
+    /// This many bytes are to come (a file of that size is being read).
+    pub fn expect(&mut self, bytes: usize) {
+        self.expected = self.expected.saturating_add(bytes);
+    }
+
+    /// How many lines room was made for, where a known number is to come
+    /// (0: none was).
+    pub fn sized_for(&self) -> usize {
+        self.room
+    }
+
+    /// Make room once for all that is to come.  What grows as it is filled
+    /// is copied each time it grows, and writes to twice the memory.
+    fn make_room(&mut self, block: &crate::input::Block) {
+        /// Past this a file is likely read under a limit, or not to the end.
+        const MOST: usize = 4 << 30;
+        let bytes = std::mem::take(&mut self.expected);
+        if bytes > MOST || block.is_empty() {
+            return;
+        }
+        // (the file has line ends, which are not kept: there is room to spare)
+        let per_line = block.text().len() / block.len() + 1;
+        let lines = bytes / per_line + bytes / per_line / 16 + 1;
+        if self.text.try_reserve_exact(bytes).is_ok()
+            && self.starts.try_reserve_exact(lines).is_ok()
+            && self.arrival.try_reserve_exact(lines).is_ok()
+            && self.source.try_reserve_exact(lines).is_ok()
+        {
+            self.room = self.starts.len() + lines;
+        }
+    }
+
     /// Take in a reader's batch: its text in one copy.
     pub fn append(&mut self, block: &crate::input::Block, at: f64, source: u16) {
+        if self.expected > 0 {
+            self.make_room(block);
+        }
         let base = self.text.len();
         self.text.push_str(block.text());
         self.starts.extend(block.starts().iter().map(|s| base + s));
@@ -292,6 +332,8 @@ pub struct Table {
     /// Cells per row; rows with another count do not parse.
     pub width: usize,
     cells: Vec<CellRef>,
+    /// How many lines room was made for ([`Lines::sized_for`]).
+    room: usize,
     /// The line each row came from.
     pub row_line: Vec<u32>,
     pool: Vec<String>,
@@ -353,6 +395,7 @@ impl Table {
             row_line: Vec::new(),
             pool: Vec::new(),
             rejected: Vec::new(),
+            room: 0,
             plan,
             follow: true,
             follow_from,
@@ -428,6 +471,15 @@ impl Table {
         let to = self.plan.len();
         if from >= to {
             return;
+        }
+        if lines.sized_for() > self.room {
+            // the lines are of a file of a known size: room for a row of each
+            self.room = lines.sized_for();
+            let rows = self.room.saturating_sub(self.row_line.len());
+            if self.follow && self.cells.try_reserve_exact(rows.saturating_mul(self.width)).is_ok() {
+                let _ = self.row_line.try_reserve_exact(rows);
+                let _ = self.plan.try_reserve_exact(rows);
+            }
         }
         const CHUNK: usize = 16_384;
         let splitter = &self.splitter;
@@ -956,6 +1008,47 @@ fn parse_chunk(splitter: &Splitter, width: usize, lines: &Lines, ids: &[u32], mo
 mod tests {
     use super::*;
     use crate::delimiter::Delimiter;
+
+    /// A file's size is room made once: the lines are not moved as they
+    /// come, they read as they would have, and room not used is given back.
+    #[test]
+    fn room_for_a_file_is_made_once() {
+        let batch = |from: usize| {
+            let mut b = crate::input::Block::default();
+            (from..from + 1000).for_each(|i| b.push(&format!("{i},name{i},{}", i * 7)));
+            b
+        };
+        let size: usize = (0..10).map(|k| batch(k * 1000).text().len() + 1000).sum();
+        let (mut sized, mut plain) = (Lines::default(), Lines::default());
+        sized.expect(size);
+        assert_eq!(sized.sized_for(), 0);
+        sized.append(&batch(0), 1.0, 0);
+        plain.append(&batch(0), 1.0, 0);
+        let (at, room) = (sized.text.as_ptr(), sized.held());
+        assert!(sized.sized_for() >= 10_000 && sized.text.capacity() >= size);
+        for k in 1..10 {
+            sized.append(&batch(k * 1000), 1.0, 0);
+            plain.append(&batch(k * 1000), 1.0, 0);
+        }
+        assert_eq!((sized.text.as_ptr(), sized.held()), (at, room));
+        assert_eq!(sized.len(), plain.len());
+        assert!((0..plain.len()).all(|i| sized.get(i) == plain.get(i)));
+
+        // a file that was not read to its end: most of the room goes back
+        let mut short = Lines::default();
+        short.expect(size * 100);
+        short.append(&batch(0), 1.0, 0);
+        assert!(short.held().0 >= size * 100);
+        short.slim();
+        assert!(short.held().0 < size);
+        assert_eq!(short.get(999), plain.get(999));
+
+        // a size past what is worth taking at once is not taken
+        let mut vast = Lines::default();
+        vast.expect(usize::MAX);
+        vast.append(&batch(0), 1.0, 0);
+        assert_eq!(vast.sized_for(), 0);
+    }
 
     /// Numbers that look random, the same each run.
     struct Dice(u64);
