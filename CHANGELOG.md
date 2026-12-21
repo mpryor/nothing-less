@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.3 (2026-12-21)
+
+### Feat
+
+- the buffer bar and the group bar keep the current one in view when they do not all fit: an end that leaves some out shows `‹` or `›`, which can be clicked, and a name too long for the bar is cut with `…`
+
+### Fix
+
+- lines from `stern`, `kubectl logs --prefix` and `docker compose logs` open with their own columns (`pod`, `container`, `message`), also around a log format that fits the rest of the line, where they could open by a guessed pattern with columns such as `field_4189`
+- the columns a guessed pattern cannot name are `field1`, `field2`, and its notice says what `P` does: "press P to choose a format, or to name and save this one"
+- "Rename buffer" and "Close buffer" in the right-click menu of a tab act on the buffer that was clicked, where they acted on the one in view
+
+### Perf
+
+- split a column by `key=value` in 0.25 s on a million lines where it took about 8 s, on an 8-core desktop
+
 ## 2.0.2 (2026-12-21)
 
 The same keys, commands and output as 2.0.1, faster. The times are from an 8-core desktop.
