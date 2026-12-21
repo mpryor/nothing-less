@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.2 (2026-12-21)
+
+The same keys, commands and output as 2.0.1, faster. The times are from an 8-core desktop.
+
+### Perf
+
+- `--no-tui` writes its output several times faster and in far less memory: a CSV file of a million rows in 0.18 s and 273 MB where it took 1.44 s and 1.2 GB, sorted in 0.27 s where it took 1.71 s; ten million rows in about 1 s and 2 GB where they took 12 to 17 s and 10.5 GB
+- sort a million rows by a text column in 47 ms where it took 600 ms, and by a number column in 28 ms where it took 115 ms
+- group a million rows into 632,000 groups in about 65 ms where it took 237 ms
+- filter a million rows in about 21 ms where it took 265 ms
+- a column with at most 256 different values is filtered and grouped by its values, not row by row, from the second time it is used: grouping a million rows by such a column takes 2 ms where it took 11 ms, and ten million 14 ms where they took about 100 ms
+- load a file of a million rows in 49 ms where it took 70 ms, and a million JSON lines in 69 ms where they took 132 ms
+- keep up with a fast stream with less work: 50,000 lines a second into sorted, filtered and grouped views of 500,000 rows take 30 ms of work a second where they took 151 ms, and the longest pause for a batch is 8 ms where it was 77 ms
+
 ## 2.0.1 (2026-12-20)
 
 The same program as 2.0.0.
