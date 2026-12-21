@@ -360,6 +360,7 @@ fn a_million_rows() {
     drop(text);
 
     let _home = fresh_config();
+    mark("(file written)");
     let start = Instant::now();
     let mut app = App::new(options(&[path.to_str().unwrap()]), false);
     app.size = SIZE;
@@ -421,6 +422,7 @@ fn a_million_lines_of_json_and_of_a_log() {
         drop(text);
         for mode in [0, 2] {
             crate::store::SPLIT_MODE.store(mode, Relaxed);
+            mark("(file written)");
             let took = best(3, || {
                 let start = Instant::now();
                 let mut app = App::new(options(&[path.to_str().unwrap()]), false);
@@ -438,7 +440,9 @@ fn a_million_lines_of_json_and_of_a_log() {
                 assert_eq!(names.len(), columns, "{name}: {names:?}");
                 took
             });
-            println!("{name:<8} {:<28} {took:>8.1} ms", if mode == 0 { "the general way" } else { "straight into the table" });
+            let how = if mode == 0 { "the general way" } else { "straight into the table" };
+            println!("{name:<8} {how:<28} {took:>8.1} ms");
+            mark(&format!("{name} {how}"));
         }
     }
     crate::store::SPLIT_MODE.store(2, Relaxed);

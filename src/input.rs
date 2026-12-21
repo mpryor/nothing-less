@@ -525,7 +525,11 @@ impl Batcher<'_> {
         let jl = *self
             .json_like
             .get_or_insert_with(|| json == Some(true) || (json.is_none() && looks_like_json(batch.iter())));
-        let lines = if jl {
+        // JSON lines with nothing held from before pass as they are, which
+        // is what `json_batch` makes of them: they are not copied a line at
+        // a time to find that out
+        let as_they_are = self.held.is_empty() && !batch.is_empty() && crate::pyfmt::json_loads(batch.get(0)).is_ok();
+        let lines = if jl && !as_they_are {
             self.held.extend(std::mem::take(batch).iter().map(str::to_string));
             match json_batch(&mut self.held, force) {
                 Some(l) => l.into_iter().collect(),

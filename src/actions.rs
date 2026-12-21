@@ -833,9 +833,31 @@ pub fn find_matches_by(b: &Buffer, d: &Data, re: &fancy_regex::Regex, from: usiz
             let first = b.view.order[from..].iter().map(|&o| t.row_line[o as usize]).min().unwrap_or(0);
             d.lines.lines_matching(&line_re, first as usize)
         });
+        // The rows to look at, found in the order of the table: a view
+        // that is sorted names its rows in any order, and to ask each for
+        // its line there is to wait on memory for every row.  (where a
+        // column is not a piece of the line, every row is looked at)
+        let rows = t.rows();
+        let shown_of_line = of_line[fixed..].iter().all(|c| c.is_some());
+        let wanted: Option<Vec<u64>> = bits.as_ref().filter(|_| shown_of_line && b.len() - from >= rows / 8).map(|bits| {
+            let mut wanted = vec![0u64; rows.div_ceil(64)];
+            wanted.par_iter_mut().enumerate().with_min_len(512).for_each(|(w, word)| {
+                for o in w * 64..(w * 64 + 64).min(rows) {
+                    let l = t.row_line[o] as usize;
+                    if bits[l / 64] >> (l % 64) & 1 == 1 || (pool && of_line[fixed..].iter().any(|tc| t.pooled(o, tc.unwrap()))) {
+                        *word |= 1 << (o % 64);
+                    }
+                }
+            });
+            wanted
+        });
         return (from..b.len())
             .into_par_iter()
             .with_min_len(4096)
+            .filter(|&i| {
+                let o = b.view.order[i] as usize;
+                wanted.as_ref().is_none_or(|w| w[o / 64] >> (o % 64) & 1 == 1)
+            })
             .flat_map_iter(|i| {
                 let o = b.view.order[i] as usize;
                 let l = t.row_line[o] as usize;
