@@ -1549,7 +1549,9 @@ impl Buffer {
             key_runs: Vec<u32>,
             runs: Vec<u32>,
         }
-        let many = chunks.iter().map(|c| c.seen.len()).sum::<usize>() >= 4096;
+        // (a batch of a stream is placed on this thread: handing a few
+        // thousand keys to the others costs more than placing them)
+        let many = chunks.iter().map(|c| c.seen.len()).sum::<usize>() >= 16_384;
         let list = &g.list;
         let place = |(p, map): (usize, &mut HashMap<u64, u32, AsIs>)| {
             use std::collections::hash_map::Entry;
@@ -1984,9 +1986,13 @@ impl Buffer {
         // keep go back in by their new keys
         let mut changed = g.changed.clone();
         changed.sort_unstable();
-        let mut gone = vec![0u64; g.list.len() / 64 + 1];
-        for &gi in &changed {
-            gone[gi as usize / 64] |= 1 << (gi % 64);
+        // (groups that are all new are not in the view: none comes out)
+        let old = changed.first().is_some_and(|&gi| gi < had);
+        let mut gone = vec![0u64; if old { g.list.len() / 64 + 1 } else { 0 }];
+        if old {
+            for &gi in &changed {
+                gone[gi as usize / 64] |= 1 << (gi % 64);
+            }
         }
         if filtered {
             let fs = self.resolve_filters(true);
@@ -1998,7 +2004,9 @@ impl Buffer {
         }
         let mut keys = keys;
         let mut order = std::mem::take(&mut self.view.order);
-        keys.drop_rows(&mut order, |gi| gone[gi as usize / 64] & 1 << (gi % 64) != 0);
+        if old {
+            keys.drop_rows(&mut order, |gi| gone[gi as usize / 64] & 1 << (gi % 64) != 0);
+        }
         match keys.merge(order, new, &changed, desc) {
             Ok((order, keys)) => {
                 self.view.order = order;
@@ -2321,30 +2329,34 @@ mod tests {
     fn groups_a_stream_changes_are_placed_as_a_sort_places_them() {
         // many groups with one count, so that ties are decided; counts,
         // sums and last values that go up and down as rows come
-        let lines: Vec<String> = (0..4_000u64)
+        let mixed: Vec<String> = (0..4_000u64)
             .map(|i| format!("{}{},{}", ["a", "B", "c"][(i % 3) as usize], i * 7_919 % 61, (i * 31 % 23) as i64 - 9))
             .collect();
+        // and a group to each row: a batch then changes none that is in the view
+        let all_new: Vec<String> = (0..4_000u64).map(|i| format!("n{},{}", i * 7_919 % 4_001, (i * 31 % 23) as i64 - 9)).collect();
         let sum = |b: &Buffer| b.columns.iter().find(|c| matches!(c.src, Src::Aggregate(_))).unwrap().name.clone();
-        for sort in [Some("count"), Some("k"), Some("v"), Some("sum"), None] {
-            for desc in [false, true] {
-                for filter in [None, Some("count > 20"), Some("count < 40")] {
-                    let (mut d, mut b) = setup("k,v");
-                    b.toggle_unique("k");
-                    b.add_aggregate(parse_aggregate("sum(v)").unwrap()).unwrap();
-                    b.sort = sort.map(|c| (if c == "sum" { sum(&b) } else { c.to_string() }, desc));
-                    if let Some(f) = filter {
-                        b.filters.push(Filter::expr(crate::expr::compile_condition(f, None).unwrap()));
+        for (lines, filters) in [(&mixed, &[None, Some("count > 20"), Some("count < 40")][..]), (&all_new, &[None, Some("count < 40")])] {
+            for sort in [Some("count"), Some("k"), Some("v"), Some("sum"), None] {
+                for desc in [false, true] {
+                    for &filter in filters {
+                        let (mut d, mut b) = setup("k,v");
+                        b.toggle_unique("k");
+                        b.add_aggregate(parse_aggregate("sum(v)").unwrap()).unwrap();
+                        b.sort = sort.map(|c| (if c == "sum" { sum(&b) } else { c.to_string() }, desc));
+                        if let Some(f) = filter {
+                            b.filters.push(Filter::expr(crate::expr::compile_condition(f, None).unwrap()));
+                        }
+                        for (at, batch) in lines.chunks(113).enumerate() {
+                            d.lines.extend(batch.iter().map(|l| l.as_str()), 1.0, 0);
+                            d.catch_up();
+                            b.update(&d);
+                            let mut again = b.clone();
+                            again.rebuild(&d);
+                            assert_eq!(b.view.order, again.view.order, "sort {sort:?} desc {desc} filter {filter:?} batch {at}");
+                            assert_eq!(shown(&d, &b), shown(&d, &again), "sort {sort:?} desc {desc} filter {filter:?} batch {at}");
+                        }
+                        assert!(b.len() > 10, "sort {sort:?} filter {filter:?}: {} groups", b.len());
                     }
-                    for (at, batch) in lines.chunks(113).enumerate() {
-                        d.lines.extend(batch.iter().map(|l| l.as_str()), 1.0, 0);
-                        d.catch_up();
-                        b.update(&d);
-                        let mut again = b.clone();
-                        again.rebuild(&d);
-                        assert_eq!(b.view.order, again.view.order, "sort {sort:?} desc {desc} filter {filter:?} batch {at}");
-                        assert_eq!(shown(&d, &b), shown(&d, &again), "sort {sort:?} desc {desc} filter {filter:?} batch {at}");
-                    }
-                    assert!(b.len() > 10, "sort {sort:?} filter {filter:?}: {} groups", b.len());
                 }
             }
         }

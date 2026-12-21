@@ -26,6 +26,9 @@ use crate::types::SortKey;
 /// Keys are made this many at a time, a piece on each thread.
 const PIECE: usize = 8192;
 
+/// Fewer keys than this are sorted on the thread that asks.
+const SMALL: usize = 16_384;
+
 #[derive(Clone, Debug)]
 pub enum Keys {
     /// Blanks and numbers a float holds exactly: [`bits`] of each.
@@ -261,6 +264,25 @@ impl Keys {
         // the row is compared last: an unstable sort leaves equal keys in order
         let way = |o: Ordering| if desc { o.reverse() } else { o };
         let mut pairs: Vec<(u64, u32)> = match self {
+            // (a batch of a stream: handing it to other threads costs more
+            // than sorting it.  The comparisons are those below.)
+            Keys::Num(v) if v.len() < SMALL => {
+                let mut p: Vec<(u64, u32)> = v.iter().enumerate().map(|(i, &k)| (if desc { !k } else { k }, i as u32)).collect();
+                p.sort_unstable();
+                p
+            }
+            Keys::Bytes(b) if b.at.len() < SMALL => {
+                let skip = b.shared();
+                let mut p: Vec<(u64, u32)> = (0..b.at.len()).map(|i| (head(&b.get(i)[skip..]), i as u32)).collect();
+                p.sort_unstable_by(|x, y| {
+                    way(x.0.cmp(&y.0).then_with(|| {
+                        let (kx, ky) = (&b.get(x.1 as usize)[skip..], &b.get(y.1 as usize)[skip..]);
+                        if kx.len() >= 8 && ky.len() >= 8 { kx[8..].cmp(&ky[8..]) } else { kx.cmp(ky) }
+                    }))
+                    .then(x.1.cmp(&y.1))
+                });
+                p
+            }
             Keys::Num(v) => {
                 let mut p: Vec<(u64, u32)> =
                     v.par_iter().enumerate().map(|(i, &k)| (if desc { !k } else { k }, i as u32)).collect();
@@ -574,17 +596,21 @@ mod tests {
     #[test]
     fn sorted_as_the_keys_themselves_sort() {
         let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
-        // more than one piece, so that pieces of both kinds are put together
-        for (c, (ty, cells)) in columns(&mut dice, PIECE * 2 + 500).into_iter().enumerate() {
-            let (keys, was) = keys_of(ty, &cells);
-            assert_eq!(keys.len(), cells.len());
-            match c {
-                0 => assert!(matches!(keys, Keys::Num(_))),
-                1 | 2 => assert!(matches!(keys, Keys::Any(_))),
-                _ => assert!(matches!(keys, Keys::Bytes(_))),
-            }
-            for desc in [false, true] {
-                assert_eq!(keys.order(desc), plain(&was, desc), "column {c}, desc {desc}");
+        // few enough to be sorted on this thread, and more than one piece,
+        // so that pieces of both kinds are put together
+        for n in [SMALL - 1, PIECE * 2 + 500] {
+            assert!(n < SMALL || n > PIECE * 2);
+            for (c, (ty, cells)) in columns(&mut dice, n).into_iter().enumerate() {
+                let (keys, was) = keys_of(ty, &cells);
+                assert_eq!(keys.len(), cells.len());
+                match c {
+                    0 => assert!(matches!(keys, Keys::Num(_))),
+                    1 | 2 => assert!(matches!(keys, Keys::Any(_))),
+                    _ => assert!(matches!(keys, Keys::Bytes(_))),
+                }
+                for desc in [false, true] {
+                    assert_eq!(keys.order(desc), plain(&was, desc), "{n} keys, column {c}, desc {desc}");
+                }
             }
         }
     }
