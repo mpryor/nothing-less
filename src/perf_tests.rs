@@ -48,6 +48,15 @@ struct Timed {
     slack: f64,
 }
 
+/// Say that a step ends here, for a profile to be cut into the steps
+/// (scripts/perf-steps.py).
+fn mark(what: &str) {
+    if std::env::var_os("NLESS_PERF_MARKS").is_some() {
+        // the clock `perf record -k mono` stamps samples with
+        println!("MARK {what}|{:?}", Instant::now());
+    }
+}
+
 impl Timed {
     fn new(app: App) -> Timed {
         assert!(!cfg!(debug_assertions), "time a release build: cargo test --release");
@@ -65,10 +74,7 @@ impl Timed {
     fn check(&mut self, what: &str, took: Duration, limit_ms: u64) {
         let limit = Duration::from_millis(limit_ms).mul_f64(self.slack);
         println!("{what:<34} {:>8.1} ms  (limit {limit:?})", took.as_secs_f64() * 1e3);
-        if std::env::var_os("NLESS_PERF_MARKS").is_some() {
-            // the clock `perf record -k mono` stamps samples with: see scripts/perf-steps.py
-            println!("MARK {what}|{:?}", Instant::now());
-        }
+        mark(what);
         if took > limit {
             self.slow.push(format!("{what}: {took:?}, limit {limit:?}"));
         }
@@ -384,6 +390,14 @@ fn a_million_rows() {
     let filtered = t.shown();
     assert!(filtered > ROWS / 5 && filtered < ROWS / 3, "{filtered} rows");
     t.step("group by status", "U", 1000);
+    // a group for most rows: the most a group-by has to hold
+    // (the first tab: every row, sorted by amount; the cursor is on "status")
+    t.step("group by name", "1 h h h h h U", 1500);
+    {
+        let g = &t.app.groups[0];
+        let b = g.tabs[g.cur].buf.as_ref().unwrap();
+        assert!(t.shown() > ROWS / 2 && t.shown() < ROWS, "{} groups {:?} {:?}", t.shown(), b.unique, g.tabs.len());
+    }
     t.done();
 }
 
@@ -451,6 +465,7 @@ fn fifty_thousand_lines_a_second() {
     t.press("1 l l U");
     assert!(t.app.groups[0].tabs.len() >= 3, "{} tabs", t.app.groups[0].tabs.len());
 
+    mark("(views opened)");
     let mut work = Duration::ZERO;
     let mut worst = Duration::ZERO;
     let mut next = BEFORE;

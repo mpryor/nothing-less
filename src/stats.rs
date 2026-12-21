@@ -599,7 +599,7 @@ pub fn account(b: &Buffer, d: &Data, p: &Parse, streaming: bool) -> J {
             }));
         }
     }
-    let live_keys = b.group_keys();
+    let live_keys = b.group_keys(d);
     let live: HashMap<&Key, u64> = match &b.view.groups {
         Some(g) => live_keys.iter().zip(&g.list).filter(|(_, gr)| gr.count > 0).map(|(k, gr)| (k, gr.count)).collect(),
         None => HashMap::new(),

@@ -400,10 +400,61 @@ pub struct Group {
     pub fresh: bool,
 }
 
+/// A hasher for keys that are hashes already ([`Groups::parts`]): a map
+/// that grows then moves its keys without reading what they were made of.
+#[derive(Clone, Copy, Debug, Default)]
+struct AsIs(u64);
+
+impl std::hash::Hasher for AsIs {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ b as u64;
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+}
+
+impl std::hash::BuildHasher for AsIs {
+    type Hasher = AsIs;
+    fn build_hasher(&self) -> AsIs {
+        AsIs(0)
+    }
+}
+
+/// How many maps the groups are kept in: rows are placed in them in
+/// parallel, each map by one job.
+const PARTS: usize = 64;
+
+/// The map a key with this hash is in.  (not the bits a map places it by)
+fn part_of(hash: u64) -> usize {
+    (hash >> 48) as usize % PARTS
+}
+
+/// Marks a group first seen in this call, in the map until it has its
+/// place in the list.
+const NEW: u32 = 1 << 31;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: a key gets one of four hashes, so most are found some steps on.
+    static WEAK_HASH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Groups {
-    map: HashMap<Box<[Box<str>]>, u32, RandomState>,
+    /// The group of each key, under the hash of the key's cells.  The
+    /// cells are not kept: they are those of the group's latest row.  Two
+    /// keys with one hash: the later is under the hash moved on by a step.
+    parts: Vec<HashMap<u64, u32, AsIs>>,
+    hasher: RandomState,
     pub list: Vec<Group>,
+    /// The groups the latest update changed: those marked `fresh`.
+    changed: Vec<u32>,
     key_cols: Vec<usize>,
     /// One accumulator per distinct source column: (column, keep values).
     plan: Vec<(usize, bool)>,
@@ -827,13 +878,12 @@ impl Buffer {
     }
 
     /// Each group's key cells, by group index.
-    pub fn group_keys(&self) -> Vec<Vec<String>> {
+    pub fn group_keys(&self, d: &Data) -> Vec<Vec<String>> {
         let Some(g) = &self.view.groups else { return vec![] };
-        let mut keys = vec![vec![]; g.list.len()];
-        for (k, &i) in &g.map {
-            keys[i as usize] = k.iter().map(|s| s.to_string()).collect();
-        }
-        keys
+        g.list
+            .iter()
+            .map(|grp| g.key_cols.iter().map(|&c| self.row_cell(d, grp.last as usize, c).into_owned()).collect())
+            .collect()
     }
 
     /// The accumulator aggregate column `c` reads in the live groups.
@@ -1343,7 +1393,9 @@ impl Buffer {
                 });
             targets.insert(i, p);
         }
-        Groups { map: HashMap::default(), list: vec![], key_cols, plan, targets }
+        // (fixed: the same rows hash alike from run to run)
+        let hasher = RandomState::with_seeds(0x243F_6A88, 0x85A3_08D3, 0x1319_8A2E, 0x0370_7344);
+        Groups { parts: vec![], hasher, list: vec![], changed: vec![], key_cols, plan, targets }
     }
 
     /// Add rows to the groups (`_dedup_rows`, `_place_row`): a group keeps
@@ -1351,62 +1403,288 @@ impl Buffer {
     /// that are new.
     fn group_rows(&self, d: &Data, g: &mut Groups, rows: &[u32]) -> usize {
         let before = g.list.len();
-        for gr in g.list.iter_mut() {
-            gr.fresh = false;
+        for gi in g.changed.drain(..) {
+            g.list[gi as usize].fresh = false;
         }
-        // 1. each chunk numbers its own keys in parallel
+        if g.parts.is_empty() {
+            g.parts = vec![HashMap::default(); PARTS];
+        }
+        // 1. each chunk of rows finds its own keys, in parallel.  Keys are
+        //    compared by the cells of a row that has them: no key is kept.
         const CHUNK: usize = 32_768;
-        let key_cols = &g.key_cols;
-        type Key = Box<[Box<str>]>;
-        let locals: Vec<(Vec<Key>, Vec<u32>)> = rows
+        const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+        /// A key as a chunk saw it: where first and last, and how often.
+        struct Seen {
+            hash: u64,
+            first: u32,
+            last: u32,
+            count: u32,
+        }
+        let (key_cols, hasher) = (&g.key_cols, &g.hasher);
+        #[cfg(test)]
+        let weak = WEAK_HASH.with(|w| w.get());
+        #[cfg(not(test))]
+        let weak = false;
+        let hash_of = |r: u32| {
+            use std::hash::{BuildHasher, Hasher};
+            let mut h = hasher.build_hasher();
+            for &c in key_cols {
+                h.write(self.row_cell(d, r as usize, c).as_bytes());
+                // (not a byte of any text: the cells end where they end)
+                h.write_u8(0xff);
+            }
+            match weak {
+                true => h.finish() & 3,
+                false => h.finish(),
+            }
+        };
+        let same = |a: u32, b: u32| a == b || key_cols.iter().all(|&c| self.row_cell(d, a as usize, c) == self.row_cell(d, b as usize, c));
+        let want_ids = !g.plan.is_empty();
+        struct Chunk {
+            /// Its keys, in the order first seen.
+            seen: Vec<Seen>,
+            /// Places in `seen`: the keys of each part, in order.
+            by_part: Vec<u32>,
+            /// Where each part's are in `by_part`.
+            off: [u32; PARTS + 1],
+            /// The key of each row, as a place in `seen`.  (kept only for
+            /// aggregates)
+            ids: Vec<u32>,
+        }
+        impl Chunk {
+            fn of_part(&self, p: usize) -> &[u32] {
+                &self.by_part[self.off[p] as usize..self.off[p + 1] as usize]
+            }
+        }
+        let chunks: Vec<Chunk> = rows
             .par_chunks(CHUNK)
-            .map(|chunk| {
-                let mut map: HashMap<Key, u32, RandomState> = HashMap::default();
-                let mut keys: Vec<Key> = vec![];
-                let ids = chunk
-                    .iter()
-                    .map(|&r| {
-                        let probe: Key = key_cols
-                            .iter()
-                            .map(|&c| Box::from(self.row_cell(d, r as usize, c).as_ref()))
-                            .collect();
-                        if let Some(&i) = map.get(&probe) {
-                            return i;
+            .enumerate()
+            .map(|(ci, chunk)| {
+                use std::collections::hash_map::Entry;
+                let mut map: HashMap<u64, u32, AsIs> = HashMap::default();
+                let mut seen: Vec<Seen> = vec![];
+                let mut ids = Vec::with_capacity(if want_ids { chunk.len() } else { 0 });
+                // (where nearly every row has a key of its own, the rows
+                // go on as they are: the parts find the few that do not)
+                let mut apart = false;
+                for (j, &r) in chunk.iter().enumerate() {
+                    let k = (ci * CHUNK + j) as u32;
+                    let hash = hash_of(r);
+                    if j == 1024 {
+                        apart = seen.len() > 768;
+                    }
+                    if apart {
+                        if want_ids {
+                            ids.push(seen.len() as u32);
                         }
-                        keys.push(probe.clone());
-                        map.insert(probe, keys.len() as u32 - 1);
-                        keys.len() as u32 - 1
-                    })
-                    .collect();
-                (keys, ids)
+                        seen.push(Seen { hash, first: k, last: k, count: 1 });
+                        continue;
+                    }
+                    let mut h = hash;
+                    let id = loop {
+                        match map.entry(h) {
+                            Entry::Occupied(e) => {
+                                if same(r, rows[seen[*e.get() as usize].first as usize]) {
+                                    break *e.get();
+                                }
+                                // another key with this hash: look a step on
+                                h = h.wrapping_add(STEP);
+                            }
+                            Entry::Vacant(e) => {
+                                e.insert(seen.len() as u32);
+                                seen.push(Seen { hash, first: k, last: k, count: 0 });
+                                break seen.len() as u32 - 1;
+                            }
+                        }
+                    };
+                    let s = &mut seen[id as usize];
+                    (s.last, s.count) = (k, s.count + 1);
+                    if want_ids {
+                        ids.push(id);
+                    }
+                }
+                let mut off = [0u32; PARTS + 1];
+                for s in &seen {
+                    off[part_of(s.hash) + 1] += 1;
+                }
+                for p in 0..PARTS {
+                    off[p + 1] += off[p];
+                }
+                let mut fill = off;
+                let mut by_part = vec![0u32; seen.len()];
+                for (i, s) in seen.iter().enumerate() {
+                    let p = part_of(s.hash);
+                    by_part[fill[p] as usize] = i as u32;
+                    fill[p] += 1;
+                }
+                Chunk { seen, by_part, off, ids }
             })
             .collect();
-        // 2. in order, chunk keys become groups: first seen first
-        let mut gids: Vec<u32> = Vec::with_capacity(rows.len());
-        for (keys, ids) in locals {
-            let global: Vec<u32> = keys
-                .into_iter()
-                .map(|k| match g.map.get(&k) {
-                    Some(&gi) => gi,
-                    None => {
-                        g.list.push(Group {
-                            acc: g.plan.iter().map(|&(_, track)| Accumulator::new(track)).collect(),
-                            ..Default::default()
-                        });
-                        g.map.insert(k, g.list.len() as u32 - 1);
-                        g.list.len() as u32 - 1
+        // 2. each part finds the group of each of its keys, or starts one:
+        //    chunk by chunk, so in the order the rows came.  The key of a
+        //    group is in the cells of its latest row, or of its first
+        //    where it starts here.
+        struct Started {
+            /// Its first row, and the place of that row's key in its chunk.
+            first: u32,
+            at: u32,
+            last: u32,
+            count: u64,
+        }
+        #[derive(Default)]
+        struct Placed {
+            /// The group of each key of the part: NEW with a place in
+            /// `started`, for one that starts here.
+            ids: Vec<u32>,
+            started: Vec<Started>,
+            /// What each group started is under in the map.
+            under: Vec<u64>,
+            /// Where each chunk's are in `ids`, and in `started`.
+            key_runs: Vec<u32>,
+            runs: Vec<u32>,
+        }
+        let many = chunks.iter().map(|c| c.seen.len()).sum::<usize>() >= 4096;
+        let list = &g.list;
+        let place = |(p, map): (usize, &mut HashMap<u64, u32, AsIs>)| {
+            use std::collections::hash_map::Entry;
+            let mut out = Placed::default();
+            for chunk in &chunks {
+                out.key_runs.push(out.ids.len() as u32);
+                out.runs.push(out.started.len() as u32);
+                for &i in chunk.of_part(p) {
+                    let key = &chunk.seen[i as usize];
+                    let mut h = key.hash;
+                    let id = loop {
+                        match map.entry(h) {
+                            Entry::Occupied(e) => {
+                                let id = *e.get();
+                                let shown = match id & NEW {
+                                    0 => list[id as usize].last,
+                                    _ => rows[out.started[(id & !NEW) as usize].first as usize],
+                                };
+                                if same(rows[key.first as usize], shown) {
+                                    break id;
+                                }
+                                h = h.wrapping_add(STEP);
+                            }
+                            Entry::Vacant(e) => {
+                                let id = NEW | out.started.len() as u32;
+                                e.insert(id);
+                                out.started.push(Started { first: key.first, at: i, last: key.last, count: 0 });
+                                out.under.push(h);
+                                break id;
+                            }
+                        }
+                    };
+                    if id & NEW != 0 {
+                        let s = &mut out.started[(id & !NEW) as usize];
+                        (s.last, s.count) = (key.last, s.count + key.count as u64);
                     }
+                    out.ids.push(id);
+                }
+            }
+            out.key_runs.push(out.ids.len() as u32);
+            out.runs.push(out.started.len() as u32);
+            out
+        };
+        let placed: Vec<Placed> = if many { g.parts.par_iter_mut().enumerate().map(place).collect() } else { g.parts.iter_mut().enumerate().map(place).collect() };
+        // 3. the groups started take their places, first seen first: those
+        //    of a chunk follow those of the chunks before it, in the order
+        //    of its keys
+        let mut base = vec![before as u32; chunks.len() + 1];
+        for ci in 0..chunks.len() {
+            base[ci + 1] = base[ci] + placed.iter().map(|pl| pl.runs[ci + 1] - pl.runs[ci]).sum::<u32>();
+        }
+        let plan = &g.plan;
+        let number = |(ci, chunk): (usize, &Chunk)| {
+            const NONE: u32 = u32::MAX;
+            // the group each key of the chunk starts, as a place in its
+            // part's `started`
+            let mut starts = vec![NONE; chunk.seen.len()];
+            for pl in &placed {
+                for at in pl.runs[ci]..pl.runs[ci + 1] {
+                    starts[pl.started[at as usize].at as usize] = at;
+                }
+            }
+            let mut numbers: Vec<Vec<u32>> = placed.iter().map(|pl| vec![0; (pl.runs[ci + 1] - pl.runs[ci]) as usize]).collect();
+            let mut groups = Vec::with_capacity((base[ci + 1] - base[ci]) as usize);
+            for (key, &at) in chunk.seen.iter().zip(&starts) {
+                if at == NONE {
+                    continue;
+                }
+                let p = part_of(key.hash);
+                let s = &placed[p].started[at as usize];
+                numbers[p][(at - placed[p].runs[ci]) as usize] = base[ci] + groups.len() as u32;
+                groups.push(Group {
+                    last: rows[s.last as usize],
+                    count: s.count,
+                    acc: plan.iter().map(|&(_, track)| Accumulator::new(track)).collect(),
+                    fresh: true,
+                });
+            }
+            (groups, numbers)
+        };
+        let numbered: Vec<(Vec<Group>, Vec<Vec<u32>>)> = if many { chunks.par_iter().enumerate().map(number).collect() } else { chunks.iter().enumerate().map(number).collect() };
+        g.list.reserve((base[chunks.len()] as usize) - before);
+        let mut numbers = Vec::with_capacity(chunks.len());
+        for (mut groups, of_chunk) in numbered {
+            g.list.append(&mut groups);
+            numbers.push(of_chunk);
+        }
+        g.changed.extend(before as u32..g.list.len() as u32);
+        // (and the maps say where)
+        let renumber = |(p, (map, pl)): (usize, (&mut HashMap<u64, u32, AsIs>, &Placed))| {
+            let mut number: Vec<u32> = Vec::with_capacity(pl.started.len());
+            for of_chunk in &numbers {
+                number.extend_from_slice(&of_chunk[p]);
+            }
+            for (h, &gi) in pl.under.iter().zip(&number) {
+                *map.get_mut(h).unwrap() = gi;
+            }
+            number
+        };
+        let number: Vec<Vec<u32>> = if many { g.parts.par_iter_mut().zip(&placed).enumerate().map(renumber).collect() } else { g.parts.iter_mut().zip(&placed).enumerate().map(renumber).collect() };
+        // 4. the groups that were there take their rows.  (a group is in
+        //    one part, and its keys there in the order they came)
+        if before > 0 {
+            for (p, pl) in placed.iter().enumerate() {
+                let mut ids = pl.ids.iter();
+                for chunk in &chunks {
+                    for (&i, &id) in chunk.of_part(p).iter().zip(&mut ids) {
+                        if id & NEW != 0 {
+                            continue;
+                        }
+                        let key = &chunk.seen[i as usize];
+                        let grp = &mut g.list[id as usize];
+                        grp.last = rows[key.last as usize];
+                        grp.count += key.count as u64;
+                        if !grp.fresh {
+                            grp.fresh = true;
+                            g.changed.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        // 5. the group of each row, for the aggregates
+        let gids: Vec<u32> = match want_ids {
+            false => vec![],
+            true => chunks
+                .par_iter()
+                .enumerate()
+                .flat_map_iter(|(ci, chunk)| {
+                    let mut of = vec![0u32; chunk.seen.len()];
+                    for (p, pl) in placed.iter().enumerate() {
+                        let ids = &pl.ids[pl.key_runs[ci] as usize..pl.key_runs[ci + 1] as usize];
+                        for (&i, &id) in chunk.of_part(p).iter().zip(ids) {
+                            of[i as usize] = if id & NEW == 0 { id } else { number[p][(id & !NEW) as usize] };
+                        }
+                    }
+                    chunk.ids.iter().map(move |&i| of[i as usize])
                 })
-                .collect();
-            gids.extend(ids.into_iter().map(|i| global[i as usize]));
-        }
-        for (&r, &gi) in rows.iter().zip(&gids) {
-            let grp = &mut g.list[gi as usize];
-            grp.last = r;
-            grp.count += 1;
-            grp.fresh = true;
-        }
-        // 3. aggregates: each group adds its own rows in order, groups in
+                .collect(),
+        };
+        // 6. aggregates: each group adds its own rows in order, groups in
         //    parallel
         if !g.plan.is_empty() {
             let mut start = vec![0u32; g.list.len() + 1];
@@ -1535,8 +1813,11 @@ impl Buffer {
             Some(g) => self.group_cell(d, g, order[k] as usize, c),
             None => self.row_cell(d, order[k] as usize, c),
         };
-        match ty {
-            Some(ColumnType::String) => Keys::natural(order.len(), cell),
+        match (ty, &col.src, &self.view.groups) {
+            (Some(ColumnType::String), ..) => Keys::natural(order.len(), cell),
+            // a count is its own key: what `sort_key` reads back from its digits
+            (Some(ColumnType::Datetime), ..) | (_, _, None) => Keys::typed(order.len(), |k| sort_key(&cell(k), ty, hint)),
+            (_, Src::Count, Some(g)) => Keys::typed(order.len(), |k| crate::types::SortKey::Int(g.list[order[k] as usize].count as i128)),
             _ => Keys::typed(order.len(), |k| sort_key(&cell(k), ty, hint)),
         }
     }
@@ -1569,8 +1850,8 @@ impl Buffer {
         if self.grouped() {
             let mut g = self.new_groups();
             self.group_rows(d, &mut g, &rows);
-            for gr in g.list.iter_mut() {
-                gr.fresh = false;
+            for gi in g.changed.drain(..) {
+                g.list[gi as usize].fresh = false;
             }
             self.view.order = (0..g.list.len() as u32).collect();
             self.view.groups = Some(g);
@@ -1901,6 +2182,98 @@ mod tests {
             b.rebuild(&d);
             assert_eq!(streamed, shown(&d, &b), "unique={unique} sort={sort:?}");
         }
+    }
+
+    /// The groups of `rows` (k, j, v) worked out the plain way: count, k,
+    /// j, sum(v) and the last row's v, and which row that is, in the order
+    /// first seen.
+    fn groups_of(rows: &[(String, String, u64)]) -> (Vec<Vec<String>>, Vec<u32>) {
+        let mut place: HashMap<(&str, &str), usize> = HashMap::new();
+        let mut groups: Vec<(u64, &str, &str, u64, u32)> = vec![];
+        for (i, (k, j, v)) in rows.iter().enumerate() {
+            let at = *place.entry((k.as_str(), j.as_str())).or_insert_with(|| {
+                groups.push((0, k.as_str(), j.as_str(), 0, 0));
+                groups.len() - 1
+            });
+            let g = &mut groups[at];
+            (g.0, g.3, g.4) = (g.0 + 1, g.3 + v, i as u32);
+        }
+        (
+            groups
+                .iter()
+                .map(|g| vec![g.0.to_string(), g.1.to_string(), g.2.to_string(), g.3.to_string(), rows[g.4 as usize].2.to_string()])
+                .collect(),
+            groups.iter().map(|g| g.4).collect(),
+        )
+    }
+
+    /// A grouped view the rows came to in batches of these sizes, over and
+    /// over; and how many came last.
+    fn grouped(rows: &[(String, String, u64)], batches: &[usize]) -> (Data, Buffer, usize) {
+        let (mut d, mut b) = setup("k,j,v");
+        b.toggle_unique("k");
+        b.toggle_unique("j");
+        b.add_aggregate(parse_aggregate("sum(v)").unwrap()).unwrap();
+        let lines: Vec<String> = rows.iter().map(|(k, j, v)| format!("{k},{j},{v}")).collect();
+        let mut from = 0;
+        for &n in batches.iter().cycle() {
+            let to = (from + n).min(lines.len());
+            d.lines.extend(lines[from..to].iter().map(|l| l.as_str()), 1.0, 0);
+            d.catch_up();
+            b.update(&d);
+            if to == lines.len() {
+                return (d, b, to - from);
+            }
+            from = to;
+        }
+        unreachable!()
+    }
+
+    fn lasts(b: &Buffer) -> Vec<u32> {
+        b.view.groups.as_ref().unwrap().list.iter().map(|g| g.last).collect()
+    }
+
+    #[test]
+    fn groups_are_the_same_however_the_rows_come() {
+        // some keys in every chunk of rows, some in one, and two that
+        // differ only in where the first cell ends
+        let mut rows: Vec<(String, String, u64)> = (0..150_000u64)
+            .map(|i| (format!("n{}", i * 2_654_435_761 % 1_000_003 % 60_000), ["", "x", "y"][(i % 3) as usize].to_string(), i % 97))
+            .collect();
+        rows[70_000] = ("ab".into(), "".into(), 5);
+        rows[70_001] = ("a".into(), "b".into(), 7);
+        rows[140_000] = ("ab".into(), "".into(), 11);
+        let (want, last) = groups_of(&rows);
+        assert!(want.len() > 60_000 && want.len() < 150_000);
+        // all at once, in two large parts, and as a stream
+        for batches in [&[150_000][..], &[100_000, 50_000], &[5_000, 1, 300]] {
+            let (d, mut b, came_last) = grouped(&rows, batches);
+            assert_eq!(shown(&d, &b), want, "{batches:?}");
+            assert_eq!(lasts(&b), last, "{batches:?}");
+            assert_eq!(b.group_keys(&d), want.iter().map(|g| g[1..3].to_vec()).collect::<Vec<_>>());
+            // marked: the groups the last rows are in, and no others
+            let fresh: Vec<bool> = b.view.groups.as_ref().unwrap().list.iter().map(|g| g.fresh).collect();
+            assert_eq!(fresh, last.iter().map(|&l| l as usize >= rows.len() - came_last).collect::<Vec<_>>(), "{batches:?}");
+            b.rebuild(&d);
+            assert_eq!(shown(&d, &b), want);
+            assert_eq!(lasts(&b), last);
+        }
+    }
+
+    #[test]
+    fn keys_with_one_hash_are_told_apart() {
+        let rows: Vec<(String, String, u64)> =
+            (0..3_000u64).map(|i| (format!("n{}", i * 7_919 % 331), ["", "x"][(i % 2) as usize].to_string(), i % 13)).collect();
+        let (want, last) = groups_of(&rows);
+        WEAK_HASH.with(|w| w.set(true));
+        for batches in [&[3_000][..], &[100, 7]] {
+            let (d, mut b, _) = grouped(&rows, batches);
+            assert_eq!(shown(&d, &b), want, "{batches:?}");
+            assert_eq!(lasts(&b), last, "{batches:?}");
+            b.rebuild(&d);
+            assert_eq!(shown(&d, &b), want);
+        }
+        WEAK_HASH.with(|w| w.set(false));
     }
 
     #[test]
