@@ -1124,6 +1124,8 @@ Container tools put something in front of each line, such as the pod and contain
  85%  stern (pod, container, message)
 ```
 
+When the lines carry the mark of one of these tools, such as a pod name as Kubernetes makes them, nless opens them this way without being asked, with the first of these that `P` would list. Two plain words in front of a line are not enough for that.
+
 With a pair like the first, lines the format does not match are kept, with their text in the `unparsed` column. When both parts have a column of the same name, the prefix's gets `log_` in front.
 
 nless knows the output of `stern` (also with `-A`), `kubectl logs --prefix`, `docker compose logs` and CRI log files, and the timestamps these add with `-t` or `--timestamps`. For any other prefix, split it off with `D` and then use `d` on the rest, as in [tutorial 6](#6-splitting-columns-with-regex-capture-groups).

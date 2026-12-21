@@ -73,7 +73,7 @@ fn infer(mut lines: Vec<&str>) -> (Vec<&str>, Delimiter) {
 
 /// How far a match of a format can be trusted, 0 to 1: less for the kinds
 /// that match by accident.
-fn format_kind(f: &lf::LogFormat, saved: bool) -> f64 {
+pub fn format_kind(f: &lf::LogFormat, saved: bool) -> f64 {
     if f.name == lf::AUTO_DETECTED {
         0.75
     } else if saved {

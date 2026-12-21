@@ -715,8 +715,9 @@ pub(crate) fn is_column_name(cell: &str, first: bool) -> bool {
 }
 
 /// The on-load check (`_try_auto_detect_log_format`), as an
-/// [`crate::ingest::LogDetector`]: apply the top named format, or the
-/// inferred one when it is the only candidate; otherwise hint at `P`.
+/// [`crate::ingest::LogDetector`]: apply the top named format, or what a
+/// container tool put in front of the lines, or the inferred format when it
+/// is the only candidate; otherwise hint at `P`.
 pub fn on_load_detector(sample: &[&str], inferred: &Delimiter) -> crate::ingest::LogDetection {
     use crate::ingest::LogDetection;
     let mut c = if matches!(inferred, Delimiter::Space) {
@@ -730,6 +731,14 @@ pub fn on_load_detector(sample: &[&str], inferred: &Delimiter) -> crate::ingest:
         detect_with_inferred(sample, 0.8)
     };
     c.retain(|(f, _)| !table_fits_better(f, sample, inferred));
+    // No format reads the whole lines.  A pod and a container in front of
+    // each says more than a pattern guessed from the shapes of the words.
+    if c.first().is_none_or(|(f, _)| f.name == AUTO_DETECTED)
+        && let Some(f) = crate::wrappers::on_load(sample, &load_custom_formats(), crate::layout::format_kind)
+        && !table_fits_better(&f, sample, inferred)
+    {
+        return LogDetection::Apply { pattern: f.pattern, name: Some(f.name) };
+    }
     let Some((best, _)) = c.first() else { return LogDetection::None };
     if best.name != AUTO_DETECTED || c.len() == 1 {
         let name = (best.name != AUTO_DETECTED).then(|| best.name.clone());
@@ -995,20 +1004,10 @@ fn token_shape(token: &str) -> String {
     out
 }
 
-/// Stand-in for Python's per-process-randomized `hash(str)`: 64-bit FNV-1a
-/// of the UTF-8 bytes.  (The differential test injects the same function
-/// into the Python module.)
-pub fn shape_hash(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
-
 /// `_classify_position`: a ≥70% vote (ties → first inserted), else a shared
-/// non-trivial shape → `(\S+, field_NNNN)`, else None.
+/// non-trivial shape → `(\S+, field)`, else None.  (Python named such a
+/// column `field_` and a hash of the shape; [`build_named_regex`] numbers
+/// the ones that share a name, so these come out as `field1`, `field2`.)
 fn classify_position(tokens: &[&str]) -> Option<(String, String)> {
     let mut votes: IndexMap<(String, String), usize> = IndexMap::new();
     for t in tokens {
@@ -1034,7 +1033,7 @@ fn classify_position(tokens: &[&str]) -> Option<(String, String)> {
         && first != "D"
         && first.chars().count() > 1
     {
-        return Some((r"\S+".to_string(), format!("field_{}", shape_hash(&first) % 10000)));
+        return Some((r"\S+".to_string(), "field".to_string()));
     }
     None
 }
@@ -1849,6 +1848,14 @@ mod tests {
         let c = ["I 12345 7 started the job", "W 12346 12 job is slow", "E 12347 3 job failed"];
         assert_eq!(names(&c), ["severity", "number1", "number2", "message"]);
         assert_eq!(inferred(&c, c[1], "number2"), "12");
+    }
+
+    /// Words that share a shape and nothing else are numbered.
+    #[test]
+    fn unknown_columns_are_numbered() {
+        let names = |lines: &[&str]| infer_log_pattern(lines).unwrap().column_names();
+        let two = ["web-01 q#1 started on port 8080", "web-02 q#2 connected to the database", "web-03 q#3 ready"];
+        assert_eq!(names(&two), ["field1", "field2", "message"]);
     }
 
     #[test]

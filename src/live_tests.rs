@@ -408,6 +408,49 @@ mod streaming {
         }
     }
 
+    /// Lines from `stern` open as pod, container and message, with no `P`:
+    /// one pod and a container with a hyphen in its name used to be read by a
+    /// pattern guessed from the shapes of the two words.
+    #[test]
+    fn stern_lines_open_as_stern() {
+        let words = ["Started request handler for /v1/users", "GET /healthz 200 1ms", "cache miss key=user:42"];
+        let plain: Vec<String> = (0..12).map(|i| format!("api-7d9f8b6c5-x2x4q web-server {}", words[i % 3])).collect();
+        let mut l = live(&[]);
+        l.feed(&plain);
+        assert_eq!(l.columns(0), ["pod", "container", "message"]);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("stern"));
+        assert_eq!(l.rows(0)[1], ["api-7d9f8b6c5-x2x4q", "web-server", "GET /healthz 200 1ms"]);
+        assert!(l.notices().iter().any(|n| n == "Detected log format: stern"), "{:?}", l.notices());
+
+        // with a known format behind the pod and container, that too
+        let spring: Vec<String> = (0..12)
+            .map(|i| format!("db-{} app 2026-12-21 10:00:{i:02}.123  INFO 1 --- [main] c.e.demo.Orders : {}", i % 2, words[i % 3]))
+            .collect();
+        let mut l = live(&[]);
+        l.feed(&spring);
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some("stern + Spring Boot / Logback"));
+        let cols = l.columns(0);
+        assert_eq!(cols[..2], ["pod", "container"]);
+        assert!(cols.iter().any(|c| c == "logger"), "{cols:?}");
+    }
+
+    /// Two words in front of a line are not a pod and a container, and a
+    /// table that has pods in its first column is still a table.
+    #[test]
+    fn what_only_looks_like_stern_is_left_alone() {
+        let words: Vec<String> = (0..12).map(|i| format!("alpha beta line {i} of some text, and more")).collect();
+        let mut l = live(&[]);
+        l.feed(&words);
+        assert_ne!(l.columns(0).first().map(String::as_str), Some("pod"));
+        assert!(l.tab(0).parse.name.is_none());
+
+        let mut top = vec!["POD NAME CPU(cores) MEMORY(bytes)".to_string()];
+        top.extend((0..9).map(|i| format!("api-7d9f8b6c5-x2x4q server{i} {i}m 2{i}Mi")));
+        let mut l = live(&[]);
+        l.feed(&top);
+        assert_eq!(l.columns(0), ["POD", "NAME", "CPU(cores)", "MEMORY(bytes)"]);
+    }
+
     /// A guessed format is saved under the names the user gives its columns.
     #[test]
     fn a_guessed_format_is_saved_with_new_names() {
