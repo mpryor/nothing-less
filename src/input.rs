@@ -25,6 +25,13 @@ pub struct Block {
 }
 
 impl Block {
+    /// The most room a batch is given before it has the lines to need it.
+    const MOST_ROOM: usize = 16 << 20;
+
+    fn with_room(bytes: usize, lines: usize) -> Block {
+        Block { text: String::with_capacity(bytes), starts: Vec::with_capacity(lines) }
+    }
+
     pub fn len(&self) -> usize {
         self.starts.len()
     }
@@ -270,8 +277,13 @@ impl LineSplitter {
         // a line ends at an ASCII byte, so every line of valid text is valid
         let text = std::str::from_utf8(&data[..whole]).ok();
         let mut start = 0;
-        while let Some(k) = memchr::memchr2(b'\n', b'\r', &data[start..whole]) {
-            let i = start + k;
+        // (one search for all the ends: a search for each costs more than
+        // the line does)
+        for i in memchr::memchr2_iter(b'\n', b'\r', &data[..whole]) {
+            if i < start {
+                // the "\n" of a "\r\n"
+                continue;
+            }
             match text {
                 Some(t) => out.line(&t[start..i]),
                 None => self.emit(&data[start..i], out),
@@ -513,14 +525,21 @@ impl Batcher<'_> {
         let jl = *self
             .json_like
             .get_or_insert_with(|| json == Some(true) || (json.is_none() && looks_like_json(batch.iter())));
-        let lines = if jl {
+        // JSON lines with nothing held from before pass as they are, which
+        // is what `json_batch` makes of them: they are not copied a line at
+        // a time to find that out
+        let as_they_are = self.held.is_empty() && !batch.is_empty() && crate::pyfmt::json_loads(batch.get(0)).is_ok();
+        let lines = if jl && !as_they_are {
             self.held.extend(std::mem::take(batch).iter().map(str::to_string));
             match json_batch(&mut self.held, force) {
                 Some(l) => l.into_iter().collect(),
                 None => return false,
             }
         } else {
-            std::mem::take(batch)
+            // room for as much again: a batch that grows from nothing is
+            // copied over and over on the way
+            let next = Block::with_room(batch.text.len().min(Block::MOST_ROOM), batch.starts.len().min(1 << 20));
+            std::mem::replace(batch, next)
         };
         let size = lines.text().len() as u64;
         self.gate.peak.fetch_max(self.gate.waiting.fetch_add(size, Ordering::Relaxed) + size, Ordering::Relaxed);

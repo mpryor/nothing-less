@@ -309,25 +309,7 @@ fn cursor_header(app: &App) -> Option<String> {
 fn cursor_values(app: &App) -> Vec<String> {
     let Some(t) = app.cur_tab() else { return vec![] };
     let (Some(b), Some(c)) = (t.buf.as_ref(), t.cursor_column()) else { return vec![] };
-    let d = app.data_of(t);
-    // `_get_column_values`: every non-empty value of the view, most common
-    // first, ties in the order they appear
-    let mut counts: indexmap::IndexMap<String, usize, ahash::RandomState> = Default::default();
-    for i in 0..b.len() {
-        let v = b.cell(d, i, c);
-        if v.is_empty() {
-            continue;
-        }
-        match counts.get_mut(v.as_ref()) {
-            Some(n) => *n += 1,
-            None => {
-                counts.insert(v.into_owned(), 1);
-            }
-        }
-    }
-    let mut v: Vec<(String, usize)> = counts.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1));
-    v.into_iter().map(|(s, _)| s).collect()
+    b.values_by_count(app.data_of(t), c)
 }
 
 /// A layout change: no rows change, only what is shown.
@@ -851,9 +833,31 @@ pub fn find_matches_by(b: &Buffer, d: &Data, re: &fancy_regex::Regex, from: usiz
             let first = b.view.order[from..].iter().map(|&o| t.row_line[o as usize]).min().unwrap_or(0);
             d.lines.lines_matching(&line_re, first as usize)
         });
+        // The rows to look at, found in the order of the table: a view
+        // that is sorted names its rows in any order, and to ask each for
+        // its line there is to wait on memory for every row.  (where a
+        // column is not a piece of the line, every row is looked at)
+        let rows = t.rows();
+        let shown_of_line = of_line[fixed..].iter().all(|c| c.is_some());
+        let wanted: Option<Vec<u64>> = bits.as_ref().filter(|_| shown_of_line && b.len() - from >= rows / 8).map(|bits| {
+            let mut wanted = vec![0u64; rows.div_ceil(64)];
+            wanted.par_iter_mut().enumerate().with_min_len(512).for_each(|(w, word)| {
+                for o in w * 64..(w * 64 + 64).min(rows) {
+                    let l = t.row_line[o] as usize;
+                    if bits[l / 64] >> (l % 64) & 1 == 1 || (pool && of_line[fixed..].iter().any(|tc| t.pooled(o, tc.unwrap()))) {
+                        *word |= 1 << (o % 64);
+                    }
+                }
+            });
+            wanted
+        });
         return (from..b.len())
             .into_par_iter()
             .with_min_len(4096)
+            .filter(|&i| {
+                let o = b.view.order[i] as usize;
+                wanted.as_ref().is_none_or(|w| w[o / 64] >> (o % 64) & 1 == 1)
+            })
             .flat_map_iter(|i| {
                 let o = b.view.order[i] as usize;
                 let l = t.row_line[o] as usize;

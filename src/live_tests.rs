@@ -1610,6 +1610,75 @@ mod limits {
         r
     }
 
+    /// A column of few values is asked by its dictionary, and what is
+    /// shown is what is shown without one: as rows come, as the oldest go,
+    /// and as the column comes to have too many values and few again.
+    #[test]
+    fn a_dictionary_changes_nothing_that_is_shown() {
+        fn run(no_dict: bool) -> Vec<String> {
+            crate::buffer::NO_DICT.with(|n| n.set(no_dict));
+            let mut seen = vec![];
+            let mut l = fed(&["--max-lines", "400"], 300);
+            // (name: `a` and `b`; n: a hundred values; id: one for each row)
+            let made = |l: &Live, col: usize| {
+                let t = l.tab(0);
+                l.app.data_of(t).tables[t.buf.as_ref().unwrap().table].dict_made(col).is_some()
+            };
+            let mut note = |l: &Live, what: &str| {
+                for i in 0..l.app.groups[0].tabs.len() {
+                    let (t, b) = (l.tab(i), l.tab(i).buf.as_ref().unwrap());
+                    // (but the time each line came, which is the time of the run)
+                    let timed = |c: &usize| !matches!(b.columns[*c].src, crate::buffer::Src::Arrival);
+                    let values: Vec<_> = (0..b.columns.len()).filter(timed).map(|c| b.values_by_count(l.app.data_of(t), c)).collect();
+                    seen.push(format!("{what} / tab {i}: {:?} {:?} {values:?}", l.columns(i), l.rows(i)));
+                }
+            };
+            note(&l, "read");
+            assert_eq!((made(&l, 1), made(&l, 2), made(&l, 0)), (!no_dict, !no_dict, false));
+            ex(&mut l, "filter name ^a");
+            ex(&mut l, "exclude n [05]$");
+            note(&l, "filtered");
+            press(&mut l, "1");
+            ex(&mut l, "exclude name a");
+            press(&mut l, "1 l U");
+            note(&l, "grouped");
+            assert_eq!(l.app.groups[0].tabs.len(), 5, "{seen:?}");
+            // a few more rows, then enough that the oldest go
+            l.feed(&csv(300, 330));
+            note(&l, "more");
+            l.feed(&csv(330, 700));
+            note(&l, "the oldest gone");
+            // a value there was not, and one of no letters
+            l.feed(&(700..760).map(|i| format!("{i},{},{}", ["c", "", "a"][i % 3], i % 7)).collect::<Vec<_>>());
+            note(&l, "new values");
+            // more names than a dictionary holds
+            l.feed(&(760..1100).map(|i| format!("{i},x{i},{}", i % 7)).collect::<Vec<_>>());
+            note(&l, "many values");
+            assert!(!made(&l, 1));
+            // and those rows gone again
+            l.feed(&csv(1100, 1300));
+            l.feed(&csv(1300, 1600));
+            note(&l, "few values again");
+            assert_eq!((made(&l, 1), ids(&l, 0)), (!no_dict, (1200..1600).collect::<Vec<_>>()));
+            l.finish();
+            note(&l, "done");
+            for i in 0..5 {
+                reconciles(&l, i);
+            }
+            crate::buffer::NO_DICT.with(|n| n.set(false));
+            seen
+        }
+        let (with, without) = (run(false), run(true));
+        assert_eq!(with.len(), without.len());
+        for (a, b) in with.iter().zip(&without) {
+            let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+            let near = |s: &str| s[at.saturating_sub(60)..(at + 60).min(s.len())].to_string();
+            assert!(a == b, "{}\nwith:    …{}…\nwithout: …{}…", &a[..a.find(':').unwrap()], near(a), near(b));
+        }
+        // (and the filters did filter: `a` rows whose n ends in neither 0 nor 5)
+        assert!(with.last().unwrap().contains("tab 4"), "{:?}", with.last());
+    }
+
     #[test]
     fn the_newest_lines_are_kept_and_the_rest_are_counted() {
         let mut l = fed(&["--max-lines", "100"], 150);

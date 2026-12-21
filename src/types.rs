@@ -25,6 +25,8 @@ impl ColumnType {
     }
 }
 
+/// What a number looks like; `looks_numeric` is this, written out.
+#[cfg(test)]
 static NUMERIC_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^[+-]?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]+)?)$",
@@ -37,10 +39,52 @@ static EPOCH_RE: LazyLock<Regex> =
 /// `_looks_numeric`.  Python's `\d` also takes non-ASCII digits; cells of
 /// those are rare enough that they read as text here.
 pub fn looks_numeric(v: &str) -> bool {
-    match v.as_bytes().first() {
-        Some(c) if b"0123456789+-.".contains(c) => NUMERIC_RE.is_match(v),
-        _ => false,
+    // `NUMERIC_RE`, by hand: this is asked of every cell a sort makes a key
+    // for, and a regex takes a lock to be shared between threads
+    let b = v.as_bytes();
+    let digits = |mut i: usize| {
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        i
+    };
+    let body = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let mut i = digits(body);
+    if b.get(i) == Some(&b',') {
+        // 1,234,567.89
+        if !(1..=3).contains(&(i - body)) || b[body] == b'0' {
+            return false;
+        }
+        while b.get(i) == Some(&b',') {
+            if digits(i + 1) != i + 4 {
+                return false;
+            }
+            i += 4;
+        }
+        if b.get(i) == Some(&b'.') {
+            let end = digits(i + 1);
+            return end > i + 1 && end == b.len();
+        }
+        return i == b.len();
     }
+    if i > body {
+        if b.get(i) == Some(&b'.') {
+            i = digits(i + 1);
+        }
+    } else {
+        if b.get(i) != Some(&b'.') || digits(i + 1) == i + 1 {
+            return false;
+        }
+        i = digits(i + 1);
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let from = i + 1 + usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
+        i = digits(from);
+        if i == from {
+            return false;
+        }
+    }
+    i == b.len()
 }
 
 /// A numeric cell's value; `None` when it is not a number to nless.
@@ -515,8 +559,9 @@ pub fn natural_key(value: &str) -> Vec<NatPart> {
 
 /// A key for a numeric or date column: blanks first, then values, then
 /// any other text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub enum SortKey {
+    #[default]
     Blank,
     Int(i128),
     Float(f64),
@@ -600,7 +645,7 @@ pub fn sort_key(value: &str, ty: Option<ColumnType>, hint: Option<&DateHint>) ->
     if b"0123456789+-.".contains(&value.as_bytes()[0]) {
         let owned;
         let mut v = value;
-        if v.contains(',') && NUMERIC_RE.is_match(v) {
+        if v.contains(',') && looks_numeric(v) {
             owned = v.replace(',', "");
             v = &owned;
         }
@@ -614,7 +659,7 @@ pub fn sort_key(value: &str, ty: Option<ColumnType>, hint: Option<&DateHint>) ->
             if let Ok(f) = v.parse::<f64>() {
                 return SortKey::Float(f);
             }
-        } else if NUMERIC_RE.is_match(v) {
+        } else if looks_numeric(v) {
             if let Ok(f) = v.parse::<f64>() {
                 return SortKey::Float(f);
             }
@@ -638,6 +683,25 @@ pub fn fixed(off: i32) -> Option<FixedOffset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks_numeric_is_the_pattern() {
+        const PIECES: &[&str] = &["0", "1", "9", "12", "123", "1234", "+", "-", ".", ",", "e", "E", " ", "x", "٣", "\n"];
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut roll = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut numbers = 0;
+        for _ in 0..400_000 {
+            let v: String = (0..roll(8)).map(|_| PIECES[roll(PIECES.len())]).collect();
+            assert_eq!(looks_numeric(&v), NUMERIC_RE.is_match(&v), "{v:?}");
+            numbers += usize::from(looks_numeric(&v));
+        }
+        assert!(numbers > 10_000, "{numbers} numbers");
+    }
 
     #[test]
     fn numeric_like_python() {

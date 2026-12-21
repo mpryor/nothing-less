@@ -44,6 +44,8 @@ parsed rows → filters → time window → groups → column types → sort
 
 `Buffer::rebuild` in `buffer.rs` runs exactly that. `Buffer::update` takes in only the rows that arrived since the last call and must give the same result. When you change one, check the other: the streaming tests compare them.
 
+A column with at most 256 different values gets a dictionary the first time a large view filters on it, groups by it or counts its values (`Table::dict` in `store.rs`): the values, and one byte per row saying which. A filter then tests each value once instead of each row, and a group-by compares bytes. Nothing is built at load, and a column with more values is left alone. The result must be the same with and without it: `a_dictionary_changes_nothing_that_is_shown` in `live_tests.rs` checks that as rows arrive and are dropped.
+
 ## Numbers that can be trusted
 
 - Arithmetic is decimal, not binary floating point (`dec.rs`).
