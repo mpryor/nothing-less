@@ -802,7 +802,7 @@ impl Buffer {
     fn extend_caches(&mut self, d: &Data) {
         let n = d.tables[self.table].rows();
         for j in 0..self.columns.len() {
-            if self.extend_regex_group(d, j, n) {
+            if self.extend_regex_group(d, j, n) || self.extend_kv_group(d, j, n) {
                 continue;
             }
             if let Src::Derived(der) = &self.columns[j].src {
@@ -874,6 +874,63 @@ impl Buffer {
                     let caps = re.captures(cell.as_ref()).ok().flatten();
                     for (v, &(_, g)) in out.iter_mut().zip(&same) {
                         v.push(caps.as_ref().map_or_else(String::new, |c| group_text(c, g)).into_boxed_str());
+                    }
+                }
+                out
+            })
+            .collect();
+        for chunk in chunks {
+            for (new, &(i, _)) in chunk.into_iter().zip(&same) {
+                Arc::make_mut(self.columns[i].derived.get_or_insert_with(Default::default)).extend(new);
+            }
+        }
+        true
+    }
+
+    /// Work out column `j` together with the later ones that read other keys
+    /// of the same column, so that a row is read once and not once per key.
+    /// False when there is nothing to share.
+    fn extend_kv_group(&mut self, d: &Data, j: usize, n: usize) -> bool {
+        let info = |i: usize| match &self.columns[i].src {
+            Src::Derived(Derive::Kv { column, key }) => {
+                let have = self.columns[i].derived.as_ref().map_or(0, |v| v.len());
+                Some((self.ref_column(i, column), key, have))
+            }
+            _ => None,
+        };
+        let Some((Some(src), _, have)) = info(j) else { return false };
+        if have >= n {
+            return false;
+        }
+        let same: Vec<(usize, String)> = (j..self.columns.len())
+            .filter_map(|i| {
+                let (s, key, h) = info(i)?;
+                (s == Some(src) && h == have).then(|| (i, key.clone()))
+            })
+            .collect();
+        if same.len() < 2 {
+            return false;
+        }
+        const CHUNK: usize = 4096;
+        let chunks: Vec<Vec<Vec<Box<str>>>> = (have..n)
+            .into_par_iter()
+            .step_by(CHUNK)
+            .map(|from| {
+                let to = (from + CHUNK).min(n);
+                let mut out: Vec<Vec<Box<str>>> = same.iter().map(|_| Vec::with_capacity(to - from)).collect();
+                for r in from..to {
+                    let cell = self.raw_cell(d, r, src);
+                    let mut found = vec![""; same.len()];
+                    kv_pairs(&cell, |k, v| {
+                        // (the same key may be asked for twice)
+                        for (f, (_, key)) in found.iter_mut().zip(&same) {
+                            if key == k {
+                                *f = v;
+                            }
+                        }
+                    });
+                    for (v, f) in out.iter_mut().zip(found) {
+                        v.push(kv_unquoted(f).into());
                     }
                 }
                 out
@@ -2315,20 +2372,62 @@ fn json_path(text: &str, path: &[String]) -> String {
 static KV_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(\w[\w.-]*)=([^,|;\s]+|"[^"]*"|'[^']*')"#).unwrap());
 
-fn kv_value(text: &str, key: &str) -> String {
-    let mut found = None;
-    for c in KV_RE.captures_iter(text) {
-        if &c[1] == key {
-            found = Some(c.get(2).unwrap().as_str());
+/// Each `key=value` of `text` in turn, as `KV_RE` finds them.
+///
+/// Text that is all ASCII, as nearly every line is, is read by hand: a
+/// key is the run of word characters, `.` and `-` in front of a `=` from
+/// its first word character on, and a value runs to the next of `,|;`
+/// or white space, and may hold a `=`.  (In `KV_RE` the bare value is
+/// tried before the quoted ones, and takes whatever they would.)
+fn kv_pairs<'a>(text: &'a str, mut each: impl FnMut(&'a str, &'a str)) {
+    if !text.is_ascii() {
+        for c in KV_RE.captures_iter(text) {
+            each(c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str());
         }
+        return;
     }
-    let v = found.unwrap_or("");
+    let b = text.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let ends = |c: u8| matches!(c, b',' | b'|' | b';' | b' ' | b'\t'..=b'\r');
+    // where the last pair ended: a key does not reach back past it
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr(b'=', &b[pos..]) {
+        let eq = pos + off;
+        let mut start = eq;
+        while start > pos && (word(b[start - 1]) || matches!(b[start - 1], b'.' | b'-')) {
+            start -= 1;
+        }
+        while start < eq && !word(b[start]) {
+            start += 1;
+        }
+        let mut end = eq + 1;
+        while end < b.len() && !ends(b[end]) {
+            end += 1;
+        }
+        if start == eq || end == eq + 1 {
+            pos = eq + 1;
+            continue;
+        }
+        each(&text[start..eq], &text[eq + 1..end]);
+        pos = end;
+    }
+}
+
+/// A value without the quotes around it.
+fn kv_unquoted(v: &str) -> &str {
     let b = v.as_bytes();
-    if b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[b.len() - 1] == b[0] {
-        v[1..v.len() - 1].to_string()
-    } else {
-        v.to_string()
-    }
+    if b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[b.len() - 1] == b[0] { &v[1..v.len() - 1] } else { v }
+}
+
+/// The value of `key` in `text`: of the last, where there are several.
+fn kv_value(text: &str, key: &str) -> String {
+    let mut found = "";
+    kv_pairs(text, |k, v| {
+        if k == key {
+            found = v;
+        }
+    });
+    kv_unquoted(found).to_string()
 }
 
 #[cfg(test)]
@@ -2575,6 +2674,51 @@ mod tests {
         assert_eq!(shown(&d, &b)[2], ["z", "5-6", "5", "50"]);
     }
 
+    /// The keys of one column are worked out together, and come out as
+    /// each would alone.
+    #[test]
+    fn keys_of_a_column_are_read_together() {
+        let (mut d, mut b) = setup("id,pairs\n1,a=1 b=\"x\" a=3\n2,b=2 c='z'\n3,plain");
+        let kv = |key: &str| Derive::Kv { column: "pairs".into(), key: key.into() };
+        for (i, (name, key)) in [("a", "a"), ("b", "b"), ("c", "c"), ("again", "a")].into_iter().enumerate() {
+            b.add_derived(name, kv(key), 2 + i).unwrap();
+        }
+        b.rebuild(&d);
+        let rows = shown(&d, &b);
+        assert_eq!(rows[0][2..], ["3", "x", "", "3"]);
+        assert_eq!(rows[1][2..], ["", "2", "z", ""]);
+        assert_eq!(rows[2][2..], ["", "", "", ""]);
+        d.lines.push("4,c=9 a=8", 1.0, 0);
+        d.catch_up();
+        b.update(&d);
+        assert_eq!(shown(&d, &b)[3][2..], ["8", "", "9", "8"]);
+    }
+
+    /// The pairs read by hand are the pairs the pattern finds.
+    #[test]
+    fn kv_pairs_are_those_of_the_pattern() {
+        const ALPHABET: &[u8] = b"ab1_.-= ,|;\"'\t:=x";
+        let mut x = 0x2545F4914F6CDD1Du64;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let len = (x % 24) as usize;
+            let mut y = x;
+            let text: String = (0..len)
+                .map(|_| {
+                    y = y.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    ALPHABET[(y >> 33) as usize % ALPHABET.len()] as char
+                })
+                .collect();
+            let want: Vec<(&str, &str)> =
+                KV_RE.captures_iter(&text).map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str())).collect();
+            let mut got = vec![];
+            kv_pairs(&text, |k, v| got.push((k, v)));
+            assert_eq!(got, want, "{text:?}");
+        }
+    }
+
     #[test]
     fn helpers() {
         assert_eq!(json_path(r#"{"a": {"b": [1, {"c": null}]}}"#, &["a".into(), "b".into(), "-1".into(), "c".into()]), "None");
@@ -2582,6 +2726,10 @@ mod tests {
         assert_eq!(kv_value(r#"a=1 b="x y" a=3"#, "a"), "3");
         assert_eq!(kv_value(r#"a=1 b="x y""#, "b"), "\"x"); // Python: the unquoted branch wins
         assert_eq!(kv_value(r#"a=1 b='xy'"#, "b"), "xy");
+        assert_eq!(kv_value("a=b=c b=2", "b"), "2", "a value may hold a =");
+        assert_eq!(kv_value("-x.y-=1,=2 z= w=3", "x.y-"), "1");
+        assert_eq!(kv_value("-x.y-=1,=2 z= w=3", "z"), "");
+        assert_eq!(kv_value("é=1 naïve=2", "naïve"), "2");
         assert_eq!(parse_duration("90"), Some(5400.0));
         assert_eq!(parse_duration("1h30m garbage"), Some(5400.0));
         // Python: float("inf") * 60
