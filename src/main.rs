@@ -34,6 +34,7 @@ mod pyjson;
 mod recipe;
 mod scan;
 mod sessions;
+mod sortkeys;
 mod stats;
 mod statusbar;
 mod store;

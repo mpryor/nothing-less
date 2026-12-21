@@ -1,6 +1,7 @@
 //! The actions behind the keys (spec/keybindings.md §3) and what happens
 //! when a prompt or select they open is answered.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -311,23 +312,30 @@ fn cursor_values(app: &App) -> Vec<String> {
     let (Some(b), Some(c)) = (t.buf.as_ref(), t.cursor_column()) else { return vec![] };
     let d = app.data_of(t);
     // `_get_column_values`: every non-empty value of the view, most common
-    // first, ties in the order they appear
-    let mut counts: indexmap::IndexMap<String, usize, ahash::RandomState> = Default::default();
-    for i in 0..b.len() {
-        let v = b.cell(d, i, c);
-        if v.is_empty() {
-            continue;
-        }
-        match counts.get_mut(v.as_ref()) {
-            Some(n) => *n += 1,
-            None => {
-                counts.insert(v.into_owned(), 1);
+    // first, ties in the order they appear.  Counted a piece on each thread:
+    // (how many, the first row it is in) for each value
+    type Counts<'a> = std::collections::HashMap<Cow<'a, str>, (usize, usize), ahash::RandomState>;
+    let counts: Counts = (0..b.len())
+        .into_par_iter()
+        .fold(Counts::default, |mut counts, i| {
+            let v = b.cell(d, i, c);
+            if !v.is_empty() {
+                counts.entry(v).or_insert((0, i)).0 += 1;
             }
-        }
-    }
-    let mut v: Vec<(String, usize)> = counts.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1));
-    v.into_iter().map(|(s, _)| s).collect()
+            counts
+        })
+        .reduce(Counts::default, |x, y| {
+            let (mut all, few) = if x.len() >= y.len() { (x, y) } else { (y, x) };
+            for (v, (n, first)) in few {
+                let e = all.entry(v).or_insert((0, first));
+                e.0 += n;
+                e.1 = e.1.min(first);
+            }
+            all
+        });
+    let mut v: Vec<(Cow<str>, (usize, usize))> = counts.into_iter().collect();
+    v.par_sort_unstable_by(|(_, x), (_, y)| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+    v.into_iter().map(|(s, _)| s.into_owned()).collect()
 }
 
 /// A layout change: no rows change, only what is shown.

@@ -32,9 +32,10 @@ use crate::aggregate::{Accumulator, Aggregate};
 use crate::delimiter::{Delimiter, Splitter};
 use crate::expr::{Expr, Value};
 use crate::pyfmt::{py_json_cell, py_strip};
+use crate::sortkeys::Keys;
 use crate::store::{Lines, Table};
 use crate::types::{
-    ColumnType, DateHint, SortKey, datetime_sort_value, detect_datetime_format, format_arrival,
+    ColumnType, DateHint, datetime_sort_value, detect_datetime_format, format_arrival,
     infer_column_type, sort_key,
 };
 
@@ -304,6 +305,18 @@ pub struct Filter {
     pub text: String,
 }
 
+/// The filters again, for one thread to match with.  A regex keeps what it
+/// works with for the thread that used it first; any other thread takes a
+/// lock for each match, which costs more than matching a short cell does.
+fn own_filters(fs: &[(&Filter, Vec<Option<usize>>)]) -> Vec<(Filter, Vec<Option<usize>>)> {
+    fs.iter()
+        .map(|(f, cols)| {
+            let pattern = f.pattern.as_ref().map(|re| Arc::new(FRegex::clone(re)));
+            (Filter { pattern, ..(*f).clone() }, cols.clone())
+        })
+        .collect()
+}
+
 impl Filter {
     /// A regex filter as `f`, `-f` and `F` make it: case ignored.
     pub fn regex(column: Option<String>, pattern: &str, exclude: bool) -> Result<Filter, String> {
@@ -399,7 +412,7 @@ pub struct View {
     pub order: Vec<u32>,
     pub groups: Option<Groups>,
     /// Sort keys of `order`, ascending display order reversed for desc.
-    keys: Option<Vec<SortKey>>,
+    keys: Option<Keys>,
     /// Ungrouped: table rows from here on arrived in the last update.
     pub fresh_from: u32,
 }
@@ -841,9 +854,15 @@ impl Buffer {
         })
     }
 
-    fn passes<'a>(&self, d: &Data, filters: &[(&Filter, Vec<Option<usize>>)], cell: &dyn Fn(usize) -> Cow<'a, str>) -> bool {
+    fn passes<'a, F: std::borrow::Borrow<Filter>>(
+        &self,
+        d: &Data,
+        filters: &[(F, Vec<Option<usize>>)],
+        cell: &dyn Fn(usize) -> Cow<'a, str>,
+    ) -> bool {
         let _ = d;
         for (f, cols) in filters {
+            let f = f.borrow();
             let matched = if let Some(e) = &f.expr {
                 let cells: Vec<Option<Cow<str>>> = cols.iter().map(|c| c.map(cell)).collect();
                 let get = |i: usize| cells.get(i).and_then(|c| c.as_deref());
@@ -942,8 +961,11 @@ impl Buffer {
         }
         (from..to)
             .into_par_iter()
-            .filter(|&r| self.passes(d, &fs, &|c| self.row_cell(d, r, c)))
-            .map(|r| r as u32)
+            .map_init(
+                || own_filters(&fs),
+                |fs, r| self.passes(d, fs, &|c| self.row_cell(d, r, c)).then_some(r as u32),
+            )
+            .flatten_iter()
             .collect()
     }
 
@@ -1447,20 +1469,18 @@ impl Buffer {
         Some((c, desc))
     }
 
-    fn keys_for(&self, d: &Data, c: usize, order: &[u32]) -> Vec<SortKey> {
+    fn keys_for(&self, d: &Data, c: usize, order: &[u32]) -> Keys {
         let col = &self.columns[c];
         let ty = col.effective_type();
         let hint = col.hint.as_ref();
-        order
-            .par_iter()
-            .map(|&o| {
-                let v = match &self.view.groups {
-                    Some(g) => self.group_cell(d, g, o as usize, c),
-                    None => self.row_cell(d, o as usize, c),
-                };
-                sort_key(&v, ty, hint)
-            })
-            .collect()
+        let cell = |k: usize| match &self.view.groups {
+            Some(g) => self.group_cell(d, g, order[k] as usize, c),
+            None => self.row_cell(d, order[k] as usize, c),
+        };
+        match ty {
+            Some(ColumnType::String) => Keys::natural(order.len(), cell),
+            _ => Keys::typed(order.len(), |k| sort_key(&cell(k), ty, hint)),
+        }
     }
 
     /// Stable sort of the view; ties keep first-seen order both ways.
@@ -1470,14 +1490,9 @@ impl Buffer {
             return;
         };
         let keys = self.keys_for(d, c, &self.view.order);
-        let mut idx: Vec<u32> = (0..self.view.order.len() as u32).collect();
-        if desc {
-            idx.par_sort_by(|&a, &b| keys[b as usize].cmp(&keys[a as usize]));
-        } else {
-            idx.par_sort_by(|&a, &b| keys[a as usize].cmp(&keys[b as usize]));
-        }
+        let idx = keys.order(desc);
         self.view.order = idx.iter().map(|&i| self.view.order[i as usize]).collect();
-        self.view.keys = Some(idx.into_iter().map(|i| keys[i as usize].clone()).collect());
+        self.view.keys = Some(keys.in_order(&idx));
     }
 
     // ------------------------------------------------------------- refresh
@@ -1583,38 +1598,19 @@ impl Buffer {
             return;
         };
         let (c, desc) = self.sort_column(d).unwrap();
-        let mut new_keys = self.keys_for(d, c, &rows);
-        let mut idx: Vec<usize> = (0..rows.len()).collect();
-        if desc {
-            idx.sort_by(|&a, &b| new_keys[b].cmp(&new_keys[a]));
-        } else {
-            idx.sort_by(|&a, &b| new_keys[a].cmp(&new_keys[b]));
-        }
+        let new_keys = self.keys_for(d, c, &rows);
         // merge: on a tie the older row stays first
-        let old = std::mem::take(&mut self.view.order);
-        let mut order = Vec::with_capacity(old.len() + rows.len());
-        let mut out_keys = Vec::with_capacity(order.capacity());
-        let mut old_it = old.into_iter().zip(keys).peekable();
-        for i in idx {
-            let k = std::mem::replace(&mut new_keys[i], SortKey::Blank);
-            while let Some((_, ok)) = old_it.peek() {
-                let old_first = if desc { ok >= &k } else { ok <= &k };
-                if !old_first {
-                    break;
-                }
-                let (o, ok) = old_it.next().unwrap();
-                order.push(o);
-                out_keys.push(ok);
+        match keys.merge(std::mem::take(&mut self.view.order), new_keys, &rows, desc) {
+            Ok((order, keys)) => {
+                self.view.order = order;
+                self.view.keys = Some(keys);
             }
-            order.push(rows[i]);
-            out_keys.push(k);
+            Err(order) => {
+                self.view.order = order;
+                self.view.order.extend(rows);
+                self.sort_view(d);
+            }
         }
-        for (o, ok) in old_it {
-            order.push(o);
-            out_keys.push(ok);
-        }
-        self.view.order = order;
-        self.view.keys = Some(out_keys);
     }
 
     /// Shown rows `from..to` as a buffer over a copy of just their lines,

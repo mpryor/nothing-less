@@ -65,6 +65,10 @@ impl Timed {
     fn check(&mut self, what: &str, took: Duration, limit_ms: u64) {
         let limit = Duration::from_millis(limit_ms).mul_f64(self.slack);
         println!("{what:<34} {:>8.1} ms  (limit {limit:?})", took.as_secs_f64() * 1e3);
+        if std::env::var_os("NLESS_PERF_MARKS").is_some() {
+            // the clock `perf record -k mono` stamps samples with: see scripts/perf-steps.py
+            println!("MARK {what}|{:?}", Instant::now());
+        }
         if took > limit {
             self.slow.push(format!("{what}: {took:?}, limit {limit:?}"));
         }
