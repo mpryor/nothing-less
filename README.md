@@ -321,21 +321,26 @@ If nless doesn't have what you need, check out these other great tools:
 |---|:---:|:---:|:---:|:---:|:---:|
 | **Focus** | Tabular data pager | Data multitool | CSV viewer | Log navigator | Log viewer |
 | **Language** | Rust | Python | Rust | C++ | Python |
-| Streaming / stdin | :white_check_mark: | :heavy_minus_sign: | :heavy_minus_sign: | :white_check_mark: | :white_check_mark: |
-| Delimiter inference | :white_check_mark: | :heavy_minus_sign: | :heavy_minus_sign: | :x: | :x: |
-| Vi keybindings | :white_check_mark: | :white_check_mark: | :white_check_mark: | :white_check_mark: | :x: |
-| Filtering | :white_check_mark: | :white_check_mark: | :heavy_minus_sign: | :white_check_mark: | :x: |
+| Streaming / stdin | :white_check_mark: | :heavy_minus_sign: | :white_check_mark: | :white_check_mark: | :white_check_mark: |
+| Delimiter inference | :white_check_mark: | :heavy_minus_sign: | :white_check_mark: | :heavy_minus_sign: [^lnav-csv] | :x: |
+| Vi keybindings | :white_check_mark: | :white_check_mark: | :white_check_mark: | :white_check_mark: | :heavy_minus_sign: |
+| Filtering | :white_check_mark: | :white_check_mark: | :white_check_mark: | :white_check_mark: | :x: |
 | Sorting | :white_check_mark: | :white_check_mark: | :white_check_mark: | :heavy_minus_sign: | :x: |
 | Pivoting / grouping | :white_check_mark: | :white_check_mark: | :x: | :heavy_minus_sign: | :x: |
 | JSON parsing | :white_check_mark: | :white_check_mark: | :x: | :white_check_mark: | :heavy_minus_sign: |
 | Log format detection | :white_check_mark: | :x: | :x: | :white_check_mark: | :heavy_minus_sign: |
 | Regex column parsing | :white_check_mark: | :white_check_mark: | :x: | :white_check_mark: | :x: |
-| Pipe mode | :white_check_mark: | :white_check_mark: | :heavy_minus_sign: | :heavy_minus_sign: | :x: |
+| Pipe mode | :white_check_mark: | :white_check_mark: | :heavy_minus_sign: | :white_check_mark: | :x: |
 | Raw text pager | :white_check_mark: | :heavy_minus_sign: | :x: | :white_check_mark: | :white_check_mark: |
 | Themes | :white_check_mark: | :white_check_mark: | :heavy_minus_sign: | :white_check_mark: | :x: |
-| SQL queries | :x: | :x: | :x: | :white_check_mark: | :x: |
+| SQL queries | :x: | :heavy_minus_sign: [^vd-sql] | :x: | :white_check_mark: | :x: |
 | Python expressions | :x: | :white_check_mark: | :x: | :x: | :x: |
-| Timestamp parsing | :white_check_mark: | :x: | :x: | :white_check_mark: | :white_check_mark: |
+| Timestamp parsing | :white_check_mark: | :white_check_mark: | :x: | :white_check_mark: | :white_check_mark: |
 | Multi-file merge | :white_check_mark: | :white_check_mark: | :x: | :white_check_mark: | :white_check_mark: |
 
 :white_check_mark: full support · :heavy_minus_sign: partial · :x: not supported
+
+Last checked December 2026. Corrections are welcome. For what sets nless apart from each tool, and when to choose the other one, see [How nless compares](https://mpryor.github.io/nothing-less/comparisons/).
+
+[^lnav-csv]: In the 0.15.0 beta, for CSV, TSV and similar files whose columns are declared in a format definition, and for metrics CSVs that start with a timestamp column.
+[^vd-sql]: On database sources such as SQLite, DuckDB and PostgreSQL, not on other files.

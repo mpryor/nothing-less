@@ -118,3 +118,5 @@ Shout-outs to all of the below wonderful tools! If nless doesn't have what you n
 - [csvlens](https://github.com/YS-L/csvlens)
 - [lnav](https://github.com/tstack/lnav)
 - [toolong](https://github.com/Textualize/toolong)
+
+[How nless compares](comparisons.md) explains what sets it apart from each, and when to choose the other one.
