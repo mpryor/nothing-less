@@ -1189,6 +1189,127 @@ fn netstat() -> String {
     lines.join("\n")
 }
 
+/// `netstat -an` on macOS: `(state)` for a name, a table with no rows, a
+/// title whose words could be names, and short tables one under another.
+fn netstat_macos() -> String {
+    let mut lines = vec![
+        "Active Internet connections (including servers)".to_string(),
+        "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)    ".to_string(),
+    ];
+    lines.extend((0..20).map(|i| format!("{:<5} {:>6} {:>6}  {:<22} {:<22} {:<11}", "tcp4", 0, 0, format!("192.168.1.20.{}", 52000 + i), "203.0.113.10.443", "ESTABLISHED")));
+    lines.extend((0..5).map(|i| format!("{:<5} {:>6} {:>6}  {:<22} {:<22} {:<11}", "udp4", 0, 0, format!("*.{}", 5353 + i), "*.*", "")));
+    lines.push("Active Multipath Internet connections".to_string());
+    lines.push("Proto/ID  Flags      Local Address          Foreign Address        (state)    ".to_string());
+    lines.push("Active LOCAL (UNIX) domain sockets".to_string());
+    lines.push("Address          Type   Recv-Q Send-Q            Inode             Conn             Refs          Nextref Addr".to_string());
+    lines.extend((0..20).map(|i| {
+        let path = if i % 2 == 0 { " /var/run/mDNSResponder" } else { "" };
+        format!("{:16x} {:<6} {:>6} {:>6} {:16x} {:16x} {:16x} {:16x}{path}", 0xa1b2c3d4e5f60000u64 + i * 77, "stream", 0, 0, 0, 0xa1b2c3d4e5f61000u64 + i, 0, 0)
+    }));
+    lines.push("Registered kernel control modules".to_string());
+    lines.push("id       flags    pcbcount rcvbuf   sndbuf   name ".to_string());
+    lines.extend((0..8).map(|i| format!("{:8x} {:8x} {i:>8} {:>8} {:>8} com.apple.flow-divert{i}", i + 1, 9, 131072, 65536)));
+    lines.push("Active kernel event sockets".to_string());
+    lines.push("Proto Recv-Q Send-Q vendor  class subcla".to_string());
+    lines.extend((0..7).map(|i| format!("{:<5} {:>6} {:>6} {:>6} {:>6} {:>6}", "kevt", 0, 0, 1, i % 6, i)));
+    lines.push("Active kernel control sockets".to_string());
+    lines.push("Proto Recv-Q Send-Q   unit     id name".to_string());
+    lines.extend((0..6).map(|i| format!("{:<5} {:>6} {:>6} {:>6} {:>6} com.apple.netsrc", "kctl", 0, 0, i + 1, i + 1)));
+    lines.join("\n")
+}
+
+/// Each table of `netstat -an` on macOS is in a tab of its own, however the
+/// lines arrive; the one with no rows is in none.
+#[test]
+fn the_tables_of_netstat_on_macos_open_in_tabs() {
+    let lines: Vec<String> = netstat_macos().lines().map(str::to_string).collect();
+    let whole = tabs(&open(&[], &[&lines]));
+    let expected: [(&str, &[&str], usize); 5] = [
+        (&whole[0].0, &["Proto", "Recv-Q", "Send-Q", "Local Address", "Foreign Address", "(state)"], 25),
+        ("Active LOCAL (UNIX) domain sockets", &["Address", "Type", "Recv-Q", "Send-Q", "Inode", "Conn", "Refs", "Nextref", "Addr"], 20),
+        ("Registered kernel control modules", &["id", "flags", "pcbcount", "rcvbuf", "sndbuf", "name"], 8),
+        ("Active kernel event sockets", &["Proto", "Recv-Q", "Send-Q", "vendor", "class", "subcla"], 7),
+        ("Active kernel control sockets", &["Proto", "Recv-Q", "Send-Q", "unit", "id", "name"], 6),
+    ];
+    let expected: Vec<_> = expected.iter().map(|(n, c, r)| (crate::ingest::short_title(n), c.iter().map(|c| c.to_string()).collect::<Vec<_>>(), *r)).collect();
+    assert_eq!(whole, expected);
+    for cut in 1..lines.len() {
+        let (a, b) = lines.split_at(cut);
+        assert_eq!(tabs(&open(&[], &[a, b])), whole, "cut at {cut}");
+    }
+    for n in [1, 2, 3, 7, 16, 31] {
+        let pieces: Vec<_> = lines.chunks(n).collect();
+        assert_eq!(tabs(&open(&[], &pieces)), whole, "{n} lines at a time");
+    }
+}
+
+/// The same where the names of the first table are set as wide as IPv6
+/// addresses and its rows are not, the table under it has one row, a value
+/// runs over the start of its column in the last row of the sockets, and two
+/// tables at the end have empty columns.
+#[test]
+fn netstat_on_macos_with_names_wider_than_the_rows() {
+    let base: Vec<String> = netstat_macos().lines().map(str::to_string).collect();
+    let mut lines = base.clone();
+    lines[1] = format!("Proto Recv-Q Send-Q  {:<45} {:<45} {:<11}", "Local Address", "Foreign Address", "(state)");
+    let at = |lines: &[String], title: &str| lines.iter().position(|l| l.starts_with(title)).unwrap();
+    let multipath = at(&lines, "Active Multipath");
+    lines.insert(multipath, "ip 4       0      0  192.168.1.9.*          *.*                               ".into());
+    lines.insert(multipath + 3, "ip64       0      0  192.168.1.9.*          *.*                               ".into());
+    let kernel = at(&lines, "Registered");
+    lines.insert(kernel, format!("{:16x} {:<6} {:>6} {:>6} {:16x} {:16x} {:16x} {:16x} /private//var/run/syslog", 0x3c4d5e6f7081920u64, "dgram", 0, 0, 0x1a2b3c4d5e6f7081u64, 0, 0x2b3c4d5e6f708192u64, 0));
+    for title in ["Active pfkey sockets", "Active routing sockets"] {
+        lines.push(title.into());
+        lines.push("Proto  Recv-Q Send-Q Local Address      Foreign Address    ".into());
+    }
+    lines.extend([0, 0, 7174, 7208].map(|n| format!("unspec {n:>6} {:>6} {:<38}", 0, "")));
+
+    let l = open(&[], &[&lines]);
+    let whole = tabs(&l);
+    let rows: Vec<_> = whole.iter().map(|t| (t.0.as_str(), t.2)).skip(1).collect();
+    assert_eq!(whole[0].1, ["Proto", "Recv-Q", "Send-Q", "Local Address", "Foreign Address", "(state)"]);
+    assert_eq!(whole[0].2, 26);
+    assert_eq!(l.rows(0)[0], ["tcp4", "0", "0", "192.168.1.20.52000", "203.0.113.10.443", "ESTABLISHED"]);
+    assert_eq!(l.rows(0)[20], ["udp4", "0", "0", "*.5353", "*.*", ""]);
+    assert_eq!(l.rows(0)[25], ["ip 4", "0", "0", "192.168.1.9.*", "*.*", ""]);
+    assert_eq!(rows, [
+        ("Active Multipath Internet conne…", 1),
+        ("Active LOCAL (UNIX) domain sock…", 21),
+        ("Registered kernel control modul…", 8),
+        ("Active kernel event sockets", 7),
+        ("Active kernel control sockets", 6),
+        ("Active routing sockets", 4),
+    ]);
+    assert_eq!(l.rows(2)[20], ["3c4d5e6f7081920", "dgram", "0", "0", "1a2b3c4d5e6f7081", "0", "2b3c4d5e6f708192", "0", "/private//var/run/syslog"]);
+    assert_eq!(whole[6].1, ["Proto", "Recv-Q", "Send-Q", "Local Address", "Foreign Address"]);
+    assert_eq!(l.rows(6)[3], ["unspec", "7208", "0", "", ""]);
+    for cut in 1..lines.len() {
+        let (a, b) = lines.split_at(cut);
+        assert_eq!(tabs(&open(&[], &[a, b])), whole, "cut at {cut}");
+    }
+    for n in [1, 2, 3, 7, 16, 31] {
+        let pieces: Vec<_> = lines.chunks(n).collect();
+        assert_eq!(tabs(&open(&[], &pieces)), whole, "{n} lines at a time");
+    }
+    // the same with only sockets that have no state
+    let udp: Vec<String> = lines[..2].iter().chain(&lines[22..27]).cloned().collect();
+    let l = open(&[], &[&udp]);
+    assert_eq!(l.columns(0), whole[0].1);
+    assert_eq!(l.rows(0)[0], ["udp4", "0", "0", "*.5353", "*.*", ""]);
+}
+
+/// A title set close over names set further apart is a title, though its
+/// words could be names; a header set close over rows is a header.
+#[test]
+fn a_title_of_words_is_told_from_a_header() {
+    let columns = |text: &str| {
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        open(&[], &[&lines]).columns(0)
+    };
+    assert_eq!(columns("Registered kernel control modules\nid  flags  name\n 1      9  alpha\n 2      9  beta\n 3      8  gamma"), ["id", "flags", "name"]);
+    assert_eq!(columns("name owner state\nalice  root   up\nbob    root   down\ncarol  admin  up"), ["name", "owner", "state"]);
+}
+
 const PODS: [&str; 4] = [
     "NAMESPACE     NAME                                      READY   STATUS    RESTARTS         AGE",
     "default       nginx-deployment-5d7f8c9b47-abc12         1/1     Running   0                10d",

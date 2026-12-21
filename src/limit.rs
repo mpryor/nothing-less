@@ -406,6 +406,14 @@ impl App {
             if let Some((_, to)) = t.unparsed_of.as_mut() {
                 *to = moved_to(*to, lo, hi);
             }
+            t.examples.retain_mut(|e| match (&mut e.spot, removed.get(e.table)) {
+                (crate::examples::Spot::Row(r), Some((rows, _))) if !rows.is_empty() => {
+                    let there = !rows.contains(&(*r as usize));
+                    *r = moved_to(*r as usize, rows.start, rows.end) as u32;
+                    there
+                }
+                _ => true,
+            });
             let Some(b) = t.buf.as_mut() else { continue };
             let Some((rows, rejected)) = removed.get(b.table).cloned() else { continue };
             if let Some((table, seen, count)) = t.skip.as_mut()
@@ -445,7 +453,7 @@ impl App {
             }
             t.row = if t.tailing { last } else { t.row.min(last) };
             if b.len() < crate::app::COLUMN_WIDTH_SAMPLE_SIZE {
-                t.widths_valid = false;
+                t.widths_grow = true;
             }
         }
         self.dirty = true;

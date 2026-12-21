@@ -128,6 +128,8 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         "aggregations" => aggregations(app),
         "mark_unique" => mark_unique(app),
         "row_accounting" => crate::stats::row_accounting(app),
+        "agent_log" => app.show_agent_log(),
+        "next_example" => app.next_example(),
         "view_recipe" => crate::recipe::open_panel(app),
 
         // ---- filters
@@ -345,8 +347,16 @@ pub fn set_sort(b: &mut Buffer, sort: Option<(String, bool)>) {
 fn add_buffer(app: &mut App) {
     let pane = app.alloc_pane();
     let g = &app.groups[app.cur_group];
-    let src = &g.tabs[0];
-    let mut t = Tab::new_pub(pane, format!("buffer{pane}"), g.stream, src.parse.start, src.parse.merged);
+    // (in the group of an agent it is the input of the view in front, and
+    // not the log)
+    let own = app.streams[g.stream].own;
+    let src = &g.tabs[if own { g.cur } else { 0 }];
+    let (stream, start) = match &src.origin {
+        Some(o) if own => (o.stream, o.parse.start),
+        _ if own => (src.stream, src.parse.start),
+        _ => (g.stream, src.parse.start),
+    };
+    let mut t = Tab::new_pub(pane, format!("buffer{pane}"), stream, start, src.parse.merged);
     t.forced = src.forced.clone();
     let g = &mut app.groups[app.cur_group];
     g.tabs.push(t);
@@ -1266,6 +1276,7 @@ pub fn do_switch(app: &mut App, value: &str) {
         t.widths_valid = false;
         // the choice stands, whatever the next lines look like
         t.redetect = None;
+        t.examples.clear();
         t.row = 0;
         t.col = 0;
         t.search = None;

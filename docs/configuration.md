@@ -223,6 +223,8 @@ mkdir -p ~/.config/nless/keymaps
 | `buffer.aggregations` | `a` | Show column aggregations |
 | `buffer.row_accounting` | `=` | Row accounting (recount the view from its source) |
 | `buffer.view_recipe` | `V` | Recipe panel (how this view was built) |
+| `app.agent_log` | `o` | Log of what an agent did (again: the next agent, then back) |
+| `app.next_example` | `.` | Go to the next row an agent marked |
 | `app.mark_unique` | `U` | Mark column as pivot key |
 | `app.delimiter` | `D` | Change delimiter |
 | `app.column_delimiter` | `d` | Split column |

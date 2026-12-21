@@ -1366,6 +1366,16 @@ nless --session error-investigation app.log
 
 This skips the prompt and loads the session directly.
 
+**Use it on another file of the same kind:**
+
+A session can be loaded on any file with the same columns, such as the log of the next day:
+
+```bash
+nless --session error-investigation app-tuesday.log
+```
+
+From the session menu, nless asks whether to use the session on what is open now or to open the file it was saved with. What does not fit the new file, such as a filter on a column it does not have, is named in a warning. The group of an [agent](#24-working-with-an-agent) is saved too, so an analysis it built once can be run on the next file. Its log is not.
+
 **Rename a session:**
 
 1. Press `S` — select the ✏️ option next to a session
@@ -1759,6 +1769,7 @@ You do not have to know what nless calls a thing to find it:
 3. Press `/` again and type `uniq`. The old search is selected, so what you type replaces it. The entry left is `U`, which marks a column as a key to group by
 4. Press ++esc++ while you are in the search box to clear the search and see every key again
 5. Press `l` to go to the **Ex Mode** tab. `/` searches the `:` commands in the same way
+6. To check a key, type just that key. `b` in the search of the **Keybindings** tab shows `b` Left and nothing else, and `z` says `z is not bound in the vim keymap`. For a command, type it with its colon: `:sort`
 
 The words can come in any order and form, so `columns splitting` finds `Split column`.
 
@@ -1797,7 +1808,7 @@ Right-click a tab to rename or close its buffer. The menu bar on the top line (*
 
 ## 24. Working with an Agent
 
-An AI agent such as Claude Code can work in the nless you are looking at. You ask a question in words; the agent reads the columns and filters of your session and opens the answer as a new tab, with the steps it took. The tab is an ordinary buffer: you can check it, carry on from it, or close it.
+An AI agent such as Claude Code can work in the nless you are looking at. You ask a question in words; the agent reads the columns and filters of your session and opens the answer as a new tab in a group of its own, and a log keeps the steps it took. The tab is an ordinary buffer: you can check it, carry on from it, or close it.
 
 ### Connect
 
@@ -1821,30 +1832,26 @@ claude mcp add nless -- nless-mcp
 
 In the agent, ask about the data in words: *"In my nless session, what did each region pay? Leave out the refunds."*
 
-In nless, a notice says `An agent connected to this session` the first time, and then a tab opens and comes to the front. Tabs made by an agent are marked with `✦`:
+In nless, a new buffer group opens, named after the agent, and the answer comes to the front in it. The group's tabs are `log` and the views the agent makes, which are marked with `✦`:
 
 ```
- 1 📄 payments.csv  2 ✦ paid by region
+ 1 log  2 ✦ paid by region
 ```
 
-Two notices come with it. The first is what the agent did, as steps:
+`{` and `}` go between your group and the agent's.
+
+What the agent names the tab and how it builds the view will vary with how you ask.
+
+### See what it did
+
+The agent works without notices. Press `o` to open its log, which has a row for every request it made. The row of the view above has the steps under `detail` and the row accounting under `result`:
 
 ```
-Agent built ✦ paid by region
-1. filter status ~ /paid/
-2. group by region
-3. aggregate sum(amount)
-4. sort by count ▼
+filter status ~ /paid/; group by region; aggregate sum(amount); sort by count ▼
+3 rows; ✓ reconciles: view shows 3 groups, counts sum to 10
 ```
 
-The second is the row accounting of the new view:
-
-```
-Row accounting
-✓ reconciles: view shows 3 groups, counts sum to 10
-```
-
-What the agent names the tab and how it builds the view will vary with how you ask. The steps and the accounting are there every time.
+The log is an ordinary buffer: `/` searches it, `f` filters it and `W` writes it to a file. Press `o` again to go back to where you were.
 
 ### Check its work
 
@@ -1856,9 +1863,13 @@ An agent's view is checked the way your own are:
 
 The agent is given the same accounting with every view it reads, so it can tell you when the numbers do not add up.
 
+### Ask to be shown
+
+Ask *"show me an example of a paid order"*. Your cursor goes to the row, the row is colored, and a line above the status bar says what to see there. Press `''` to go back to where you were. When the agent marked several rows, `.` goes from one to the next, and `:delmarks!` removes the marks.
+
 ### What an agent can reach
 
-The agent talks to nless over a Unix socket that only your user can open. Nothing listens on the network. It can read the session you started with `--listen`, open tabs in it, highlight rows, and close the tabs it made; it cannot close yours. The tools and their limits are described in [Agent Control](agents.md).
+The agent talks to nless over a Unix socket that only your user can open. Nothing listens on the network. It can read the session you started with `--listen`, open tabs in it, highlight and mark rows, move your cursor to show you one, change the delimiter of a tab when you ask, and close the tabs it made; it cannot close yours. The tools and their limits are described in [Agent Control](agents.md).
 
 ---
 

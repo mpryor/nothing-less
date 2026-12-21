@@ -1084,9 +1084,9 @@ impl Provider for FilePathProvider {
 // ---------------------------------------------------------------------------
 
 /// Ex-mode command names, in dropdown order.
-pub const EX_COMMANDS: [&str; 39] = [
+pub const EX_COMMANDS: [&str; 40] = [
     "sort", "filter", "f", "exclude", "e", "where", "let", "agg", "bucket", "s/", "type", "clear",
-    "cols", "w", "write", "recipe", "o", "open", "q", "q!", "limit", "drop", "pause", "resume", "disconnect", "memory", "prof",
+    "cols", "w", "write", "recipe", "o", "open", "q", "q!", "limit", "drop", "pause", "resume", "disconnect", "memory", "prof", "audit",
     "delim", "delimiter", "set theme", "set keymap", "set max-lines", "set max-memory", "set at-limit", "mark", "marks", "delmark",
     "delmarks!", "help",
 ];
@@ -1125,6 +1125,7 @@ pub fn ex_description(item: &str) -> Option<&'static str> {
         "disconnect" => "close this tab's input for good: its writer is let go, what was read stays",
         "memory" => "what nless holds in memory, and what is left",
         "prof" => "a tab of bars: nless's own memory, speed and work, a reading a second (:prof table for the readings as rows)",
+        "audit" => "the log of what agents did in this session",
         "mark" => "set mark at current row (e.g. :mark a)",
         "marks" => "list all marks in current buffer",
         "delmark" => "delete mark(s) (e.g. :delmark a or :delmark abc)",
@@ -1432,9 +1433,9 @@ fn set_usage(setting: &str) -> Option<(&'static str, UsageArgs)> {
 }
 
 /// The commands that take no arguments.
-const NO_ARGUMENTS: [&str; 16] = [
+const NO_ARGUMENTS: [&str; 17] = [
     "clear", "reset", "q", "quit", "q!", "quit!", "drop", "pause", "resume", "disconnect", "memory", "mem", "marks",
-    "delmarks!", "help", "header",
+    "delmarks!", "help", "header", "audit",
 ];
 
 fn usage_hint(cmd: &str, (rest, args): (&'static str, UsageArgs), at: usize, note: Option<String>) -> Hint {

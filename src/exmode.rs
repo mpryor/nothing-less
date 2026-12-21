@@ -51,6 +51,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("mem", "memory"),
     ("prof", "prof"),
     ("profile", "prof"),
+    ("audit", "audit"),
     ("help", "help"),
     ("clear", "clear"),
     ("reset", "clear"),
@@ -58,6 +59,16 @@ const ALIASES: &[(&str, &str)] = &[
     ("columns", "cols"),
     ("type", "type"),
 ];
+
+#[cfg(test)]
+pub fn names() -> impl Iterator<Item = &'static str> {
+    ALIASES.iter().map(|(a, _)| *a)
+}
+
+/// The name a command goes by, for one of its names.
+pub fn canonical(name: &str) -> Option<&'static str> {
+    ALIASES.iter().find(|(a, _)| *a == name).map(|(_, c)| *c)
+}
 
 fn context(app: &App) -> ExContext {
     let mut ctx = ExContext {
@@ -471,6 +482,10 @@ fn dispatch(app: &mut App, text: &str) -> bool {
             }
             true
         }
+        "audit" => {
+            app.show_agent_log();
+            true
+        }
         "help" => {
             app.run("app.help");
             true
@@ -518,8 +533,9 @@ fn dispatch(app: &mut App, text: &str) -> bool {
         }
         "delmarks!" => {
             let n = app.cur_tab_mut().map_or(0, |t| {
-                let n = t.marks.len();
+                let n = t.marks.len() + t.examples.len();
                 t.marks.clear();
+                t.examples.clear();
                 n
             });
             if n == 0 {
@@ -531,11 +547,17 @@ fn dispatch(app: &mut App, text: &str) -> bool {
         }
         "marks" => {
             let mut m: Vec<(char, usize)> = app.cur_tab().map(|t| t.marks.iter().map(|(a, b)| (*a, *b)).collect()).unwrap_or_default();
-            if m.is_empty() {
+            m.sort();
+            let mut lines: Vec<String> = m.iter().map(|(c, r)| format!("  '{c}' → row {}", r + 1)).collect();
+            if let Some((t, b)) = app.cur_tab().and_then(|t| Some((t, t.buf.as_ref()?))) {
+                lines.extend(t.examples.iter().map(|e| {
+                    let at = e.at(b, app.data_of(t)).map_or("not in this view".into(), |i| format!("row {}", i + 1));
+                    format!("  ✦ → {at} {}", crate::markup::escape(&e.note)).trim_end().to_string()
+                }));
+            }
+            if lines.is_empty() {
                 app.notify("No marks set", Severity::Info);
             } else {
-                m.sort();
-                let lines: Vec<String> = m.iter().map(|(c, r)| format!("  '{c}' → row {}", r + 1)).collect();
                 app.notify(format!("Marks:\n{}", lines.join("\n")), Severity::Info);
             }
             true

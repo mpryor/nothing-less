@@ -885,14 +885,13 @@ pub fn format_accounting(r: &J) -> Vec<String> {
 }
 
 /// `_show_accounting`.
-pub fn show_accounting(app: &mut App, r: &J, full: bool) {
+pub fn show_accounting(app: &mut App, r: &J) {
     let breakdown = format_accounting(r).join("\n");
     match &r["reconciles"] {
         J::Bool(false) => app.notify_titled("Row accounting: numbers do not add up", &breakdown, Severity::Error, 30.0),
         rec => {
             let sev = if *rec == J::Bool(true) { Severity::Info } else { Severity::Warning };
-            let text = if full { breakdown } else { summary(r) };
-            app.notify_titled("Row accounting", &text, sev, if full { 20.0 } else { 8.0 });
+            app.notify_titled("Row accounting", &breakdown, sev, 20.0);
         }
     }
 }
@@ -910,5 +909,5 @@ pub fn row_accounting(app: &mut App) {
         t.flash("Counting rows…");
     }
     let Some(r) = app.cur_tab().and_then(|t| account_tab(app, t)) else { return };
-    show_accounting(app, &r, true);
+    show_accounting(app, &r);
 }

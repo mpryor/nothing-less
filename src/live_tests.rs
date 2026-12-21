@@ -1051,8 +1051,21 @@ mod control {
             assert!(e.contains(why), "{method} {params}: {e}");
         }
 
+        /// Tab `i` of the group of the agent: 0 is its log.
+        fn view(&self, i: usize) -> &Tab {
+            &self.app.groups[1].tabs[i]
+        }
+
+        fn view_rows(&self, i: usize) -> Vec<Vec<String>> {
+            self.app.view_rows(self.view(i)).1
+        }
+
+        fn view_columns(&self, i: usize) -> Vec<String> {
+            self.app.view_rows(self.view(i)).0
+        }
+
         fn names(&self) -> Vec<String> {
-            self.app.groups[0].tabs.iter().map(|t| t.name.clone()).collect()
+            self.app.groups[1].tabs.iter().map(|t| t.name.clone()).collect()
         }
     }
 
@@ -1064,13 +1077,13 @@ mod control {
             json!({"spec": {"filters": [{"column": "reason", "pattern": "backoff"}], "unique": ["namespace", "pod"]}}),
         );
         assert_eq!(view["warnings"], json!([]));
-        let b = l.tab(1).buf.as_ref().unwrap();
+        let b = l.view(1).buf.as_ref().unwrap();
         assert_eq!(b.sort, Some(("count".into(), true)));
         assert_eq!(b.filters.len(), 1);
         let src = l.tab(0).buf.as_ref().unwrap();
         assert!(src.filters.is_empty() && src.unique.is_empty() && src.sort.is_none());
         assert_eq!(l.rows(0).len(), 5);
-        assert_eq!(l.rows(1), [v(&["2", "prod", "api-1"]), v(&["1", "dev", "web-1"])]);
+        assert_eq!(l.view_rows(1), [v(&["2", "prod", "api-1"]), v(&["1", "dev", "web-1"])]);
     }
 
     #[test]
@@ -1091,8 +1104,8 @@ mod control {
                 "column 'phantom' not found"
             ])
         );
-        assert!(l.tab(1).buf.as_ref().unwrap().filters.is_empty());
-        assert_eq!(l.columns(1), ["pod"]);
+        assert!(l.view(1).buf.as_ref().unwrap().filters.is_empty());
+        assert_eq!(l.view_columns(1), ["pod"]);
     }
 
     #[test]
@@ -1100,7 +1113,7 @@ mod control {
         let mut l = live(&[]);
         l.feed(&["id,dept,region,qty", "1,ops,east,5", "2,ops,west,6"]);
         l.ok("create_view", json!({"spec": {"unique": ["dept", "region"]}}));
-        let b = l.tab(1).buf.as_ref().unwrap();
+        let b = l.view(1).buf.as_ref().unwrap();
         let mut cols: Vec<_> = b.columns.iter().collect();
         cols.sort_by_key(|c| c.render);
         assert_eq!(cols.iter().map(|c| c.render).collect::<Vec<_>>(), (0..cols.len()).collect::<Vec<_>>());
@@ -1130,9 +1143,34 @@ mod control {
             *want.entry((c[1].to_string(), c[2].to_string())).or_insert(0) += 1;
         }
         let got: std::collections::BTreeMap<_, i32> =
-            l.rows(1).iter().map(|r| ((r[1].clone(), r[2].clone()), r[0].parse().unwrap())).collect();
-        assert_eq!(l.rows(1).len(), want.len());
+            l.view_rows(1).iter().map(|r| ((r[1].clone(), r[2].clone()), r[0].parse().unwrap())).collect();
+        assert_eq!(l.view_rows(1).len(), want.len());
         assert_eq!(got, want);
+    }
+
+    /// A group shows its newest line: its columns widen for a longer value,
+    /// and stay so when a shorter one takes its place, until the view is
+    /// changed.
+    #[test]
+    fn the_columns_of_a_grouped_view_do_not_narrow_as_lines_arrive() {
+        let mut l = live(&[]);
+        l.feed(&["dept,region,msg,qty", "ops,east,started,1", "ops,west,ok,2"]);
+        l.ok("create_view", json!({"spec": {"unique": ["dept", "region"]}}));
+        assert_eq!((l.app.cur_group, l.app.groups[1].cur), (1, 1));
+        l.app.ensure_widths();
+        let msg = l.view(1).buf.as_ref().unwrap().columns.iter().position(|c| c.name == "msg").unwrap();
+        let mut seen = vec![];
+        for (east, west) in [(12, 3), (4, 5), (30, 1), (2, 2), (29, 8), (31, 1), (1, 1)] {
+            l.feed_now(&[format!("ops,east,{},1", "x".repeat(east)), format!("ops,west,{},2", "y".repeat(west))]);
+            l.app.ensure_widths();
+            seen.push(l.view(1).widths[msg]);
+        }
+        assert_eq!(seen, [12, 12, 30, 30, 30, 31, 31]);
+        // measured afresh for a changed view, also with lines in between
+        l.app.run("buffer.sort");
+        l.feed_now(&["ops,east,abcde,1"]);
+        l.app.ensure_widths();
+        assert_eq!(l.view(1).widths[msg], 5);
     }
 
     #[test]
@@ -1155,15 +1193,21 @@ mod control {
         let tabs = l.ok("list_tabs", json!({}));
         assert_eq!(tabs["groups"][0]["tabs"].as_array().unwrap().len(), 1);
         let view = l.ok("create_view", json!({"spec": {"filters": [{"column": "reason", "pattern": "backoff"}], "unique": "pod"}}));
-        assert_eq!(view["tab"], 1);
+        assert_eq!((&view["group"], &view["tab"]), (&json!(1), &json!(1)));
         assert_eq!(view["unique"], json!(["pod"]));
         assert_eq!(view["preview"]["columns"][0], "count");
         assert_eq!(view["preview"]["rows"][0].as_array().unwrap()[..2], [json!("2"), json!("api-1")]);
-        assert_eq!((l.app.groups[0].tabs.len(), l.app.groups[0].cur), (2, 1));
-        assert!(l.tab(1).name.starts_with('✦'));
+        assert_eq!((l.app.groups[0].tabs.len(), l.app.groups[1].tabs.len()), (1, 2));
+        assert_eq!((l.app.cur_group, l.app.groups[1].cur), (1, 1));
+        assert!(l.view(1).name.starts_with('✦'));
         assert_eq!(l.ok("get_rows", json!({"tab": 1, "limit": 10}))["total"], 2);
-        l.ok("focus_tab", json!({"tab": 0}));
-        assert_eq!(l.app.groups[0].cur, 0);
+        assert_eq!(l.ok("focus_tab", json!({"group": 0, "tab": 0})), json!({"group": 0, "tab": 0}));
+        assert_eq!(l.app.cur_group, 0);
+        // by its group, a tab is there wherever the user is
+        assert_eq!(l.ok("get_rows", json!({"group": 1, "tab": 1}))["total"], 2);
+        l.refused("get_rows", json!({"tab": 1}), "0..0 in the active group; pass 'group'");
+        l.refused("get_rows", json!({"group": 1, "tab": 2}), "0..1 in group 1");
+        l.refused("get_rows", json!({"group": 2}), "'group' must be a group index 0..1");
     }
 
     #[test]
@@ -1177,7 +1221,7 @@ mod control {
                 "filters": [{"column": "domain", "pattern": "^x"}], "unique": "domain"}}),
         );
         assert_eq!(view["preview"]["columns"], json!(["count", "domain"]));
-        let mut rows = l.rows(1);
+        let mut rows = l.view_rows(1);
         rows.sort();
         assert_eq!(rows, [v(&["1", "X.com"]), v(&["2", "x.com"])]);
         assert_eq!(l.columns(0), ["user", "email"]);
@@ -1185,14 +1229,14 @@ mod control {
         let c = d["columns"].as_array().unwrap().iter().find(|c| c["name"] == "domain").unwrap();
         assert_eq!(c["derived_from"], json!({"source": "email", "via": "regex", "pattern": pattern}));
         assert_eq!(
-            l.tab(1).agent_recipe.clone().unwrap(),
+            l.view(1).agent_recipe.clone().unwrap(),
             ["extract domain from email via /.*@(?P<domain>.+)/", "filter domain ~ /^x/", "group by domain", "sort by count ▼"]
         );
     }
 
     fn two_views(l: &mut Live, names: [&str; 2]) {
         for n in names {
-            l.ok("create_view", json!({"source_tab": 0, "spec": {"name": n, "unique": "pod"}}));
+            l.ok("create_view", json!({"group": 0, "source_tab": 0, "spec": {"name": n, "unique": "pod"}}));
         }
     }
 
@@ -1200,31 +1244,33 @@ mod control {
     fn close_tab() {
         let mut l = events();
         two_views(&mut l, ["a", "b"]);
-        assert_eq!((l.app.groups[0].tabs.len(), l.app.groups[0].cur), (3, 2));
-        assert_eq!(l.app.groups[0].tabs.iter().map(|t| t.agent_created).collect::<Vec<_>>(), [false, true, true]);
+        assert_eq!((l.app.groups[1].tabs.len(), l.app.groups[1].cur), (3, 2));
+        assert_eq!(l.app.groups[1].tabs.iter().map(|t| t.agent_created).collect::<Vec<_>>(), [false, true, true]);
         l.refused("close_tab", json!({"tab": 0}), "created by an agent");
         l.refused("close_tab", json!({}), "required");
-        let viewed = l.tab(2).pane_id;
+        let viewed = l.view(2).pane_id;
         assert_eq!(l.ok("close_tab", json!({"tab": 1}))["closed"], 1);
         assert_eq!(l.app.cur_tab().unwrap().pane_id, viewed);
-        assert!(l.tab(1).name.ends_with('b'));
+        assert!(l.view(1).name.ends_with('b'));
         l.ok("close_tab", json!({"tab": 1}));
-        assert_eq!((l.app.groups[0].tabs.len(), l.app.groups[0].cur), (1, 0));
+        assert_eq!((l.app.groups[1].tabs.len(), l.app.groups[1].cur), (1, 0));
+        assert_eq!(l.app.groups[0].tabs.len(), 1);
     }
 
     #[test]
     fn rename_tab() {
         let mut l = events();
         two_views(&mut l, ["a", "[error] by pod"]);
-        assert_eq!(l.tab(2).name, "✦ [error] by pod");
+        assert_eq!(l.view(2).name, "✦ [error] by pod");
         assert_eq!(
             l.ok("rename_tab", json!({"tab": 1, "name": "x [/b] \n a[0-9]"})),
-            json!({"tab": 1, "name": "✦ x [/b] a[0-9]", "previous_name": "✦ a"})
+            json!({"group": 1, "tab": 1, "name": "✦ x [/b] a[0-9]", "previous_name": "✦ a"})
         );
         // the mark is only for tabs an agent made
-        assert_eq!(l.ok("rename_tab", json!({"tab": 0, "name": "✦ events"}))["name"], "events");
+        assert_eq!(l.ok("rename_tab", json!({"group": 0, "tab": 0, "name": "✦ events"}))["name"], "events");
         l.ok("close_tab", json!({"tab": 1}));
-        assert_eq!(l.names(), ["events", "✦ [error] by pod"]);
+        assert_eq!(l.names(), ["log", "✦ [error] by pod"]);
+        assert_eq!(l.tab(0).name, "events");
         l.refused("rename_tab", json!({"name": "x"}), "'tab' is required");
         l.refused("rename_tab", json!({"tab": 0}), "'name' is required");
         l.refused("rename_tab", json!({"tab": 0, "name": " ✦ "}), "must not be empty");
@@ -1312,6 +1358,525 @@ mod control {
         assert!(dir.path().join(mine).exists() && dir.path().join("notapid.sock").exists());
     }
 
+    // ── the group and the log of an agent ──
+
+    fn say(l: &mut Live, agent: &str, method: &str, params: J) -> J {
+        let line = json!({"id": 1, "method": method, "params": params, "agent": agent}).to_string();
+        let r = serde_json::from_str(&l.app.handle_control(line.as_bytes())).unwrap();
+        l.turn();
+        r
+    }
+
+    /// The log in group `gi` without the times.
+    fn log(l: &Live, gi: usize) -> Vec<Vec<String>> {
+        let (names, rows) = l.app.view_rows(&l.app.groups[gi].tabs[0]);
+        assert_eq!(names, ["time", "action", "group", "tab", "detail", "result"]);
+        rows.into_iter().map(|r| r[1..].to_vec()).collect()
+    }
+
+    #[test]
+    fn an_agent_has_a_group_of_its_own_and_all_it_does_is_in_its_log() {
+        let mut l = events();
+        say(&mut l, "Claude Code", "ping", json!({}));
+        say(&mut l, "Claude Code", "list_tabs", json!({}));
+        assert_eq!(l.app.groups.len(), 1, "looking for sessions opens nothing");
+        say(&mut l, "Claude Code", "get_rows", json!({"tab": 0, "limit": 2, "columns": ["pod", "reason"]}));
+        assert_eq!(l.app.groups[1].name, "✦ Claude Code");
+        assert_eq!((l.app.cur_group, l.app.groups[1].tabs.len()), (0, 1));
+        let source = l.app.groups[0].name.clone();
+        let input = l.tab(0).name.clone();
+        let view = json!({"spec": {"name": "back, off", "filters": [{"column": "reason", "pattern": "back|\"x"}], "unique": "pod"}, "focus": false});
+        say(&mut l, "Claude Code", "create_view", view);
+        assert_eq!(l.app.cur_group, 0);
+        say(&mut l, "Claude Code", "highlight", json!({"pattern": "prod", "color": "cyan"}));
+        say(&mut l, "Claude Code", "rename_tab", json!({"group": 1, "tab": 1, "name": "b"}));
+        say(&mut l, "Claude Code", "get_rows", json!({"tab": 5}));
+        let done = log(&l, 1);
+        assert_eq!(done[0], v(&["list_tabs", "", "", "", "ok"]));
+        assert_eq!(done[1], v(&["get_rows", &source, &input, "columns pod, reason", "read 1–2 of 5 rows"]));
+        assert_eq!(done[2][..4], v(&["create_view", "✦ Claude Code", "✦ back, off", "filter reason ~ /back|\"x/; group by pod; sort by count ▼"]));
+        assert_eq!(done[2][4], "2 rows; ✓ reconciles: view shows 2 groups, counts sum to 3");
+        assert_eq!(done[3], v(&["highlight", &source, &input, "any column ~ /prod/ cyan", "3 of 5 rows"]));
+        assert_eq!(done[4], v(&["rename_tab", "✦ Claude Code", "✦ back, off", "✦ back, off → ✦ b", "ok"]));
+        assert!(done[5][4].starts_with("refused: 'tab' must be"), "{:?}", done[5]);
+        assert_eq!(done.len(), 6);
+        // and none of it is a notification
+        assert!(l.app.toasts.is_empty(), "{:?}", l.app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
+        // the log is a table like others
+        let shown = l.ok("get_rows", json!({"group": 1, "tab": 0, "columns": ["action"], "limit": 1}));
+        assert_eq!(shown["rows"], json!([["list_tabs"]]));
+    }
+
+    #[test]
+    fn the_key_goes_to_the_log_of_each_agent_and_back() {
+        let mut l = events();
+        l.app.run("app.agent_log");
+        assert!(l.app.toasts.pop().unwrap().text.contains("--listen"));
+        for a in ["one", " ✦ two\n", ""] {
+            say(&mut l, a, "get_view", json!({}));
+        }
+        assert_eq!(l.app.groups[1..].iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["✦ one", "✦ two", "✦ agent"]);
+        for at in [1, 2, 3, 0, 1] {
+            l.app.run("app.agent_log");
+            assert_eq!(l.app.cur_group, at);
+        }
+        // a group that is closed stays closed, and its log is kept
+        assert_eq!(l.app.cur_group, 1);
+        l.app.close_group();
+        say(&mut l, "one", "get_rows", json!({"group": 0, "tab": 0}));
+        assert_eq!(l.app.groups.len(), 3);
+        l.app.cur_group = 0;
+        l.app.run("app.agent_log");
+        l.turn();
+        let at = l.app.cur_group;
+        assert_eq!(l.app.groups[at].name, "✦ one");
+        assert_eq!(log(&l, at).len(), 2);
+    }
+
+    #[test]
+    fn a_view_is_not_made_of_the_log_by_mistake() {
+        let mut l = events();
+        two_views(&mut l, ["a", "b"]);
+        assert_eq!(l.app.cur_group, 1);
+        l.refused("create_view", json!({"source_tab": 0, "spec": {"unique": "pod"}}), "pass 'group'");
+        assert_eq!(l.app.groups[1].tabs.len(), 3);
+        l.turn();
+        // asked for by its group, it is what is meant
+        let v = l.ok("create_view", json!({"group": 1, "source_tab": 0, "spec": {"unique": "action"}}));
+        assert_eq!(v["preview"]["rows"][0], json!(["3", "create_view"]));
+        let tabs = l.ok("list_tabs", json!({}));
+        let logs: Vec<&J> = tabs["groups"][1]["tabs"].as_array().unwrap().iter().map(|t| &t["agent_log"]).collect();
+        assert_eq!(logs[..2], [&json!(true), &json!(false)]);
+    }
+
+    /// The group of an agent is saved with its views and without its log,
+    /// and opens again as a group, on this input or on another like it.
+    #[test]
+    fn a_session_has_the_group_of_an_agent() {
+        use crate::sessions::*;
+        let mut l = events();
+        two_views(&mut l, ["a", "b"]);
+        let s = capture_session(&l.app, "x");
+        let s = session_from_value(&session_to_value(&s)).unwrap();
+        let names = |s: &Session| -> Vec<(String, Vec<String>)> {
+            s.groups.iter().map(|g| (g.name.clone(), g.buffers.iter().map(|b| b.tab_name.clone()).collect())).collect()
+        };
+        assert_eq!(names(&s)[0].1, ["original"]);
+        assert_eq!(names(&s)[1], ("✦ agent".to_string(), v(&["✦ a", "✦ b"])));
+        assert_eq!((s.active_group_idx, s.groups[1].active_buffer_idx), (1, 1));
+
+        let mut other = events();
+        other.feed(&["prod,api-9,BackOff", "prod,api-9,BackOff"]);
+        load_session(&mut other.app, &s, On::Open);
+        other.turn();
+        assert_eq!(other.names(), ["✦ a", "✦ b"]);
+        assert_eq!((other.app.cur_group, other.app.groups[1].cur), (1, 1));
+        let was = l.view_rows(1).len();
+        assert_eq!(other.view_columns(0), l.view_columns(1));
+        assert_eq!(other.view_rows(0).len(), was + 1, "it is of the rows of this input");
+        assert_eq!(names(&capture_session(&other.app, "x")), names(&s));
+        // the agent works on in it, and its log is there when asked for
+        other.ok("close_tab", json!({"group": 1, "tab": 1}));
+        assert_eq!(other.app.groups.len(), 2);
+        other.app.run("app.agent_log");
+        other.turn();
+        assert_eq!(other.names(), ["✦ a", "log"]);
+        // and again over what is open
+        load_session(&mut other.app, &s, On::Open);
+        other.turn();
+        assert_eq!((other.app.groups.len(), other.names()), (2, v(&["✦ a", "✦ b"])));
+    }
+
+    /// Each view of an agent goes back on the input it was of.
+    #[test]
+    fn the_views_of_an_agent_on_two_files_are_saved_with_theirs() {
+        use crate::sessions::*;
+        let dir = std::env::temp_dir().join(format!("nless-session-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.csv");
+        std::fs::write(&path, "k,n\na,1\na,2\nb,3\n").unwrap();
+        let wait = |l: &mut Live| {
+            for _ in 0..200 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                l.turn();
+            }
+        };
+        let mut l = events();
+        l.app.open_source(crate::input::Source::File(path.to_string_lossy().into_owned()), "📄 two.csv".into(), "two.csv");
+        wait(&mut l);
+        l.ok("create_view", json!({"group": 0, "source_tab": 0, "spec": {"name": "pods", "unique": "pod"}}));
+        l.ok("create_view", json!({"group": 1, "source_tab": 0, "spec": {"name": "keys", "unique": "k"}}));
+        let s = capture_session(&l.app, "x");
+        assert_eq!(s.groups[2].buffers.iter().map(|b| b.source_group).collect::<Vec<_>>(), [Some(0), Some(1)]);
+        let mut again = events();
+        load_session(&mut again.app, &s, On::Open);
+        wait(&mut again);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(again.app.groups.len(), 3);
+        let shown = |i: usize| again.app.view_rows(&again.app.groups[2].tabs[i]);
+        assert_eq!(shown(0).1.len(), 3);
+        assert_eq!(shown(1).0, ["count", "k"]);
+        assert_eq!(shown(1).1, [v(&["2", "a"]), v(&["1", "b"])]);
+    }
+
+    /// What of a session does not fit another input is said.
+    #[test]
+    fn what_a_session_cannot_apply_is_said() {
+        use crate::sessions::*;
+        let mut l = events();
+        two_views(&mut l, ["a", "b"]);
+        let s = capture_session(&l.app, "x");
+        let mut other = live(&[]);
+        other.feed(&["one,two", "1,2", "3,4"]);
+        load_session(&mut other.app, &s, On::Open);
+        other.turn();
+        let said: Vec<&str> = other.app.toasts.iter().map(|t| t.text.as_str()).collect();
+        assert!(said.iter().any(|t| t.starts_with("✦ a: ") && t.contains("skipped")), "{said:?}");
+    }
+
+    /// `N` in the group of an agent is a new buffer on the input.
+    #[test]
+    fn a_new_buffer_in_the_group_of_an_agent_is_on_the_input() {
+        let mut l = events();
+        two_views(&mut l, ["a", "b"]);
+        l.app.run("app.add_buffer");
+        l.turn();
+        assert_eq!(l.view(3).stream, l.tab(0).stream);
+        assert_eq!(l.view_rows(3).len(), 5);
+    }
+
+    // ── another delimiter ──
+
+    #[test]
+    fn a_view_can_split_the_lines_another_way() {
+        let mut l = live(&[]);
+        l.feed(&["pod,reason", "api-1|a,BackOff|x", "api-2|b,Started|y"]);
+        l.ok("create_view", json!({"spec": {"filters": [{"column": "reason", "pattern": "Back"}]}}));
+        // every line of the input, whatever the source shows
+        let r = l.ok("create_view", json!({"group": 1, "source_tab": 1, "delimiter": "pipe", "header": false, "focus": false}));
+        assert_eq!((&r["tab"], &r["delimiter"], &r["filters"]), (&json!(2), &json!("|"), &json!([])));
+        assert_eq!(r["accounting"]["reconciles"], json!(true), "{r}");
+        assert_eq!(l.app.groups[1].cur, 1, "the user stays where they were");
+        let re = r"(?P<kind>[a-z]+)-(?P<n>\d)\|(?P<rest>.*)";
+        let r = l.ok("create_view", json!({"group": 0, "source_tab": 0, "delimiter": re, "spec": {"name": "kinds", "unique": "kind", "columns": ["count", "kind"]}}));
+        assert_eq!(l.view_rows(3), [v(&["2", "api"])]);
+        assert_eq!(r["accounting"]["reconciles"], json!(true), "{r}");
+        assert_eq!(l.view(3).agent_recipe.as_ref().unwrap()[0], format!("split lines as {re}"));
+        assert_eq!((l.app.cur_group, l.app.groups[1].cur, l.app.groups[1].tabs.len()), (1, 3, 4));
+        assert_eq!(l.columns(0), ["pod", "reason"]);
+        assert_eq!(l.rows(0).len(), 2);
+        // it follows the stream, as does the source
+        l.feed_now(&["web-3|c,Killed|z", "no match"]);
+        assert_eq!(l.view_rows(3), [v(&["2", "api"]), v(&["1", "web"])]);
+        assert_eq!(l.rows(0).len(), 3);
+        assert_eq!(l.ok("get_view", json!({"group": 1, "tab": 3}))["accounting"]["reconciles"], json!(true));
+        // and a session has it
+        use crate::sessions::*;
+        let s = session_from_value(&session_to_value(&capture_session(&l.app, "x"))).unwrap();
+        let mut other = live(&[]);
+        other.feed(&["pod,reason", "db-1|a,BackOff|x", "db-2|b,Killed|y"]);
+        load_session(&mut other.app, &s, On::Open);
+        other.turn();
+        assert_eq!(other.names(), l.names()[1..]);
+        assert_eq!(other.view_columns(1), ["col1", "col2", "col3"]);
+        assert_eq!(other.view_rows(2), [v(&["2", "db"])]);
+        assert_eq!(other.columns(0), ["pod", "reason"]);
+    }
+
+    #[test]
+    fn a_first_line_can_be_read_as_a_row() {
+        let mut l = events();
+        let n = l.rows(0).len();
+        let r = l.ok("create_view", json!({"header": false}));
+        assert_eq!(l.view_columns(1), ["col1", "col2", "col3"]);
+        assert_eq!(r["row_count"], json!(n + 1));
+        assert_eq!(r["recipe"], json!(["first line is a row"]));
+        let r = l.ok("create_view", json!({"group": 1, "source_tab": 1, "header": true}));
+        assert_eq!(l.view_columns(2), ["namespace", "pod", "reason"]);
+        assert_eq!(r["accounting"]["reconciles"], json!(true));
+    }
+
+    #[test]
+    fn json_over_several_lines_is_joined_for_a_view() {
+        let mut l = live(&[]);
+        l.feed(&["{", " \"a\": 1,", " \"b\": \"x\"", "}", "{", " \"a\": 2,", " \"b\": \"y\"", "}"]);
+        l.ok("create_view", json!({"delimiter": "raw"}));
+        assert_eq!(l.view_rows(1).len(), 8);
+        let r = l.ok("create_view", json!({"group": 1, "source_tab": 1, "delimiter": "json"}));
+        assert_eq!(l.view_rows(2), [v(&["1", "x"]), v(&["2", "y"])]);
+        assert_ne!(r["accounting"]["reconciles"], json!(false), "{r}");
+        l.ok("create_view", json!({"group": 1, "source_tab": 2, "delimiter": "raw"}));
+        assert_eq!(l.view_rows(3).len(), 8);
+    }
+
+    #[test]
+    fn a_delimiter_that_cannot_split_the_lines_is_refused() {
+        let mut l = events();
+        for (d, why) in [
+            (json!(";"), "no line has the delimiter ';'"),
+            (json!(r",\s*"), "plain text unless"),
+            (json!(""), "is empty"),
+            (json!(7), "must be a string"),
+            (json!("(?P<a>"), "invalid regex"),
+            (json!("(a)(?P<b>.)"), "unnamed groups"),
+            (json!(r"(?P<a>\d{9})"), "no line matches"),
+            (json!("json"), "no valid JSON"),
+        ] {
+            l.refused("create_view", json!({"group": 0, "source_tab": 0, "delimiter": d}), why);
+        }
+        l.refused("create_view", json!({"group": 0, "source_tab": 0, "delimiter": "raw", "header": true}), "no header line");
+        assert_eq!(l.names().len(), 1, "nothing is left of them but the log");
+        assert_eq!(l.rows(0).len(), 5);
+        let r = say(&mut l, "x", "create_view", json!({"group": 0, "source_tab": 0, "delimiter": ";"}));
+        assert!(r["error"]["message"].is_string());
+        assert_eq!(log(&l, 2)[0][3], "delimiter \";\"");
+    }
+
+    // ── rows an agent shows ──
+
+    fn press(l: &mut Live, keys: &str) {
+        for k in keys.split(' ') {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+        }
+        l.turn();
+    }
+
+    fn ex(l: &mut Live, command: &str) {
+        crate::exmode::submit(&mut l.app, command);
+        l.turn();
+    }
+
+    /// The note under the table, as drawn, and the rows in the colour of a mark.
+    fn note_and_marks(l: &mut Live) -> (Option<String>, Vec<String>) {
+        let mark = crate::ui::color(&l.app, "mark_bg");
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text = |y: u16| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string();
+        let note = (5..19).map(text).filter(|r| r.starts_with('✦')).last().map(|r| r.trim_end_matches([' ', '▌']).to_string());
+        (note, (3..19).filter(|&y| (0..60).any(|x| buf[(x, y)].bg == mark)).map(text).collect())
+    }
+
+    #[test]
+    fn a_row_is_shown_marked_and_told_of() {
+        let mut l = events();
+        press(&mut l, "G");
+        l.app.cur_tab_mut().unwrap().tailing = true;
+        let r = l.ok("show_row", json!({"row": 2, "cursor_column": "POD", "note": "the only\n  pull"}));
+        assert_eq!((&r["group"], &r["tab"], &r["row"], &r["rows_shown"]), (&json!(0), &json!(0), &json!(2), &json!(5)));
+        assert_eq!(r["values"], json!({"namespace": "prod", "pod": "api-2", "reason": "Pulled"}));
+        let t = l.tab(0);
+        assert_eq!((t.row, t.col, t.tailing), (2, 1, false));
+        let (note, marks) = note_and_marks(&mut l);
+        assert_eq!(note.as_deref(), Some("✦ the only pull"));
+        assert_eq!(marks.len(), 1);
+        assert!(marks[0].contains("api-2"), "{marks:?}");
+        // back to where the cursor was, and the note is only there on its row
+        press(&mut l, "' '");
+        assert_eq!(l.tab(0).row, 4);
+        let (note, marks) = note_and_marks(&mut l);
+        assert_eq!((note, marks.len()), (None, 1));
+        // `row` is the offset that get_rows has
+        assert_eq!(l.ok("get_rows", json!({"offset": 2, "limit": 1}))["rows"], json!([["prod", "api-2", "Pulled"]]));
+        // the user takes it away
+        ex(&mut l, "delmarks!");
+        assert_eq!(note_and_marks(&mut l).1.len(), 0);
+    }
+
+    #[test]
+    fn a_row_is_found_by_what_is_in_it() {
+        let mut l = events();
+        let r = l.ok("show_row", json!({"pattern": "backoff", "column": "reason"}));
+        assert_eq!((&r["row"], &r["matches"]), (&json!(0), &json!(3)));
+        assert_eq!((l.tab(0).row, l.tab(0).col), (0, 2));
+        for (want, matches) in [(1, 3), (3, 3)] {
+            let r = l.ok("show_row", json!({"pattern": "backoff", "occurrence": "next"}));
+            assert_eq!((&r["row"], &r["matches"]), (&json!(want), &json!(matches)));
+        }
+        let r = l.ok("show_row", json!({"where": "namespace == 'prod' and reason != 'Pulled'", "occurrence": "last"}));
+        assert_eq!((&r["row"], &r["matches"]), (&json!(1), &json!(2)));
+        // what cannot be shown leaves the cursor where it is, and marks nothing
+        let marked = l.tab(0).examples.len();
+        for (params, why) in [
+            (json!({}), "say which row"),
+            (json!({"row": 5}), "no row 5: the view has 5 row(s)"),
+            (json!({"row": -1}), "no row -1"),
+            (json!({"row": "x"}), "'row' must be an integer"),
+            (json!({"row": 1, "pattern": "x"}), "one of 'row', 'pattern' and 'where'"),
+            (json!({"pattern": "nowhere"}), "no row of the view matches 'nowhere'"),
+            (json!({"pattern": "Pulled", "column": "nope"}), "no column 'nope'"),
+            (json!({"pattern": "prod", "occurrence": "next", "column": "reason"}), "no row of the view matches"),
+            (json!({"pattern": "api-1", "occurrence": "next"}), "no row under the cursor matches"),
+            (json!({"pattern": "("}), "invalid regex"),
+            (json!({"pattern": "x", "occurrence": "second"}), "'occurrence' must be"),
+            (json!({"where": "pod"}), "needs a condition"),
+            (json!({"row": 4, "column": "pod"}), "'column' goes with 'pattern'"),
+            (json!({"row": 4, "mark": false, "note": "x"}), "goes with a mark"),
+        ] {
+            l.refused("show_row", params, why);
+            assert_eq!((l.tab(0).row, l.tab(0).examples.len()), (1, marked));
+        }
+    }
+
+    #[test]
+    fn examples_are_gone_through_with_a_key() {
+        let mut l = events();
+        press(&mut l, ".");
+        assert_eq!(l.tab(0).row, 0);
+        for (row, note) in [(1, "one"), (3, "two"), (4, "three")] {
+            let r = l.ok("show_row", json!({"row": row, "note": note, "focus": false}));
+            assert_eq!(r["cursor_moved"], json!(false));
+        }
+        assert_eq!(l.tab(0).row, 0, "the user is left where they are");
+        l.ok("show_row", json!({"row": 1}));
+        assert_eq!(l.tab(0).examples.len(), 3, "a row has one mark");
+        let mut seen = vec![note_and_marks(&mut l).0.unwrap()];
+        for _ in 0..3 {
+            press(&mut l, ".");
+            seen.push(note_and_marks(&mut l).0.unwrap());
+        }
+        assert_eq!(seen, ["✦ 1/3 one", "✦ 2/3 two", "✦ 3/3 three", "✦ 1/3 one"]);
+        // from elsewhere: back to the one it was at
+        press(&mut l, "G .");
+        press(&mut l, "k .");
+        assert_eq!(l.tab(0).row, 1);
+        let r = l.ok("show_row", json!({"clear": true}));
+        assert_eq!((&r["removed"], &r["marked"]), (&json!(3), &json!(0)));
+        // and from another tab
+        l.ok("show_row", json!({"row": 2, "note": "far", "focus": false}));
+        l.ok("create_view", json!({"spec": {"unique": "pod"}}));
+        assert_eq!(l.app.cur_group, 1);
+        press(&mut l, ".");
+        assert_eq!((l.app.cur_group, l.tab(0).row), (0, 2));
+    }
+
+    #[test]
+    fn a_mark_stays_on_its_row() {
+        let mut l = events();
+        l.ok("show_row", json!({"row": 2, "note": "pull"}));
+        press(&mut l, "g s");
+        let shown = l.rows(0).iter().position(|r| r[2] == "Pulled").unwrap();
+        assert_ne!(shown, 2, "{:?}", l.rows(0));
+        press(&mut l, ".");
+        assert_eq!(l.tab(0).row, shown);
+        let marks = note_and_marks(&mut l).1;
+        assert!(marks.len() == 1 && marks[0].contains("Pulled"), "{marks:?}");
+
+        // a group is known by its key, while its count and place change
+        l.ok("create_view", json!({"spec": {"unique": ["namespace", "pod"]}}));
+        let r = l.ok("show_row", json!({"group": 1, "tab": 1, "where": "count == 1 and pod == 'web-1' or pod == 'api-2'", "note": "low"}));
+        assert_eq!(r["values"]["pod"], "api-2");
+        l.feed_now(&["prod,api-2,Killed", "prod,api-2,Killed", "prod,api-2,Killed"]);
+        press(&mut l, ".");
+        let row = l.view(1).row;
+        assert_eq!(l.view_rows(1)[row][..3], v(&["4", "prod", "api-2"]));
+        assert_eq!(note_and_marks(&mut l).0.as_deref(), Some("✦ low"));
+    }
+
+    #[test]
+    fn a_mark_moves_with_the_lines_and_goes_with_its_own() {
+        let mut l = events();
+        for row in [0, 3] {
+            l.ok("show_row", json!({"row": row, "focus": false}));
+        }
+        // the first two rows (and not the header) are dropped
+        l.app.drop_lines(0, 1, 3);
+        assert_eq!(l.rows(0).len(), 3);
+        assert_eq!(l.tab(0).examples.len(), 1);
+        press(&mut l, ".");
+        assert_eq!(l.rows(0)[l.tab(0).row], v(&["dev", "web-1", "BackOff"]));
+        // raw lines have marks as well
+        let mut l = events();
+        l.ok("set_delimiter", json!({"delimiter": "raw"}));
+        l.ok("show_row", json!({"pattern": "pulled", "note": "here", "focus": false}));
+        let (_, marks) = note_and_marks(&mut l);
+        assert_eq!(marks, ["prod,api-2,Pulled"]);
+        press(&mut l, ".");
+        assert_eq!(note_and_marks(&mut l).0.as_deref(), Some("✦ here"));
+    }
+
+    // ── lines that do not parse, and the delimiter of the user's tab ──
+
+    #[test]
+    fn unparsed_lines_are_read_a_page_at_a_time() {
+        let mut l = live(&[]);
+        l.feed(&["a,b,c"].into_iter().chain(["1,2,3"; 12]).collect::<Vec<_>>());
+        l.feed_now(&["broken", "4,5,6", "", "x,y", "7,8,9", "p,q,r,s,t", "9,9,9"]);
+        let r = l.ok("get_unparsed", json!({"limit": 2}));
+        assert_eq!((&r["total"], &r["blank"], &r["fields_expected"], &r["truncated"]), (&json!(3), &json!(1), &json!(3), &json!(true)), "{r}");
+        assert_eq!(r["lines"][0]["text"], "broken");
+        assert_eq!(r["lines"][1], json!({"line": 17, "fields": 2, "text": "x,y"}));
+        let r = l.ok("get_unparsed", json!({"limit": 2, "offset": 2}));
+        assert_eq!(r["lines"], json!([{"line": 19, "fields": 5, "text": "p,q,r,s,t"}]));
+        assert_eq!(r["truncated"], json!(false));
+        // the count is that of the accounting
+        let a = l.ok("get_view", json!({}))["accounting"].to_string();
+        assert!(a.contains("\"dropped\":4") || a.contains("\"unparsed\":4"), "{a}");
+        // a line keeps its number when others are dropped before it
+        l.app.drop_lines(0, 1, 14);
+        let r = l.ok("get_unparsed", json!({}));
+        assert_eq!(r["lines"][0], json!({"line": 17, "fields": 2, "text": "x,y"}));
+        l.refused("get_unparsed", json!({"offset": -1}), "offset must be >= 0");
+        l.refused("get_unparsed", json!({"limit": "x"}), "must be integers");
+        l.ok("set_delimiter", json!({"delimiter": "raw"}));
+        assert_eq!(l.ok("get_unparsed", json!({}))["total"], json!(0));
+    }
+
+    #[test]
+    fn a_tab_of_the_user_is_split_another_way_in_place() {
+        let mut l = live(&[]);
+        l.feed(&["pod,reason", "api-1|a,BackOff|x", "api-2|b,Started|y"]);
+        l.ok("rename_tab", json!({"tab": 0, "name": "mine"}));
+        l.ok("highlight", json!({"pattern": "api"}));
+        let name = l.tab(0).name.clone();
+        let pane = l.tab(0).pane_id;
+        press(&mut l, "s");
+        // one that cannot be used leaves all as it was
+        for (params, why) in [
+            (json!({}), "pass 'delimiter', 'header' or both"),
+            (json!({"delimiter": 3}), "must be a string"),
+            (json!({"delimiter": "@@"}), "no line has the delimiter"),
+            (json!({"delimiter": "raw", "header": true}), "'header' is for delimited text"),
+            (json!({"delimiter": "json"}), "no valid JSON"),
+            (json!({"delimiter": "csv", "tab": 7}), "'tab' must be"),
+        ] {
+            l.refused("set_delimiter", params, why);
+            assert_eq!((l.columns(0), l.app.groups[0].tabs.len()), (v(&["pod", "reason"]), 1));
+            assert!(l.tab(0).buf.as_ref().unwrap().sort.is_some());
+        }
+        let r = l.ok("set_delimiter", json!({"delimiter": "pipe", "header": false}));
+        assert_eq!((&r["delimiter"], &r["group"], &r["tab"]), (&json!("|"), &json!(0), &json!(0)));
+        assert_eq!((&r["previous"]["delimiter"], &r["previous"]["sort"]), (&json!(","), &json!("pod")));
+        assert_eq!(r["accounting"]["reconciles"], json!(true), "{r}");
+        assert_eq!(r["preview"]["rows"].as_array().unwrap().len(), l.rows(0).len());
+        let t = l.tab(0);
+        assert_eq!((&t.name, t.pane_id, t.highlights.len(), t.agent_created), (&name, pane, 1, false));
+        assert_eq!((l.app.groups[0].tabs.len(), l.app.cur_group, l.app.groups[0].cur), (1, 0, 0));
+        assert_eq!(l.columns(0), ["col1", "col2", "col3"]);
+        // it follows the stream, and goes back
+        l.feed_now(&["web-3|c,Killed|z"]);
+        assert_eq!(l.rows(0).len(), 3);
+        l.ok("set_delimiter", json!({"delimiter": ",", "header": true}));
+        assert_eq!((l.columns(0), l.rows(0).len()), (v(&["pod", "reason"]), 3));
+        // not the log, whose lines are of nless itself
+        l.refused("set_delimiter", json!({"group": 1, "tab": 0, "delimiter": "raw"}), "writes the lines of this tab itself");
+        // in the log of the agent
+        let log = l.view_rows(0);
+        let said: Vec<_> = log.iter().filter(|r| r[1] == "set_delimiter").map(|r| r[4].as_str()).collect();
+        assert!(said.contains(&"split lines as pipe (was ,); first line is a row"), "{said:?}");
+    }
+
+    #[test]
+    fn a_tab_among_others_keeps_its_place() {
+        let mut l = events();
+        press(&mut l, "N");
+        assert_eq!((l.app.groups[0].tabs.len(), l.app.groups[0].cur), (2, 1));
+        l.ok("set_delimiter", json!({"tab": 0, "delimiter": "raw"}));
+        assert_eq!((l.app.groups[0].tabs.len(), l.app.groups[0].cur), (2, 1));
+        assert_eq!(l.columns(0), ["log"]);
+        assert_eq!(l.columns(1), ["namespace", "pod", "reason"]);
+    }
+
     // ── the MCP bridge ──
 
     fn tool(name: &str, args: J) -> J {
@@ -1334,7 +1899,16 @@ mod control {
         let d = dir.path().to_string_lossy().into_owned();
         let client = std::thread::spawn(move || {
             crate::mcp::TEST_SOCKET_DIR.with(|t| *t.borrow_mut() = Some(d));
-            tool("nless_create_view", json!({"name": "by ns", "unique": ["namespace"], "focus": false}))
+            let hello = json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "test-agent", "title": "Test Agent"}}});
+            crate::mcp::handle_message(hello.as_object().unwrap());
+            let shown = tool("nless_show_row", json!({"group": 0, "tab": 0, "pattern": "web-1", "note": "here", "focus": false}));
+            assert_eq!(shown["isError"], json!(false), "{shown}");
+            assert_eq!(serde_json::from_str::<J>(text(&shown)).unwrap()["row"], 3);
+            let left = tool("nless_get_unparsed", json!({"group": 0, "tab": 0, "limit": 5}));
+            assert_eq!(serde_json::from_str::<J>(text(&left)).unwrap()["total"], 0, "{left}");
+            let split = tool("nless_set_delimiter", json!({"group": 0, "tab": 0, "delimiter": "csv"}));
+            assert_eq!(split["isError"], json!(false), "{split}");
+            tool("nless_create_view", json!({"name": "by ns", "unique": ["namespace"], "focus": false, "delimiter": "csv"}))
         });
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !client.is_finished() {
@@ -1347,8 +1921,9 @@ mod control {
         let view: J = serde_json::from_str(text(&r)).unwrap();
         assert_eq!(view["unique"], json!(["namespace"]));
         assert_eq!(view["row_count"], 2);
-        assert_eq!(l.app.groups[0].cur, 0);
-        assert!(l.tab(1).name.ends_with("by ns"));
+        assert_eq!(l.app.cur_group, 0);
+        assert!(l.view(1).name.ends_with("by ns"));
+        assert_eq!(l.app.groups[1].name, "✦ Test Agent");
     }
 
     #[test]

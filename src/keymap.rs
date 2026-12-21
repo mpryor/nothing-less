@@ -36,6 +36,8 @@ pub const DEFAULTS: &[(&str, &str, &str)] = &[
     ("buffer.aggregations", "a", "Show column aggregations"),
     ("buffer.row_accounting", "=", "Row accounting: reconcile this view against its source"),
     ("buffer.view_recipe", "V", "Recipe: how this view was built"),
+    ("app.agent_log", "o", "Agent log: what agents did in this session"),
+    ("app.next_example", ".", "Go to the next row an agent marked"),
     ("buffer.undo_columns", "u", "Undo last column split"),
     ("app.add_buffer", "N", "New Buffer"),
     ("app.show_tab_next", "L", "Next Buffer"),

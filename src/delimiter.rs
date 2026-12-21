@@ -290,6 +290,9 @@ pub struct Splitter {
     /// Where the columns start in a table read by its header
     /// ([`aligned_columns`]), however its rows are split.
     pub aligned: Option<Vec<usize>>,
+    /// Where the names start in the header, when the rows are not written
+    /// under them ([`names_at`]).
+    pub names_at: Option<Vec<usize>>,
     /// Whether the rows stand between two of the delimiter ([`bordered`]):
     /// what is outside them is no column, and the lines drawn between
     /// them are no rows.
@@ -304,7 +307,7 @@ pub struct Splitter {
 
 impl Splitter {
     pub fn new(delim: Delimiter) -> Self {
-        Splitter { delim, column_positions: None, max_fields: 0, aligned: None, bordered: false, right: vec![], headless: false }
+        Splitter { delim, column_positions: None, max_fields: 0, aligned: None, names_at: None, bordered: false, right: vec![], headless: false }
     }
 
     /// Whether a line is laid out as the rows of the table are: nothing
@@ -1159,6 +1162,13 @@ fn header_positions(table: &[&str]) -> Vec<usize> {
             matches!((text(head, columns[a]), text(head, columns[b])), (Some(x), Some(y)) if y.0 - x.1 == 2)
         };
         let filled = |k: usize| rows.iter().any(|r| text(r, columns[k]).is_some());
+        // values written to the right end where their whole name does: the
+        // next word is of another (`Send-Q Local Address`)
+        let to_the_right = |k: usize| {
+            let Some(name) = text(head, columns[k]) else { return false };
+            let mut values = rows.iter().filter_map(|r| text(r, columns[k])).peekable();
+            values.peek().is_some() && values.all(|v| v.1 == name.1 && v.0 > name.0)
+        };
         // where two columns are one space apart, a space says nothing of
         // which name a word is part of: `NODE NAME` in `lsof` is two
         let apart = (1..columns.len()).any(|k| filled(k - 1) && filled(k) && one_space(k - 1, k));
@@ -1166,7 +1176,7 @@ fn header_positions(table: &[&str]) -> Vec<usize> {
             if filled(k) || text(head, columns[k]).is_none() {
                 return None;
             }
-            let left = k > 0 && one_space(k - 1, k);
+            let left = k > 0 && one_space(k - 1, k) && !to_the_right(k - 1);
             let right = k + 1 < columns.len() && one_space(k, k + 1);
             match (left, right) {
                 (true, false) => Some(k - 1),
@@ -1199,7 +1209,8 @@ fn header_positions(table: &[&str]) -> Vec<usize> {
     }
     // two names in one column that each stand over a word of most rows are
     // two columns run together by a value too wide for its own (a large VSZ
-    // in `ps aux`): where they start says nothing then
+    // in `ps aux`): where they start says nothing then.  (One row alone can
+    // end where a name does by chance.)
     let over_a_word = |(s, e): (usize, usize)| {
         let n = rows
             .iter()
@@ -1208,7 +1219,7 @@ fn header_positions(table: &[&str]) -> Vec<usize> {
                 at(s) && (s == 0 || !at(s - 1)) || at(e) && !at(e + 1)
             })
             .count();
-        n * 2 > rows.len()
+        rows.len() > 1 && n * 2 > rows.len()
     };
     for &(s, e) in &columns {
         let mut names = vec![];
@@ -1252,10 +1263,63 @@ pub fn aligned_columns(sample: &[&str], d: &Delimiter) -> Option<Vec<usize>> {
         return None;
     }
     let table = table_lines(sample);
+    let positions = named_columns(&table, d)?;
+    Some(rows_at(&table, &positions).unwrap_or(positions))
+}
+
+/// Where the names of an aligned table start in its header, when its rows
+/// are laid out in columns of their own ([`rows_at`]).
+pub fn names_at(sample: &[&str], d: &Delimiter) -> Option<Vec<usize>> {
+    if !d.is_space() {
+        return None;
+    }
+    let table = table_lines(sample);
+    named_columns(&table, d).filter(|p| rows_at(&table, p).is_some())
+}
+
+/// Where the columns of the rows start, when the header is written wider
+/// than they are: `netstat` on macOS leaves room for IPv6 addresses between
+/// its names, and none in its rows, so that two values stand under one name
+/// and none under the last.
+///
+/// The rows have as many columns as there are names, or one less when the
+/// last is empty in each; from some column on they start left of their
+/// names, and most rows have a wide gap there, which no value would.
+fn rows_at(table: &[&str], names: &[usize]) -> Option<Vec<usize>> {
+    let rows: Vec<Vec<char>> = table.iter().skip(1).map(|l| l.trim_end_matches(is_py_space).chars().collect()).collect();
+    let filled = |r: &Vec<char>, i: usize| r.get(i).is_some_and(|&c| c != ' ');
+    let any = |i: usize| rows.iter().any(|r| filled(r, i));
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let n = names.len();
+    let mut at: Vec<usize> = (0..width).filter(|&i| any(i) && (i == 0 || !any(i - 1))).collect();
+    if rows.len() < 2 || n < 3 || at.len() > n || at.len() + 1 < n {
+        return None;
+    }
+    let first = at.iter().zip(names).position(|(r, h)| r < h)?;
+    let under = |i: usize| at[i] >= names[i] && names.get(i + 1).is_none_or(|&h| at[i] < h);
+    if first == 0 || !(0..first).all(under) || !(first..at.len()).all(|i| at[i] < names[i]) {
+        return None;
+    }
+    let least = if at.len() == n { 2 } else { 4 };
+    let gap = |r: &&Vec<char>| at[first] >= least && filled(r, at[first]) && (1..=least).all(|k| !filled(r, at[first] - k));
+    if rows.iter().filter(gap).count() * 2 <= rows.len() {
+        return None;
+    }
+    at[..first].copy_from_slice(&names[..first]);
+    if at.len() < n {
+        // the empty one: as wide a step as the one before, when the names are
+        let k = at.len();
+        let even = names[k] - names[k - 1] == names[k - 1] - names[k - 2];
+        at.push(if even { 2 * at[k - 1] - at[k - 2] } else { names[k] });
+    }
+    Some(at)
+}
+
+fn named_columns(table: &[&str], d: &Delimiter) -> Option<Vec<usize>> {
     // a value too wide for its column pushes the rest of its row out of
     // theirs: the columns are then those of the other rows
-    columns_of(&table, d).or_else(|| {
-        let (kept, out) = unpushed(&table)?;
+    columns_of(table, d).or_else(|| {
+        let (kept, out) = unpushed(table)?;
         let positions = columns_of(&kept, d)?;
         out.iter().all(|l| pushed(l, &positions)).then_some(positions)
     })
@@ -1296,11 +1360,24 @@ pub fn pushed(line: &str, positions: &[usize]) -> bool {
     any && fits(positions, &c.iter().collect::<String>())
 }
 
+/// Whether the cell is a word in brackets that names the last column of a
+/// header, set apart from the name before it: `(state)` in `netstat` on
+/// macOS.  Not the end of a title: `Active Internet connections (servers)`.
+/// `cell` is a slice of `line`.
+fn bracketed_name(line: &str, cell: &str) -> bool {
+    let cell = py_strip(cell);
+    let word = cell.strip_prefix('(').and_then(|c| c.strip_suffix(')'));
+    let at = (cell.as_ptr() as usize).wrapping_sub(line.as_ptr() as usize);
+    word.is_some_and(|w| !w.is_empty() && w.chars().all(char::is_alphabetic))
+        && line.get(..at).is_some_and(|l| l.ends_with("  ") && !py_strip(l).is_empty())
+        && line.get(at + cell.len()..).is_some_and(|l| py_strip(l).is_empty())
+}
+
 fn columns_of(table: &[&str], d: &Delimiter) -> Option<Vec<usize>> {
     let positions = header_positions(table);
     let n = positions.len();
     // the first column may have no name, or marks for one (`||/` in `dpkg -l`)
-    let named = |(i, c): (usize, &&str)| if i == 0 { c.is_empty() || mark(c) || heading(c, true) } else { !c.is_empty() && heading(c, false) };
+    let named = |(i, c): (usize, &&str)| if i == 0 { c.is_empty() || mark(c) || heading(c, true) } else { !c.is_empty() && (heading(c, false) || bracketed_name(table[0], c)) };
     if n <= 2 || !split_by_positions(table[0], &positions).iter().enumerate().all(named) {
         return None;
     }
@@ -1333,7 +1410,7 @@ fn mark(cell: &str) -> bool {
 
 /// Whether every cell `d` splits the line into can name a column.
 pub fn heading_line(line: &str, d: &Delimiter) -> bool {
-    space_split(line, d).iter().enumerate().all(|(i, c)| heading(c, i == 0))
+    space_split(line, d).iter().enumerate().all(|(i, c)| heading(c, i == 0) || bracketed_name(line, c))
 }
 
 /// What a cell holds, as far as telling a row from a header needs.

@@ -751,7 +751,7 @@ fn check(set: Set) {
 
     for v in views(&columns) {
         let spec = crate::control::parse_view_spec(&v.spec).unwrap_or_else(|e| panic!("{}: {e}", v.name));
-        let (ti, warnings) = match app.create_view_from_spec(0, &spec, v.name, true) {
+        let (ti, warnings) = match app.create_view_from_spec((0, 0), 0, &spec, v.name, true) {
             Ok(r) => r,
             Err(e) => {
                 note(v.name, Err(e));

@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.1.0 (2026-12-21)
+
+### Feat
+
+- an agent works in a buffer group of its own, named after it, such as `✦ claude-code`, and no longer notifies you of each thing it does: `o` or `:audit` opens a log of every request it made, with the result. A view whose numbers do not add up is still a notice
+- an agent can show you a row (`nless_show_row`): the cursor goes to it, and it is marked with a note. `''` goes back, `.` goes to the next row it marked, and `:delmarks!` takes the marks away
+- an agent can read the lines that did not parse (`nless_get_unparsed`), and split the lines another way, in a view of its own (`delimiter` and `header` of `nless_create_view`) or, when you ask for it, in your tab (`nless_set_delimiter`)
+- an agent can read and use the tabs of any group, by `group`
+- a session has the group of an agent and its views, and can be loaded on another file of the same kind: from the menu, nless asks whether to use what is open or the file it was saved with, and names what does not fit
+- the search of the help shows what one key is bound to when you type only that key, such as `b`, or that it is not bound, and one command when you type it with its colon, such as `:sort`
+
+### Fix
+
+- `netstat` on macOS opens with a tab for each of its tables, each with its own columns, where it opened as one tab of raw or badly split lines; so do other outputs with short or empty tables under one another
+- the columns of a grouped view no longer change width back and forth while new lines come in, which made the view jump from side to side: they only grow
+
 ## 2.0.3 (2026-12-21)
 
 ### Feat
