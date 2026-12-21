@@ -33,7 +33,7 @@ use crate::delimiter::{Delimiter, Splitter};
 use crate::expr::{Expr, Value};
 use crate::pyfmt::{py_json_cell, py_strip};
 use crate::sortkeys::Keys;
-use crate::store::{Lines, Table};
+use crate::store::{Dict, Lines, Table};
 use crate::types::{
     ColumnType, DateHint, datetime_sort_value, detect_datetime_format, format_arrival,
     infer_column_type, sort_key,
@@ -430,6 +430,17 @@ impl std::hash::BuildHasher for AsIs {
 /// parallel, each map by one job.
 const PARTS: usize = 64;
 
+/// A view of this many rows has a [`Dict`] made for a column of few
+/// values.  (the tests make one for any, so that every one of them asks
+/// by it)
+const DICT_ROWS: usize = if cfg!(test) { 0 } else { 65_536 };
+
+#[cfg(test)]
+thread_local! {
+    /// Ask no column by its [`Dict`]: for checking that one changes nothing.
+    pub(crate) static NO_DICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The map a key with this hash is in.  (not the bits a map places it by)
 fn part_of(hash: u64) -> usize {
     (hash >> 48) as usize % PARTS
@@ -621,6 +632,9 @@ impl Buffer {
                 .fold(Counts::default, |counts, (i, &gi)| count(counts, self.group_cell(d, g, gi as usize, c), i as u32))
                 .reduce(Counts::default, join),
             None => {
+                if let Some(dict) = self.dict_of(d, c, self.view.order.len()) {
+                    return self.dict_values_by_count(&dict);
+                }
                 // read in the order of the table, which is the order the
                 // cells are in memory, whatever the view is sorted by
                 let mut shown = vec![u32::MAX; d.tables[self.table].rows()];
@@ -638,6 +652,65 @@ impl Buffer {
         let mut v: Vec<(Cow<str>, (usize, u32))> = counts.into_iter().collect();
         v.par_sort_unstable_by(|(_, x), (_, y)| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
         v.into_iter().map(|(s, _)| s.into_owned()).collect()
+    }
+
+    /// [`Self::values_by_count`] of a column of few values: counted by
+    /// the value each row has.
+    fn dict_values_by_count(&self, dict: &Dict) -> Vec<String> {
+        const CHUNK: usize = 65_536;
+        let n = dict.values.len();
+        // for each value: how many, and where it is first shown
+        let (counts, first) = self
+            .view
+            .order
+            .par_chunks(CHUNK)
+            .enumerate()
+            .map(|(k, chunk)| {
+                let (mut counts, mut first) = (vec![0usize; n], vec![u32::MAX; n]);
+                for (j, &r) in chunk.iter().enumerate() {
+                    let v = dict.codes[r as usize] as usize;
+                    if counts[v] == 0 {
+                        first[v] = (k * CHUNK + j) as u32;
+                    }
+                    counts[v] += 1;
+                }
+                (counts, first)
+            })
+            .reduce(
+                || (vec![0usize; n], vec![u32::MAX; n]),
+                |(mut counts, mut first), (c, f)| {
+                    for v in 0..n {
+                        counts[v] += c[v];
+                        first[v] = first[v].min(f[v]);
+                    }
+                    (counts, first)
+                },
+            );
+        let mut v: Vec<usize> = (0..n).filter(|&v| counts[v] > 0 && !dict.values[v].is_empty()).collect();
+        v.sort_unstable_by(|&x, &y| counts[y].cmp(&counts[x]).then(first[x].cmp(&first[y])));
+        v.into_iter().map(|v| dict.values[v].clone()).collect()
+    }
+
+    /// The [`Dict`] of column `c`, where it is as the table has it and
+    /// `rows` rows are to be asked about.  One is made for a good part of
+    /// a table that is not small; one that is made already is used for
+    /// any rows that have at least as many as it has values (asking each
+    /// value once is then no more work than asking each row).
+    fn dict_of(&self, d: &Data, c: usize, rows: usize) -> Option<Arc<Dict>> {
+        #[cfg(test)]
+        if NO_DICT.with(|n| n.get()) {
+            return None;
+        }
+        if self.columns[c].post.is_some() {
+            return None;
+        }
+        let Src::Data(i) = self.columns[c].src else { return None };
+        let t = &d.tables[self.table];
+        let dict = match rows >= DICT_ROWS && rows >= t.rows() / 4 {
+            true => t.dict(&d.lines, i),
+            false => t.dict_made(i),
+        };
+        dict.filter(|dict| dict.values.len() <= rows)
     }
 
     fn group_cell<'a>(&'a self, d: &'a Data, g: &'a Groups, gi: usize, c: usize) -> Cow<'a, str> {
@@ -1067,6 +1140,45 @@ impl Buffer {
         if fs.is_empty() {
             return (from as u32..to as u32).collect();
         }
+        // a filter on one column of few values is asked of each value
+        // once: a row is then kept or not by the value it has
+        let (mut by_code, mut rest) = (vec![], vec![]);
+        for (f, cols) in &fs {
+            let dict = match (&f.expr, &f.pattern, &f.column, cols.first()) {
+                (None, Some(re), Some(_), Some(&Some(c))) => self.dict_of(d, c, to - from).map(|dict| (dict, re)),
+                _ => None,
+            };
+            match dict {
+                Some((dict, re)) => {
+                    let keep: Vec<bool> = dict.values.iter().map(|v| re.is_match(v).unwrap_or(false) != f.exclude).collect();
+                    by_code.push((dict, keep));
+                }
+                None => rest.push((*f, cols.clone())),
+            }
+        }
+        if !by_code.is_empty() {
+            let by_value = |r: usize| by_code.iter().all(|(dict, keep)| keep[dict.codes[r] as usize]);
+            if to - from < 8192 {
+                return (from..to)
+                    .filter(|&r| by_value(r) && (rest.is_empty() || self.passes(d, &rest, &|c| self.row_cell(d, r, c))))
+                    .map(|r| r as u32)
+                    .collect();
+            }
+            const CHUNK: usize = 65_536;
+            let kept: Vec<Vec<u32>> = (0..(to - from).div_ceil(CHUNK))
+                .into_par_iter()
+                .map_init(
+                    || own_filters(&rest),
+                    |rest, k| {
+                        (from + k * CHUNK..(from + (k + 1) * CHUNK).min(to))
+                            .filter(|&r| by_value(r) && (rest.is_empty() || self.passes(d, rest, &|c| self.row_cell(d, r, c))))
+                            .map(|r| r as u32)
+                            .collect()
+                    },
+                )
+                .collect();
+            return kept.concat();
+        }
         if to - from < 8192 {
             // a batch of a stream: here, with the filters as they are.  A
             // copy of a regex for each job starts with nothing worked out,
@@ -1431,8 +1543,30 @@ impl Buffer {
         let weak = WEAK_HASH.with(|w| w.get());
         #[cfg(not(test))]
         let weak = false;
+        // a key of one column of few values: the hash of each value is
+        // worked out once, and two rows have one key when they have one value
+        let coded = (key_cols.len() == 1).then(|| self.dict_of(d, key_cols[0], rows.len())).flatten().map(|dict| {
+                use std::hash::{BuildHasher, Hasher};
+                let hashes: Vec<u64> = dict
+                    .values
+                    .iter()
+                    .map(|v| {
+                        let mut h = hasher.build_hasher();
+                        h.write(v.as_bytes());
+                        h.write_u8(0xff);
+                        match weak {
+                            true => h.finish() & 3,
+                            false => h.finish(),
+                        }
+                    })
+                    .collect();
+            (dict, hashes)
+        });
         let hash_of = |r: u32| {
             use std::hash::{BuildHasher, Hasher};
+            if let Some((dict, hashes)) = &coded {
+                return hashes[dict.codes[r as usize] as usize];
+            }
             let mut h = hasher.build_hasher();
             for &c in key_cols {
                 h.write(self.row_cell(d, r as usize, c).as_bytes());
@@ -1444,7 +1578,13 @@ impl Buffer {
                 false => h.finish(),
             }
         };
-        let same = |a: u32, b: u32| a == b || key_cols.iter().all(|&c| self.row_cell(d, a as usize, c) == self.row_cell(d, b as usize, c));
+        let same_cells = |a: u32, b: u32| a == b || key_cols.iter().all(|&c| self.row_cell(d, a as usize, c) == self.row_cell(d, b as usize, c));
+        let same = |a: u32, b: u32| {
+            if let Some((dict, _)) = &coded {
+                return dict.codes[a as usize] == dict.codes[b as usize];
+            }
+            same_cells(a, b)
+        };
         let want_ids = !g.plan.is_empty();
         struct Chunk {
             /// Its keys, in the order first seen.

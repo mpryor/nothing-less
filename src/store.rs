@@ -370,6 +370,100 @@ pub struct Table {
     /// How many of them may still be read as the start of a table.
     pub checks: u32,
     after_blank: bool,
+    /// The columns asked for a [`Dict`], and what each had (None: more
+    /// values than one holds).
+    dicts: std::sync::Mutex<ahash::AHashMap<usize, Option<std::sync::Arc<Dict>>>>,
+}
+
+/// A column of few values: the values, and which of them each row has.
+/// It is made when it is first asked for, and added to as rows come.  A
+/// value may be one that no row has any more.
+#[derive(Clone, Default)]
+pub struct Dict {
+    pub values: Vec<String>,
+    pub codes: Vec<u8>,
+}
+
+/// The most values a [`Dict`] holds: what a byte can tell apart.
+const DICT_VALUES: usize = 256;
+
+/// Finds the values of a run of cells, and the code of each.
+struct Coding {
+    /// Values of up to 16 bytes, by the bytes themselves.
+    short: Box<[Short; SHORTS]>,
+    /// Longer ones.
+    long: ahash::AHashMap<String, u8>,
+    values: Vec<String>,
+}
+
+/// Twice the values a [`Dict`] holds: a value is found in a step or two.
+const SHORTS: usize = 2 * DICT_VALUES;
+
+/// A value of up to 16 bytes and its code (`code` 0: none here; else the
+/// code and one).
+#[derive(Clone, Copy, Default)]
+struct Short {
+    bytes: [u64; 2],
+    len: u8,
+    code: u16,
+}
+
+/// Up to eight bytes of `text` from `at`, as a number.
+#[inline]
+fn word(text: &[u8], at: usize, n: usize) -> u64 {
+    match text.get(at..at + 8) {
+        Some(w) if n >= 8 => u64::from_le_bytes(w.try_into().unwrap()),
+        Some(w) => u64::from_le_bytes(w.try_into().unwrap()) & ((1u64 << (8 * n)) - 1),
+        None => {
+            let mut w = [0u8; 8];
+            w[..n].copy_from_slice(&text[at..at + n]);
+            u64::from_le_bytes(w)
+        }
+    }
+}
+
+impl Coding {
+    fn new() -> Self {
+        Coding { short: Box::new([Short::default(); SHORTS]), long: Default::default(), values: vec![] }
+    }
+
+    /// The code of the value `text[at..at + len]`, a new one if it has
+    /// none: None where there are no more to give.
+    #[inline]
+    fn code(&mut self, text: &str, at: usize, len: usize) -> Option<u8> {
+        if len > 16 {
+            let v = &text[at..at + len];
+            return match self.long.get(v) {
+                Some(&code) => Some(code),
+                None if self.values.len() == DICT_VALUES => None,
+                None => {
+                    self.long.insert(v.to_string(), self.values.len() as u8);
+                    self.values.push(v.to_string());
+                    Some(self.values.len() as u8 - 1)
+                }
+            };
+        }
+        let b = text.as_bytes();
+        let bytes = [word(b, at, len.min(8)), if len > 8 { word(b, at + 8, len - 8) } else { 0 }];
+        // (the top bits of the product: every byte of the value has a say in them)
+        let mixed = (bytes[0] ^ bytes[1].rotate_left(29) ^ len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut i = ((mixed ^ (mixed >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> (64 - SHORTS.trailing_zeros())) as usize;
+        loop {
+            let s = &mut self.short[i];
+            if s.code == 0 {
+                if self.values.len() == DICT_VALUES {
+                    return None;
+                }
+                *s = Short { bytes, len: len as u8, code: self.values.len() as u16 + 1 };
+                self.values.push(text[at..at + len].to_string());
+                return Some(self.values.len() as u8 - 1);
+            }
+            if s.bytes == bytes && s.len == len as u8 {
+                return Some((s.code - 1) as u8);
+            }
+            i = (i + 1) % SHORTS;
+        }
+    }
 }
 
 /// One parsed chunk, built off the main thread and appended in order.
@@ -408,7 +502,128 @@ impl Table {
             suspects: Vec::new(),
             checks: crate::ingest::TABLE_CHECKS,
             after_blank: false,
+            dicts: Default::default(),
         }
+    }
+
+    /// The values of column `col` and which of them each row has, where
+    /// it has no more than a byte can tell apart.  Made here if it is not
+    /// yet, which reads the column once; rows that have come since it was
+    /// made are added to it.
+    pub fn dict(&self, lines: &Lines, col: usize) -> Option<std::sync::Arc<Dict>> {
+        use std::sync::Arc;
+        let rows = self.rows();
+        let mut held = self.dicts.lock().unwrap_or_else(|e| e.into_inner());
+        match held.get(&col) {
+            Some(None) => return None,
+            Some(Some(d)) if d.codes.len() == rows => return Some(d.clone()),
+            _ => {}
+        }
+        let old = held.remove(&col).flatten().map(Arc::unwrap_or_clone);
+        let added_to = old.is_some();
+        let mut made = self.code_column(lines, col, old.unwrap_or_default());
+        if made.is_none() && added_to {
+            // too many with the values of rows that are gone: of the rows there are, then
+            made = self.code_column(lines, col, Dict::default());
+        }
+        let made = made.map(Arc::new);
+        held.insert(col, made.clone());
+        made
+    }
+
+    /// The [`Dict`] of column `col` if it is made and has every row.
+    pub fn dict_made(&self, col: usize) -> Option<std::sync::Arc<Dict>> {
+        let held = self.dicts.lock().unwrap_or_else(|e| e.into_inner());
+        held.get(&col)?.as_ref().filter(|d| d.codes.len() == self.rows()).cloned()
+    }
+
+    /// Add the rows `dict` does not have to it: None where the column has
+    /// more values than it holds.
+    fn code_column(&self, lines: &Lines, col: usize, dict: Dict) -> Option<Dict> {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        const CHUNK: usize = 65_536;
+        let Dict { mut values, mut codes } = dict;
+        let (from, rows, width) = (codes.len(), self.rows(), self.width);
+        // 1. each chunk of rows finds its own values
+        let full = AtomicBool::new(false);
+        let code = |k: usize| {
+            if full.load(Relaxed) {
+                return None;
+            }
+            let span = from + k * CHUNK..(from + (k + 1) * CHUNK).min(rows);
+            let mut coding = Coding::new();
+            let mut out = Vec::with_capacity(span.len());
+            for row in span {
+                let r = self.cells[row * width + col];
+                let code = if r.start & POOL != 0 {
+                    let s = self.pool[(r.start & !POOL) as usize].as_str();
+                    coding.code(s, 0, s.len())
+                } else {
+                    coding.code(lines.get(self.row_line[row] as usize), r.start as usize, r.len as usize)
+                };
+                let Some(code) = code else {
+                    full.store(true, Relaxed);
+                    return None;
+                };
+                out.push(code);
+            }
+            Some((coding.values, out))
+        };
+        let chunks = (rows - from).div_ceil(CHUNK);
+        let found: Vec<Option<(Vec<String>, Vec<u8>)>> = if chunks > 1 { (0..chunks).into_par_iter().map(code).collect() } else { (0..chunks).map(code).collect() };
+        // 2. the values of each chunk take their places among the others
+        let mut code_of: ahash::AHashMap<String, u8> = values.iter().enumerate().map(|(i, v)| (v.clone(), i as u8)).collect();
+        let mut parts = Vec::with_capacity(found.len());
+        for f in found {
+            let (of_chunk, out) = f?;
+            let mut to = Vec::with_capacity(of_chunk.len());
+            for v in of_chunk {
+                to.push(match code_of.get(&v) {
+                    Some(&code) => code,
+                    None if values.len() == DICT_VALUES => return None,
+                    None => {
+                        code_of.insert(v.clone(), values.len() as u8);
+                        values.push(v);
+                        values.len() as u8 - 1
+                    }
+                });
+            }
+            parts.push((to, out));
+        }
+        // 3. and the rows get the codes of those places
+        let recode = |(to, out): &mut (Vec<u8>, Vec<u8>)| out.iter_mut().for_each(|code| *code = to[*code as usize]);
+        if parts.len() > 1 {
+            parts.par_iter_mut().for_each(recode);
+        } else {
+            parts.iter_mut().for_each(recode);
+        }
+        match from {
+            0 => codes.reserve_exact(rows),
+            // (added to as a stream comes: not moved for each batch)
+            _ => codes.reserve(rows - from),
+        }
+        for (_, out) in &parts {
+            codes.extend_from_slice(out);
+        }
+        Some(Dict { values, codes })
+    }
+
+    /// Rows `rows` are gone: the dictionaries made lose them too.  A
+    /// column that had too many values is asked again when it is wanted.
+    fn dicts_drop(&mut self, rows: std::ops::Range<usize>) {
+        let held = self.dicts.get_mut().unwrap_or_else(|e| e.into_inner());
+        held.retain(|_, d| match d {
+            Some(d) if d.codes.len() >= rows.end => {
+                std::sync::Arc::make_mut(d).codes.drain(rows.clone());
+                true
+            }
+            Some(d) if d.codes.len() > rows.start => {
+                std::sync::Arc::make_mut(d).codes.truncate(rows.start);
+                true
+            }
+            Some(_) => true,
+            None => false,
+        });
     }
 
     /// Add lines that arrived since the last call to the plan.
@@ -525,6 +740,7 @@ impl Table {
 
     /// Forget what was parsed (the plan stays): for a new splitter.
     pub fn reset(&mut self) {
+        self.dicts.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
         self.cells.clear();
         self.row_line.clear();
         self.pool.clear();
@@ -540,6 +756,7 @@ impl Table {
     /// line after it is a row.
     pub fn end_at(&mut self, line: u32) {
         let rows = self.row_line.partition_point(|&l| l < line);
+        self.dicts_drop(rows..self.row_line.len());
         self.row_line.truncate(rows);
         self.cells.truncate(rows * self.width);
         self.rejected.retain(|&(l, _)| l < line);
@@ -579,6 +796,7 @@ impl Table {
                 }
             }
         }
+        self.dicts_drop(r0..r1);
         self.cells.drain(r0 * w..r1 * w);
         self.row_line.drain(r0..r1);
         for l in &mut self.row_line[r0..] {
@@ -610,6 +828,8 @@ impl Table {
         slim(&mut self.cells);
         slim(&mut self.row_line);
         slim(&mut self.plan);
+        let held = self.dicts.get_mut().unwrap_or_else(|e| e.into_inner());
+        held.values_mut().flatten().for_each(|d| slim(&mut std::sync::Arc::make_mut(d).codes));
     }
 
     /// Give back the room that rows taken out have left.
@@ -618,6 +838,8 @@ impl Table {
         anew(&mut self.row_line);
         anew(&mut self.plan);
         anew(&mut self.pool);
+        let held = self.dicts.get_mut().unwrap_or_else(|e| e.into_inner());
+        held.values_mut().flatten().for_each(|d| anew(&mut std::sync::Arc::make_mut(d).codes));
     }
 
     /// Take room for the rows of `n` lines, going by those of the `lines`
@@ -651,7 +873,7 @@ impl Table {
         let step = (self.pool.len() / 1024).max(1);
         let (n, bytes) = self.pool.iter().step_by(step).fold((0usize, 0usize), |(n, b), s| (n + 1, b + s.len()));
         let pooled = if n == 0 { 0 } else { self.pool.len() * 24 + bytes * self.pool.len() / n };
-        self.cells.len() * 8 + (self.row_line.len() + self.plan.len()) * 4 + self.rejected.len() * 24 + pooled
+        self.cells.len() * 8 + (self.row_line.len() + self.plan.len()) * 4 + self.rejected.len() * 24 + pooled + self.coded().0
     }
 
     /// The memory the table takes, the lines apart.
@@ -661,6 +883,13 @@ impl Table {
             + self.rejected.capacity() * 24
             + self.pool.capacity() * 24
             + self.pool.iter().map(|s| s.capacity()).sum::<usize>()
+            + self.coded().1
+    }
+
+    /// The memory the dictionaries made fill, and take.
+    fn coded(&self) -> (usize, usize) {
+        let held = self.dicts.lock().unwrap_or_else(|e| e.into_inner());
+        held.values().flatten().fold((0, 0), |(len, cap), d| (len + d.codes.len(), cap + d.codes.capacity()))
     }
 }
 
