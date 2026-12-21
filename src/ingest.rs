@@ -351,10 +351,11 @@ pub fn setup(
                     if let Ok(d) = Delimiter::regex(&pattern) {
                         sp = Splitter::new(d);
                         if !crate::app::demo() {
-                            notes.info.push(format!(
-                                "Detected log format: {}",
-                                name.as_deref().unwrap_or("Auto-detected (press P to save it)")
-                            ));
+                            notes.info.push(match &name {
+                                Some(name) => format!("Detected log format: {name}"),
+                                // `P` lists it as the current one, where Enter names and saves it
+                                None => "Columns guessed from the lines — press P to choose a format, or to name and save this one".into(),
+                            });
                         }
                         p.name = name;
                     }

@@ -1,7 +1,8 @@
 //! What container tools put in front of each log line, such as the pod and
 //! container from `stern`.  For `P`: each wrapper that fits the lines is a
 //! format of its own, and so is each pair of a wrapper and a format that
-//! fits what is behind it.
+//! fits what is behind it.  A file or stream that opens with such lines is
+//! read by the best of them ([`on_load`]).
 
 use std::sync::LazyLock;
 
@@ -93,6 +94,25 @@ fn around(w: &Wrapper, inner: &LogFormat) -> Option<LogFormat> {
 /// that matches what is behind them, with a confidence from 0 to 1.
 /// `kind(format, saved)` is how far a match of that format can be trusted.
 pub fn candidates(lines: &[&str], saved: &[LogFormat], kind: impl Fn(&LogFormat, bool) -> f64) -> Vec<(LogFormat, f64)> {
+    rated(lines, saved, kind).into_iter().map(|(f, conf, _)| (f, conf)).collect()
+}
+
+/// As sure as a wrapper has to be for lines to be read by it unasked.
+const ON_LOAD: f64 = 0.6;
+
+/// The format to open these lines with, if they come from one of the tools:
+/// the one `P` would list first of those whose lines carry the tool's sign.
+/// Two words in front of a line are not enough to go by.
+pub fn on_load(lines: &[&str], saved: &[LogFormat], kind: impl Fn(&LogFormat, bool) -> f64) -> Option<LogFormat> {
+    rated(lines, saved, kind)
+        .into_iter()
+        .filter(|(_, conf, signed)| *signed && *conf >= ON_LOAD)
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(a.0.group_count().cmp(&b.0.group_count())))
+        .map(|(f, ..)| f)
+}
+
+/// [`candidates`], and whether the lines carry the wrapper's sign.
+fn rated(lines: &[&str], saved: &[LogFormat], kind: impl Fn(&LogFormat, bool) -> f64) -> Vec<(LogFormat, f64, bool)> {
     let lines: Vec<&str> = lines.iter().copied().filter(|l| !py_strip(l).is_empty()).collect();
     let formats: Vec<_> = saved
         .iter()
@@ -109,13 +129,13 @@ pub fn candidates(lines: &[&str], saved: &[LogFormat], kind: impl Fn(&LogFormat,
         let share = |k: usize| k as f64 / lines.len() as f64;
         let signed = lines.iter().filter(|l| w.sign.is_match(l)).count() * 2 >= behind.len();
         let alone = LogFormat::new(&w.name, &format!("{}(?P<message>.*)", w.head), 0.0);
-        out.extend(alone.map(|f| (f, share(behind.len()) * if signed { 0.85 } else { 0.1 })));
+        out.extend(alone.map(|f| (f, share(behind.len()) * if signed { 0.85 } else { 0.1 }, signed)));
         for &(f, kind, unwrapped) in &formats {
             let fits = share(behind.iter().filter(|m| f.is_match(m)).count());
             // a format that matches the whole lines as well is too broad for
             // the match behind the wrapper to mean anything
             if fits > unwrapped {
-                out.extend(around(w, f).map(|c| (c, fits * kind * if signed { 1.0 } else { 0.7 })));
+                out.extend(around(w, f).map(|c| (c, fits * kind * if signed { 1.0 } else { 0.7 }, signed)));
             }
         }
     }

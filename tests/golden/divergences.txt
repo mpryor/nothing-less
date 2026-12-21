@@ -56,7 +56,7 @@ nginx_err: as apache
 syslog: as apache
 pylogs: as apache
 logfmt: as apache: the format is one inferred from the lines
-applog: as apache: the format is one inferred from the lines, which are split at `~` and not at spaces: the columns are poor, and they are the ones the TUI shows
+applog: as apache: the format is one inferred from the lines, which are split at `~` and not at spaces: the columns are poor, and they are the ones the TUI shows. Columns it cannot name are `field1`, `field2`, where Python had `field_` and a hash of the shape of the words
 spring: as apache: the lines of the stack trace do not match the format and are left out, as in the TUI
 spring_early: as spring
 ex_history: the list of commands has `set max-lines`, `set max-memory` and `set at-limit` (which names `disconnect` too) after `set keymap`; the eight shown are the last eight

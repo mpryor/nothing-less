@@ -1,4 +1,4 @@
-field_6792,field_627,message
+field1,field2,message
 web-01~2026-03-18,08:01:12~INFO~server,started on port 8080
 web-01~2026-03-18,08:01:13~INFO~connected,to database postgres://db:5432/app
 web-01~2026-03-18,08:01:14~INFO~loading,configuration from /etc/app/config.yaml
