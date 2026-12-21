@@ -16,7 +16,7 @@ Jan 12 06:26:11   host2   kernel           [12345.678] eth0 link up
 │ 50%  raw                                                                                                                                 │
 │  0%  HAProxy HTTPS (host, client_ip, client_port, timestamp, frontend +22)                                                               │
 │  0%  HAProxy HTTP (host, client_ip, client_port, timestamp, frontend +18)                                                                │
-│  0%  HAProxy TCP (host, client_ip, client_port, timestamp, frontend +9)                                                                  │
+│  0%  HAProxy (host, client_ip, client_port, timestamp, frontend +18)                                                                     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎
 ▊  Choose a log format or delimiter                                                                                                        ▎

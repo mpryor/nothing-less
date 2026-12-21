@@ -9,9 +9,9 @@ col1             col2                         col3      col4          col5      
 10.0.1.5:33005   [06/Feb/2009:12:14:05.655]   http-in   static/srv2   10/0/30/35/75    200      2755     -      -      ----    1/1/1/1/0
                                                                                                           ▌
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ 71%  space                                                                                                                             ▄▄│
+│ 71%  space                                                                                                                             ▃▃│
 │ 58%  :                                                                                                                                   │
-│ 20%  raw                                                                                                                               ▄▄│
+│ 20%  raw                                                                                                                               ▃▃│
 │ 12%  csv                                                                                                                                 │
 │  0%  HAProxy HTTPS (host, client_ip, client_port, timestamp, frontend +22)                                                               │
 │  0%  HAProxy TCP (host, client_ip, client_port, timestamp, frontend +9)                                                                  │

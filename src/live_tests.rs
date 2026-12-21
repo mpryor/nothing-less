@@ -356,7 +356,7 @@ mod streaming {
         key(&mut l, "$");
         key(&mut l, "d");
         let (formats, matching) = crate::layout::column_formats(&l.app);
-        assert_eq!((formats[0].0.as_str(), matching), ("HAProxy HTTP", 1));
+        assert_eq!((formats[0].0.as_str(), matching), ("HAProxy HTTP", 2), "and \"HAProxy\", which reads TCP lines too");
         for c in "haproxy http".chars() {
             key(&mut l, if c == ' ' { "space".to_string() } else { c.to_string() }.as_str());
         }
@@ -761,6 +761,34 @@ mod streaming {
         // l goes by columns
         press(&mut l, "l");
         assert_eq!(l.tab(0).col, 2);
+    }
+
+    /// In a grouped view the first column is pinned, and 0 still scrolls back to it.
+    #[test]
+    fn zero_scrolls_back_past_pinned_keys() {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 24)).unwrap();
+        let mut draw = |l: &mut Live| {
+            l.app.ensure_widths();
+            term.draw(|f| crate::ui::draw(f, &mut l.app)).unwrap();
+            term.backend().to_string()
+        };
+        let wide = "x".repeat(30);
+        let mut l = live(&["-d", ","]);
+        l.feed(&["k,a,b,c,last".to_string(), format!("1,{wide},{wide},{wide},z"), format!("2,{wide},{wide},{wide},z")]);
+        draw(&mut l);
+        press(&mut l, "U");
+        // the other columns shown, as the user can
+        for c in l.app.cur_tab_mut().unwrap().buf.as_mut().unwrap().columns.iter_mut() {
+            c.hidden = false;
+        }
+        draw(&mut l);
+        press(&mut l, "$");
+        let s = draw(&mut l);
+        assert!(l.app.cur_tab().unwrap().scroll_x > 0, "{s}");
+        press(&mut l, "0");
+        let s = draw(&mut l);
+        assert_eq!(l.app.cur_tab().unwrap().scroll_x, 0, "{s}");
+        assert!(s.contains(" a "), "{s}");
     }
 
     /// Keys the prompt or list has no use for, and the mouse, scroll a preview.
