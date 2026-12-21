@@ -2,18 +2,20 @@
 
 nless 1.x was written in Python, on top of [Textual](https://textual.textualize.io/). nless 2.0 is the same program rewritten in Rust, with the same features and the same keys. On a CSV file with a million rows, this is the difference:
 
-| On 1,000,000 rows (83 MB) | Python 1.18 | Rust 2.0 | Speedup |
+| On 1,000,000 rows (83 MB) | Python 1.18 | Rust 2.0.2 | Speedup |
 |---|---:|---:|---:|
 | First rows on screen | 677 ms | 19 ms | 36× |
-| Every row loaded | 4,647 ms | 70 ms | 66× |
-| Sort by a text column | 7,375 ms | 548 ms | 13× |
-| Sort by a number column | 5,795 ms | 112 ms | 52× |
-| Search every cell for `name0012` | 10,464 ms | 17 ms | 620× |
-| Filter a column by `^err` | 5,813 ms | 267 ms | 22× |
-| Group the 250,000 filtered rows by a column | 3,072 ms | 24 ms | 128× |
+| Every row loaded | 4,647 ms | 49 ms | 95× |
+| Sort by a text column | 7,375 ms | 46 ms | 160× |
+| Sort by a number column | 5,795 ms | 28 ms | 210× |
+| Search every cell for `name0012` | 10,464 ms | 12 ms | 870× |
+| Filter a column by `^err` | 5,813 ms | 21 ms | 280× |
+| Group the 250,000 filtered rows by a column | 3,072 ms | 2.3 ms | 1,300× |
 | `nless --version` | 271 ms | 1.4 ms | 190× |
 
-"Rust is faster than Python" doesn't explain a table like that. The speedups run from 13× to 620×, and Python's own building blocks (`str.split`, `sorted`, `re`) are written in C and are not slow.
+The Rust column is version 2.0.2. The first Rust release, 2.0.0, was already most of the way there: it loaded the file in 70 ms and sorted it by a text column in 548 ms. [What changed after 2.0.0](#what-changed-after-200) covers the rest.
+
+"Rust is faster than Python" doesn't explain a table like that. The speedups run from 36× to 1,300×, and Python's own building blocks (`str.split`, `sorted`, `re`) are written in C and are not slow.
 
 This post takes the gain apart. Three changes account for most of it, and they get most of the space. Each one comes with a few lines of Python and a few lines of Rust that do the same job, timed on the same machine, so you can see what it is worth by itself. All of the code is in [`scripts/rewrite-bench`](https://github.com/mpryor/nothing-less/tree/main/scripts/rewrite-bench), and the [last section](#run-it-yourself) shows how to run it.
 
@@ -43,7 +45,7 @@ This post takes the gain apart. Three changes account for most of it, and they g
 Three things mattered less than expected:
 
 - **Python's C code was not the slow part.** `str.split`, `sorted` and `re` hold their own. Rust splitting the file into a string per cell, the way Python does, takes 371 ms. Python takes 340 ms once its garbage collector is out of the way.
-- **Threads were not the main gain.** On a single core the Rust version is already 5 to 120 times faster than 1.x. Eight cores add another 1.3× to 5×.
+- **Threads were not the main gain.** On a single core the Rust version is already 40 to 390 times faster than 1.x. Eight cores add another 2× to 5×.
 - **SIMD only paid the second time.** Asking for one comma at a time gained nothing. Reading 32 bytes at a time found commas 4× faster, and even then a layout change made alongside it gained more.
 
 Everything else (the garbage collector, the allocator, the cores, sort keys, SIMD, parsers for regex and JSON lines, startup) is under [Smaller gains](#smaller-gains).
@@ -271,7 +273,7 @@ pub fn matching_rows_text(text: &str, cells: &[Cell], re: &regex::Regex) -> Vec<
 
 With cells of nine characters, the search algorithm hardly matters. What costs is making a call for each cell: 8 million calls cost Python 612 ms and Rust 86 ms. One pass over the text makes a call for each hit instead, and the [`regex`](https://github.com/rust-lang/regex) crate uses SIMD of its own to find a fixed string.
 
-In the app, the search for `name0012` went from 106 ms to 17 ms. This only works when the pattern is plain text. A real regex is still tried on each cell.
+When this went into the app, the search for `name0012` went from 106 ms to 17 ms. This only works when the pattern is plain text. A real regex is still tried on each cell.
 
 ## 3. Only the work that changed
 
@@ -369,7 +371,8 @@ Each version was given 300,000 rows, then 200,000 more over four seconds, which 
 |---|---|
 | Python 1.18, plain view | All 200,000 lines were shown 7.1 s after the first was sent |
 | Python 1.18, view sorted by amount | All shown after 111.6 s |
-| Rust 2.0, with a sorted, a filtered and a grouped view open | Kept up, using 0.20 s of work for each second of input. The slowest batch of 5,000 lines took 82 ms |
+| Rust 2.0.0, with a sorted, a filtered and a grouped view open | Kept up, using 0.20 s of work for each second of input. The slowest batch of 5,000 lines took 82 ms |
+| Rust 2.0.2, with the same three views open | Kept up, using 0.03 s of work for each second of input. The slowest batch took 9 ms |
 
 This is a gain from design more than from the language. But it was the language that made the cheap path cheap enough to be worth writing.
 
@@ -379,9 +382,9 @@ The remaining changes each help one part of the program. They are measured below
 
 | What changed | What it bought |
 |---|---|
-| [No garbage collector, and a faster allocator](#no-garbage-collector-and-a-faster-allocator) | The collector was 63% of Python's split. The allocator nearly halves a text sort |
-| [Every core is used](#all-the-cores) | 1.3× to 5×, depending on the action |
-| [Sort keys are plain numbers](#sort-keys-without-objects) | Keys are made 5× faster. The sort itself only gains from threads |
+| [No garbage collector, and a faster allocator](#no-garbage-collector-and-a-faster-allocator) | The collector was 63% of Python's split. The allocator takes a fifth off the load |
+| [Every core is used](#all-the-cores) | 2× to 5×, depending on the action |
+| [Sort keys are plain numbers](#sort-keys-without-objects) | Keys are made 5× faster. With each key beside its row number, the sort is 4× faster on one core |
 | [Delimiters are found 32 bytes at a time](#simd-a-block-at-a-time) | Commas are found 4× faster. With the layout changes around it, the load time halved |
 | [Regex and JSON lines get their own parsers](#parsers-for-regex-and-json-lines) | Those lines are split about 9× faster |
 | [There is no interpreter to start](#no-interpreter-to-start) | 271 ms of startup becomes 1.4 ms |
@@ -412,21 +415,24 @@ Freeing is the same story. Dropping the Python table takes 106 ms, because nine 
 
 #### The allocator
 
-Not everything in nless is a position. A sort by a text column makes a small list for each row (the name cut into text and number parts, so that `name2` sorts before `name10`), and it does this on every core at once. That is the kind of work where the allocator matters, and swapping it for [mimalloc](https://github.com/microsoft/mimalloc) is two lines:
+Not everything in nless is a position. The reader hands over blocks of text, the table grows as they arrive, and every view makes lists of row numbers and keys, often on every core at once. Swapping the allocator for [mimalloc](https://github.com/microsoft/mimalloc) is two lines:
 
 ```rust
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 ```
 
-| nless 2.0 on 1,000,000 rows | System allocator | mimalloc |
+| nless 2.0.2 on 1,000,000 rows | System allocator | mimalloc |
 |---|---:|---:|
-| Sort by a text column | 996 ms | 548 ms |
-| Sort by a number column | 181 ms | 112 ms |
-| Every row loaded | 75 ms | 70 ms |
-| Search | 17 ms | 17 ms |
+| First rows on screen | 29 ms | 19 ms |
+| Every row loaded | 62 ms | 49 ms |
+| Sort by a text column | 49 ms | 46 ms |
+| Sort by a number column | 30 ms | 28 ms |
+| Search | 13 ms | 12 ms |
 
-It nearly halves the action that allocates the most, and does nothing for the search, which allocates almost nothing.
+It takes a third off the wait for the first rows and a fifth off the load. It does little for the rest, because the rest now allocates little.
+
+That was not always so. In 2.0.0 a sort by a text column made a small list for each row (the name cut into text and number parts, so that `name2` sorts before `name10`), on every core at once. mimalloc took that sort from 996 ms to 548 ms. The better fix was to stop making the lists, which took it to 46 ms. A faster allocator helps code that allocates a lot, and so does allocating less.
 
 ### All the cores
 
@@ -478,14 +484,14 @@ Eight cores do not give 8×, though. This is the whole app, on one thread and on
 
 | Action | Python 1.18 | Rust, 1 thread | Rust, 8 threads |
 |---|---:|---:|---:|
-| Load | 4,647 ms | 113 ms | 70 ms |
-| Sort by text | 7,375 ms | 1,567 ms | 548 ms |
-| Sort by number | 5,795 ms | 421 ms | 112 ms |
-| Search | 10,464 ms | 85 ms | 17 ms |
-| Filter | 5,813 ms | 347 ms | 267 ms |
-| Group | 3,072 ms | 61 ms | 24 ms |
+| Load | 4,647 ms | 98 ms | 49 ms |
+| Sort by text | 7,375 ms | 178 ms | 46 ms |
+| Sort by number | 5,795 ms | 102 ms | 28 ms |
+| Search | 10,464 ms | 59 ms | 12 ms |
+| Filter | 5,813 ms | 59 ms | 21 ms |
+| Group | 3,072 ms | 7.9 ms | 2.3 ms |
 
-The cores give between 1.3× (the filter) and 5× (the search). The middle column is the more telling one: on a single core, the Rust version is already 5 to 120 times faster than the Python one. Threads help, but most of the gain was there without them.
+The cores give between 2× (the load) and 5× (the search). The middle column is the more telling one: on a single core, the Rust version is already 40 to 390 times faster than the Python one. Threads help, but most of the gain was there without them.
 
 ### Sort keys without objects
 
@@ -514,12 +520,37 @@ pub fn sort_rows(keys: &[f64], par: bool) -> Vec<u32> {
 | Sort 1,000,000 rows by amount | Make the keys | Sort the row numbers |
 |---|---:|---:|
 | Python | 102 ms | 208 ms |
-| Rust, 1 thread | 20 ms | 167 ms |
-| Rust, 8 threads | 4.4 ms | 28 ms |
+| Rust, 1 thread | 20 ms | 160 ms |
+| Rust, 8 threads | 4.4 ms | 23 ms |
 
-On one thread, Rust's sort is barely faster than Python's. `sorted` is C, and it has a fast path for a list of floats. The gains are elsewhere: making the keys without an object for each one is 5× faster, and using every core makes the sort 6× faster. In Rust that last step means writing `par_sort_by` where you had `sort_by`.
+On one thread, Rust's sort is barely faster than Python's. `sorted` is C, and it has a fast path for a list of floats. The gains are elsewhere: making the keys without an object for each one is 5× faster, and using every core makes the sort 7× faster. In Rust that last step means writing `par_sort_by` where you had `sort_by`.
 
 If this snippet takes 310 ms in Python, why did the same sort take 5.8 s in the 1.x app? Because of the pipeline in [section 3](#3-only-the-work-that-changed): a general key function called once per cell, and every row put back into display order afterwards.
+
+#### A key beside each row number
+
+That sort still has a slow step in it. Every comparison is handed two row numbers and looks up `keys[a]` and `keys[b]`, which are somewhere else in memory. It is the string-per-cell loop of [section 1](#1-compiled-loops) again, in a smaller form.
+
+2.0.2 sorts pairs instead: a key, and next to it the row number it belongs to. A comparison reads the two pairs it was handed and nothing else.
+
+```rust
+pub fn sort_pairs(keys: &[f64], par: bool) -> Vec<u32> {
+    // a u64 that orders as `total_cmp` orders the floats
+    let bits = |k: f64| if k.to_bits() >> 63 == 0 { k.to_bits() | 1 << 63 } else { !k.to_bits() };
+    let mut pairs: Vec<(u64, u32)> = keys.iter().enumerate().map(|(row, k)| (bits(*k), row as u32)).collect();
+    if par { pairs.par_sort_unstable() } else { pairs.sort_unstable() }
+    pairs.into_iter().map(|(_, row)| row).collect()
+}
+```
+
+| Sort 1,000,000 row numbers by amount | 1 thread | 8 threads |
+|---|---:|---:|
+| Looking up each key | 160 ms | 23 ms |
+| As (key, row number) pairs | 37 ms | 12 ms |
+
+The order that comes out is the same, and the benchmark checks that it is.
+
+Text columns get the same treatment in the app ([`src/sortkeys.rs`](https://github.com/mpryor/nothing-less/blob/main/src/sortkeys.rs)). Each name is written once as bytes that compare the way `name2` and `name10` should, and eight of those bytes sit beside the row number. Most comparisons end there. Only a tie in the eight bytes goes on to read the rest of the key.
 
 ### SIMD, a block at a time
 
@@ -635,7 +666,7 @@ A key with an escape in it, a repeated key, `\u` in a string, `NaN`, and anythin
 | JSON, eight plain values | 1,673 ms | 171 ms |
 | JSON with a list and an escaped string | 2,312 ms | 395 ms |
 
-The ratios are about the same on eight threads. In the app, a file of a million JSON lines loads in 151 ms where it took 438 ms, and a Spring Boot log of a million lines loads in 95 ms where it took 425 ms. (`--no-tui` does not use these fast paths yet.)
+The ratios are about the same on eight threads. In the app, a file of a million JSON lines loads in 70 ms, and in 360 ms with the fast path switched off. A Spring Boot log of a million lines loads in 66 ms, and in 363 ms without. (`--no-tui` does not use these fast paths yet.)
 
 How do you trust a hand-written parser? Each one is tested against its library on random input: 400 random patterns and every built-in log format against `fancy-regex`, and 60,000 random lines against `serde_json`. Both sides have to produce the same cells. Neither file has any `unsafe` in it.
 
@@ -650,6 +681,37 @@ How do you trust a hand-written parser? Each one is tested against its library o
 
 Before the Python version reads a byte, it imports about 600 modules. A pager is run at the end of a pipe many times a day, mostly on small inputs, and there this fixed cost is the entire wait.
 
+## What changed after 2.0.0
+
+Everything above was in 2.0.0, the first Rust release. Version 2.0.2 went back over the steps that were still slow. None of it is a new idea. Each change is one of the three at the top of this post, applied to a place that had been missed.
+
+| On 1,000,000 rows | 2.0.0 | 2.0.2 |
+|---|---:|---:|
+| Every row loaded | 70 ms | 49 ms |
+| Sort by a text column | 548 ms | 46 ms |
+| Sort by a number column | 112 ms | 28 ms |
+| Search | 17 ms | 12 ms |
+| Filter a column by `^err` | 267 ms | 21 ms |
+| Group the 250,000 filtered rows | 24 ms | 2.3 ms |
+| A stream of 50,000 lines a second: work for each second of input | 0.20 s | 0.03 s |
+| `--no-tui`, every row | 0.56 s | 0.10 s |
+
+**Sort keys stopped being objects.** In 2.0.0 a sort key was an enum, and the key of a text column held a list of its text and number parts. A comparison followed two pointers and then branched on what kind of key it had found. Keys are now a `u64` for a number and plain bytes for text, sorted [beside their row numbers](#a-key-beside-each-row-number). This is section 2 again: the layout, not the algorithm.
+
+**A filter stopped sharing its regex.** The threads of a filter all matched with one `Regex`. A `Regex` keeps scratch memory inside it, and when several threads use the same one, every thread but the first takes a lock to borrow some. That is why the filter gained only 1.3× from eight cores in 2.0.0. Each thread now has a copy of its own. That, and counting the values the filter prompt offers on every core, took the filter from 267 ms to 48 ms. Reading the cells in the order of the table and the dictionary below took it to 21 ms.
+
+**A column of few values gets a dictionary.** A status column holds four different values in a million rows. The first time a large view filters or groups by a column with at most 256 values, nless stores those values once, and one byte for each row to say which it has. A regex filter then tests each value once, not each row, and a group-by compares bytes. In the table at the top, the filter builds the dictionary and the group after it finds it ready, which is how grouping 250,000 rows takes 2.3 ms. Nothing is built at load time, because doing it for every column cost a tenth of the load.
+
+**Groups are found by hash, on every core.** A group-by used to keep every key as a string in one map, filled by one thread. Now the key cells of a row are hashed to 64 bits, the hash picks one of 64 maps, and the maps are filled in parallel. No key is stored. Two keys with the same hash are told apart by comparing against the cells of a row already in the group. Grouping the million rows by name, into 632,000 groups, went from 237 ms to 65 ms.
+
+**Room for a file is made once.** The text of a file grew by doubling as it was read, and each doubling copied everything read so far. The size of a file is known before the first byte is read, so the room is now made once.
+
+**A batch of a stream touches only what it changes.** This is section 3, taken further. The merge shown there writes the whole sorted view out again for every batch. Now the old keys move up in place, and a grouped view takes out only the groups a batch changed and puts those back. A batch is a few thousand rows, so it is also sorted on the thread that has it: handing so little to eight threads cost more than the work.
+
+**Batch mode got the layout the app had.** `--no-tui` in 2.0.0 held a string for each line and each cell, and built the whole output before writing any of it. It now reads the file into one text, and splits, tests, sorts and writes a window of rows at a time, on every core. On a file of ten million rows and 15 columns, that is 1 s and 2 GB where it took over 12 s and 10.5 GB before.
+
+The output did not change. The tests under [What it cost](#what-it-cost) held every one of these to the old answers, along with a new one that runs a stream with and without dictionaries and compares every tab.
+
 ## What made little difference
 
 - **A faster hash function.** Rust's standard hash map uses a hash that is slow on purpose, to resist crafted keys. nless uses `ahash` in its place. Grouping a million rows by a column of 200 values takes 25 ms with the standard hash and 18 ms with `ahash`. Python's dictionaries are not far behind either: `Counter` does the same job in 103 ms.
@@ -657,7 +719,7 @@ Before the Python version reads a byte, it imports about 600 modules. A pager is
 
 ## What it cost
 
-**More code.** The Rust version is 40,700 lines, of which 10,200 are tests. The Python version was 24,700 lines, with 20,400 lines of tests beside it. Some of the extra code is there only to match Python. 1.x defined what a cell looks like in terms of `str.strip`, `csv.reader`, `json.dumps` and the way Python prints a float, and all of that had to be reproduced by hand in `src/pyfmt.rs`.
+**More code.** The Rust version is 49,200 lines, of which 13,000 are tests. The Python version was 24,700 lines, with 20,400 lines of tests beside it. Some of the extra code is there only to match Python. 1.x defined what a cell looks like in terms of `str.strip`, `csv.reader`, `json.dumps` and the way Python prints a float, and all of that had to be reproduced by hand in `src/pyfmt.rs`.
 
 **A lot of checking.** A rewrite that is faster and subtly different would be worse than no rewrite. Three sets of tests guard against that:
 
@@ -667,26 +729,28 @@ Before the Python version reads a byte, it imports about 600 modules. A pager is
 
 Each fast path (the SIMD scan, and the regex and JSON parsers) is tested against the general code it stands in for.
 
-**A little `unsafe`.** It is in two places. One is a pair of calls into libc (`getuid` and `kill`) for the control socket, and one line in a test. The other is `src/scan.rs`, the SIMD code, which reads 16 or 32 bytes at a time through a raw pointer. Each of those reads comes after a check that the whole block is inside the text. A test runs every SIMD routine against the plain byte loop on 16,000 short inputs and requires the same answer. Everything else in this post comes from code the compiler checks.
+**A little `unsafe`.** It is of three kinds. Most of it is calls into the system: libc for the control socket, for ending a child process, for waiting on input, and for asking how much memory and processor time have been used, plus one call that asks the allocator to hand memory back. One line in batch mode skips a second UTF-8 check on text that was already checked a piece at a time. The rest is `src/scan.rs`, the SIMD code, which reads 16 or 32 bytes at a time through a raw pointer. Each of those reads comes after a check that the whole block is inside the text. A test runs every SIMD routine against the plain byte loop on 16,000 short inputs and requires the same answer. Everything else in this post comes from code the compiler checks.
 
 ## How it was measured
 
-Everything ran on one machine: an Intel i7-9700K (8 cores), 15 GB of memory, Linux under WSL2, Python 3.13.6, and the release build of nless 2.0.
+Everything ran on one machine: an Intel i7-9700K (8 cores), 15 GB of memory, Linux under WSL2, Python 3.13.6, and the release build of nless 2.0.2.
 
 - **The file** has a million rows of eight columns: a row number, a name, a department, a city, an amount, a date, a status and a note. `scripts/rewrite-bench/gen.py` writes it.
 - **The app timings** were taken inside the app, with no terminal attached. The Rust figures come from its own speed test (`src/perf_tests.rs`), which sends key presses to the app. The Python figures come from `py_app.py`, which runs the same steps through Textual's test pilot and waits for each result to appear.
-- **Each app figure** is the best of two runs for Python, and of three or more for Rust. They barely moved between runs, with two exceptions on the Rust side: the first rows appeared after anything from 13 to 23 ms (19 is typical), and one load in eight took 160 ms where the others took 70 to 79.
+- **Each app figure** is the best of two runs for Python, and of three or more for Rust. They barely moved between runs. Over twelve loads of the Rust version, the first rows appeared after 18 to 20 ms and the last after 48 to 53 ms.
 - **The snippet timings** are the best of three to nine runs. The memory figures come from running one part by itself, because a part that runs after another is given memory the earlier one freed.
 - **Drawing** is not in any of these numbers. Neither version draws rows that are off screen.
 
 The gap is there without the interface, too. This is `--no-tui`, which reads the file and writes the result to another file:
 
-| `nless --no-tui` on the same file | Python 1.18 | Rust 2.0 |
+| `nless --no-tui` on the same file | Python 1.18 | Rust 2.0.2 |
 |---|---:|---:|
-| Every row | 7.6 s | 0.56 s |
-| Sorted by amount | 11.0 s | 1.24 s |
-| Rows with status `error` | 5.90 s | 0.42 s |
-| Grouped by department | 4.76 s | 0.36 s |
+| Every row | 7.6 s | 0.10 s |
+| Sorted by amount | 11.0 s | 0.17 s |
+| Rows with status `error` | 5.90 s | 0.07 s |
+| Grouped by department | 4.76 s | 0.07 s |
+
+In 2.0.0 the first two rows took 0.56 s and 1.24 s. Batch mode was [rewritten for 2.0.2](#what-changed-after-200).
 
 ## Run it yourself
 

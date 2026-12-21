@@ -213,6 +213,16 @@ pub fn sort_rows(keys: &[f64], par: bool) -> Vec<u32> {
     order
 }
 
+/// The same order, with each key beside its row: a comparison reads the
+/// two pairs it was handed and follows no index into `keys`.
+pub fn sort_pairs(keys: &[f64], par: bool) -> Vec<u32> {
+    // a u64 that orders as `total_cmp` orders the floats
+    let bits = |k: f64| if k.to_bits() >> 63 == 0 { k.to_bits() | 1 << 63 } else { !k.to_bits() };
+    let mut pairs: Vec<(u64, u32)> = keys.iter().enumerate().map(|(row, k)| (bits(*k), row as u32)).collect();
+    if par { pairs.par_sort_unstable() } else { pairs.sort_unstable() }
+    pairs.into_iter().map(|(_, row)| row).collect()
+}
+
 // ---- streaming: new rows into a sorted view
 pub fn merge_in(order: &[u32], keys: &[f64], new: &mut Vec<u32>) -> Vec<u32> {
     new.sort_by(|a, b| keys[*a as usize].total_cmp(&keys[*b as usize]));
@@ -406,6 +416,8 @@ pub fn run(alloc: &str) {
             let k = best(&format!("sort keys (parse amount), {t} threads"), 5, || keys(&text, &cells, 4, par));
             let o = best(&format!("sort row numbers by key, {t} threads"), 5, || sort_rows(&k, par));
             assert!(o.windows(2).all(|w| k[w[0] as usize] <= k[w[1] as usize]));
+            let p = best(&format!("sort (key, row number) pairs, {t} threads"), 5, || sort_pairs(&k, par));
+            assert_eq!(o, p);
         }
     }
     if on("merge") {
