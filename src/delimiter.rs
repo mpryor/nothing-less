@@ -201,10 +201,18 @@ pub fn split_double_space(line: &str, max_fields: usize) -> Vec<&str> {
 /// `split_csv_row`: strip, then plain split unless there is a quote.
 pub fn split_csv_row(line: &str) -> Vec<Cow<'_, str>> {
     let s = py_strip(line);
-    if !s.contains('"') {
-        return s.split(',').map(Cow::Borrowed).collect();
+    // one pass finds the commas, and stops at a quote
+    let mut cells = Vec::with_capacity(16);
+    let mut start = 0;
+    for i in memchr::memchr2_iter(b',', b'"', s.as_bytes()) {
+        if s.as_bytes()[i] == b'"' {
+            return crate::pyfmt::py_csv_row_cow(s);
+        }
+        cells.push(Cow::Borrowed(&s[start..i]));
+        start = i + 1;
     }
-    crate::pyfmt::py_csv_row_cow(s)
+    cells.push(Cow::Borrowed(&s[start..]));
+    cells
 }
 
 /// Character positions where columns start in space-aligned output.
@@ -340,7 +348,10 @@ impl Splitter {
             let inside = py_strip(line).strip_prefix(bar.as_str()).and_then(|t| t.strip_suffix(bar.as_str()));
             line = inside.unwrap_or(line);
         }
-        let raw: Vec<Cow<'a, str>> = match &self.delim {
+        // a cell is cut from its line: no tab in the one, none in the other
+        // (but for JSON, which writes a tab as \t)
+        let no_tab = !matches!(self.delim, Delimiter::Json) && memchr::memchr(b'\t', line.as_bytes()).is_none();
+        let mut raw: Vec<Cow<'a, str>> = match &self.delim {
             d if d.is_space() && self.column_positions.as_ref().is_some_and(|p| !p.is_empty()) => {
                 if py_strip(line).is_empty() {
                     // cut where the columns start, a blank line would be a
@@ -393,7 +404,21 @@ impl Splitter {
             }
             Delimiter::Str(s) => line.split(s.as_str()).map(Cow::Borrowed).collect(),
         };
-        Some(raw.into_iter().map(clean_cell).collect())
+        if !no_tab {
+            return Some(raw.into_iter().map(clean_cell).collect());
+        }
+        for c in &mut raw {
+            match c {
+                Cow::Borrowed(b) => *b = py_strip(b),
+                Cow::Owned(o) => {
+                    let s = py_strip(o);
+                    if s.len() != o.len() {
+                        *o = s.to_string();
+                    }
+                }
+            }
+        }
+        Some(raw)
     }
 }
 

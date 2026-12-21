@@ -58,7 +58,12 @@ pub fn csv_line(cells: &[impl AsRef<str>], sep: char, out: &mut String) {
         if i > 0 {
             out.push(sep);
         }
-        if c.contains([sep, '"', '\r', '\n']) {
+        // (a cell is short: its bytes are looked at one by one)
+        let quoted = match u8::try_from(sep) {
+            Ok(s) => c.bytes().any(|b| b == s || matches!(b, b'"' | b'\r' | b'\n')),
+            Err(_) => c.contains([sep, '"', '\r', '\n']),
+        };
+        if quoted {
             out.push('"');
             out.push_str(&c.replace('"', "\"\""));
             out.push('"');
@@ -69,32 +74,69 @@ pub fn csv_line(cells: &[impl AsRef<str>], sep: char, out: &mut String) {
     out.push_str("\r\n");
 }
 
+/// What comes before the rows (no format but Markdown needs the rows to
+/// write it).
+pub fn head(headers: &[String], fmt: Format, out: &mut String) {
+    match fmt {
+        Format::Csv => csv_line(headers, ',', out),
+        Format::Tsv => csv_line(headers, '\t', out),
+        Format::Html => {
+            out.push_str("<table>\n<thead>\n<tr>");
+            for h in headers {
+                out.push_str(&format!("<th>{h}</th>"));
+            }
+            out.push_str("</tr>\n</thead>\n<tbody>\n");
+        }
+        Format::Json | Format::Raw | Format::Markdown => {}
+    }
+}
+
+/// One row.  A Markdown row is as wide as the widest, so [`render`] writes
+/// those.
+pub fn row(headers: &[String], cells: &[impl AsRef<str>], fmt: Format, out: &mut String) {
+    match fmt {
+        Format::Csv => csv_line(cells, ',', out),
+        Format::Tsv => csv_line(cells, '\t', out),
+        Format::Json => {
+            let mut m = Map::new();
+            for (h, c) in headers.iter().zip(cells) {
+                m.insert(h.clone(), Value::String(c.as_ref().to_string()));
+            }
+            out.push_str(&py_json_dumps(&Value::Object(m)));
+            out.push('\n');
+        }
+        Format::Raw => {
+            for (i, c) in cells.iter().enumerate() {
+                if i > 0 {
+                    out.push('\t');
+                }
+                out.push_str(c.as_ref());
+            }
+            out.push('\n');
+        }
+        Format::Html => {
+            out.push_str("<tr>");
+            for c in cells {
+                out.push_str("<td>");
+                out.push_str(c.as_ref());
+                out.push_str("</td>");
+            }
+            out.push_str("</tr>\n");
+        }
+        Format::Markdown => {}
+    }
+}
+
+/// What comes after the rows.
+pub fn foot(fmt: Format, out: &mut String) {
+    if fmt == Format::Html {
+        out.push_str("</tbody>\n</table>\n");
+    }
+}
+
 pub fn render(headers: &[String], rows: &[Vec<String>], fmt: Format) -> String {
     let mut out = String::new();
     match fmt {
-        Format::Csv | Format::Tsv => {
-            let sep = if fmt == Format::Csv { ',' } else { '\t' };
-            csv_line(headers, sep, &mut out);
-            for r in rows {
-                csv_line(r, sep, &mut out);
-            }
-        }
-        Format::Json => {
-            for r in rows {
-                let mut m = Map::new();
-                for (h, c) in headers.iter().zip(r) {
-                    m.insert(h.clone(), Value::String(c.clone()));
-                }
-                out.push_str(&py_json_dumps(&Value::Object(m)));
-                out.push('\n');
-            }
-        }
-        Format::Raw => {
-            for r in rows {
-                out.push_str(&r.join("\t"));
-                out.push('\n');
-            }
-        }
         Format::Markdown => {
             let mut w: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
             for r in rows {
@@ -119,20 +161,12 @@ pub fn render(headers: &[String], rows: &[Vec<String>], fmt: Format) -> String {
                 line(r, &mut out);
             }
         }
-        Format::Html => {
-            out.push_str("<table>\n<thead>\n<tr>");
-            for h in headers {
-                out.push_str(&format!("<th>{h}</th>"));
-            }
-            out.push_str("</tr>\n</thead>\n<tbody>\n");
+        _ => {
+            head(headers, fmt, &mut out);
             for r in rows {
-                out.push_str("<tr>");
-                for c in r {
-                    out.push_str(&format!("<td>{c}</td>"));
-                }
-                out.push_str("</tr>\n");
+                row(headers, r, fmt, &mut out);
             }
-            out.push_str("</tbody>\n</table>\n");
+            foot(fmt, &mut out);
         }
     }
     out
