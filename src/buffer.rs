@@ -1067,6 +1067,12 @@ impl Buffer {
         if fs.is_empty() {
             return (from as u32..to as u32).collect();
         }
+        if to - from < 8192 {
+            // a batch of a stream: here, with the filters as they are.  A
+            // copy of a regex for each job starts with nothing worked out,
+            // and that costs more than these rows do.
+            return (from..to).filter(|&r| self.passes(d, &fs, &|c| self.row_cell(d, r, c))).map(|r| r as u32).collect();
+        }
         (from..to)
             .into_par_iter()
             .map_init(
@@ -1914,9 +1920,14 @@ impl Buffer {
         let was_empty = self.view.order.is_empty();
         if self.grouped() {
             let mut g = self.view.groups.take().unwrap_or_else(|| self.new_groups());
+            let had = g.list.len() as u32;
             self.group_rows(d, &mut g, &rows);
-            self.view.order = (0..g.list.len() as u32).collect();
+            let groups = g.list.len() as u32;
             self.view.groups = Some(g);
+            if !was_empty && self.place_changed(d, had) {
+                return;
+            }
+            self.view.order = (0..groups).collect();
             self.filter_groups(d);
             if was_empty {
                 self.infer_types(d);
@@ -1949,6 +1960,52 @@ impl Buffer {
                 self.view.order.extend(rows);
                 self.sort_view(d);
             }
+        }
+    }
+
+    /// After an update of a grouped view that had `had` groups: put the
+    /// groups it changed where they now go, and leave the rest where they
+    /// are.  The same view as filtering and sorting every group again;
+    /// false where that is what has to be done.
+    fn place_changed(&mut self, d: &Data, had: u32) -> bool {
+        let filtered = !self.resolve_filters(true).is_empty();
+        let Some(keys) = self.view.keys.take() else {
+            if filtered || self.sort_column(d).is_some() {
+                return false;
+            }
+            // as they were first seen: the new ones are the last
+            let groups = self.view.groups.as_ref().unwrap().list.len() as u32;
+            self.view.order.extend(had..groups);
+            return true;
+        };
+        let Some((c, desc)) = self.sort_column(d) else { return false };
+        let g = self.view.groups.as_ref().unwrap();
+        // the changed groups come out of the view, and those the filters
+        // keep go back in by their new keys
+        let mut changed = g.changed.clone();
+        changed.sort_unstable();
+        let mut gone = vec![0u64; g.list.len() / 64 + 1];
+        for &gi in &changed {
+            gone[gi as usize / 64] |= 1 << (gi % 64);
+        }
+        if filtered {
+            let fs = self.resolve_filters(true);
+            changed.retain(|&gi| self.passes(d, &fs, &|c| self.group_cell(d, g, gi as usize, c)));
+        }
+        let new = self.keys_for(d, c, &changed);
+        if !keys.merge_by_row(&new) {
+            return false;
+        }
+        let mut keys = keys;
+        let mut order = std::mem::take(&mut self.view.order);
+        keys.drop_rows(&mut order, |gi| gone[gi as usize / 64] & 1 << (gi % 64) != 0);
+        match keys.merge(order, new, &changed, desc) {
+            Ok((order, keys)) => {
+                self.view.order = order;
+                self.view.keys = Some(keys);
+                true
+            }
+            Err(_) => false,
         }
     }
 
@@ -2257,6 +2314,39 @@ mod tests {
             b.rebuild(&d);
             assert_eq!(shown(&d, &b), want);
             assert_eq!(lasts(&b), last);
+        }
+    }
+
+    #[test]
+    fn groups_a_stream_changes_are_placed_as_a_sort_places_them() {
+        // many groups with one count, so that ties are decided; counts,
+        // sums and last values that go up and down as rows come
+        let lines: Vec<String> = (0..4_000u64)
+            .map(|i| format!("{}{},{}", ["a", "B", "c"][(i % 3) as usize], i * 7_919 % 61, (i * 31 % 23) as i64 - 9))
+            .collect();
+        let sum = |b: &Buffer| b.columns.iter().find(|c| matches!(c.src, Src::Aggregate(_))).unwrap().name.clone();
+        for sort in [Some("count"), Some("k"), Some("v"), Some("sum"), None] {
+            for desc in [false, true] {
+                for filter in [None, Some("count > 20"), Some("count < 40")] {
+                    let (mut d, mut b) = setup("k,v");
+                    b.toggle_unique("k");
+                    b.add_aggregate(parse_aggregate("sum(v)").unwrap()).unwrap();
+                    b.sort = sort.map(|c| (if c == "sum" { sum(&b) } else { c.to_string() }, desc));
+                    if let Some(f) = filter {
+                        b.filters.push(Filter::expr(crate::expr::compile_condition(f, None).unwrap()));
+                    }
+                    for (at, batch) in lines.chunks(113).enumerate() {
+                        d.lines.extend(batch.iter().map(|l| l.as_str()), 1.0, 0);
+                        d.catch_up();
+                        b.update(&d);
+                        let mut again = b.clone();
+                        again.rebuild(&d);
+                        assert_eq!(b.view.order, again.view.order, "sort {sort:?} desc {desc} filter {filter:?} batch {at}");
+                        assert_eq!(shown(&d, &b), shown(&d, &again), "sort {sort:?} desc {desc} filter {filter:?} batch {at}");
+                    }
+                    assert!(b.len() > 10, "sort {sort:?} filter {filter:?}: {} groups", b.len());
+                }
+            }
         }
     }
 

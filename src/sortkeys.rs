@@ -41,6 +41,8 @@ pub struct ByteKeys {
     bytes: Vec<u8>,
     /// Where each key starts and ends in `bytes`.
     at: Vec<(usize, usize)>,
+    /// How many of `bytes` are of keys that are gone ([`Keys::drop_rows`]).
+    dead: usize,
 }
 
 impl ByteKeys {
@@ -189,6 +191,7 @@ impl Keys {
         let mut keys = ByteKeys {
             bytes: Vec::with_capacity(made.iter().map(|(b, _)| b.len()).sum()),
             at: Vec::with_capacity(n),
+            dead: 0,
         };
         for (bytes, ends) in made {
             let base = keys.bytes.len();
@@ -301,7 +304,7 @@ impl Keys {
     pub fn in_order(self, idx: &[u32]) -> Keys {
         match self {
             Keys::Num(v) => Keys::Num(idx.iter().map(|&i| v[i as usize]).collect()),
-            Keys::Bytes(b) => Keys::Bytes(ByteKeys { at: idx.iter().map(|&i| b.at[i as usize]).collect(), bytes: b.bytes }),
+            Keys::Bytes(b) => Keys::Bytes(ByteKeys { at: idx.iter().map(|&i| b.at[i as usize]).collect(), bytes: b.bytes, dead: b.dead }),
             Keys::Any(mut v) => Keys::Any(idx.iter().map(|&i| std::mem::take(&mut v[i as usize])).collect()),
         }
     }
@@ -313,26 +316,26 @@ impl Keys {
         }
     }
 
-    /// Put rows that came later into a sorted view.  `self` holds the keys
-    /// of `order`, which is sorted; `new` those of `rows`, in the order
-    /// they came.  Where keys are equal the row that was there stays
-    /// first.  `Err` gives `order` back when the two kinds of key do not
-    /// compare (the type of the column has changed): sort again.
-    pub fn merge(self, order: Vec<u32>, new: Keys, rows: &[u32], desc: bool) -> Result<(Vec<u32>, Keys), Vec<u32>> {
+    /// Put rows into a sorted view.  `self` holds the keys of `order`,
+    /// which is sorted; `new` those of `rows`, which go up.  Where keys
+    /// are equal the lower row goes first, as [`Keys::order`] has it: a row
+    /// that came later is after those that were there.  `Err` gives
+    /// `order` back when the two kinds of key do not compare (the type of
+    /// the column has changed): sort again.
+    pub fn merge(self, mut order: Vec<u32>, new: Keys, rows: &[u32], desc: bool) -> Result<(Vec<u32>, Keys), Vec<u32>> {
         let idx = new.order(desc);
         match (self, new) {
-            (Keys::Num(old), Keys::Num(new)) => {
-                let (order, keys) = merge_by(old, order, new, rows, &idx, desc, |a, b| a.cmp(b));
-                Ok((order, Keys::Num(keys)))
+            (Keys::Num(mut old), Keys::Num(new)) => {
+                merge_in_place(&mut old, &mut order, &new, rows, &idx, desc, |a, b| a.cmp(b));
+                Ok((order, Keys::Num(old)))
             }
             (Keys::Bytes(mut old), Keys::Bytes(new)) => {
                 let base = old.bytes.len();
                 old.bytes.extend_from_slice(&new.bytes);
                 let new_at: Vec<(usize, usize)> = new.at.iter().map(|&(a, b)| (a + base, b + base)).collect();
                 let bytes = &old.bytes;
-                let (order, at) =
-                    merge_by(old.at, order, new_at, rows, &idx, desc, |a, b| bytes[a.0..a.1].cmp(&bytes[b.0..b.1]));
-                Ok((order, Keys::Bytes(ByteKeys { bytes: old.bytes, at })))
+                merge_in_place(&mut old.at, &mut order, &new_at, rows, &idx, desc, |a, b| bytes[a.0..a.1].cmp(&bytes[b.0..b.1]));
+                Ok((order, Keys::Bytes(old)))
             }
             (Keys::Bytes(_), _) | (_, Keys::Bytes(_)) => Err(order),
             (old, new) => {
@@ -342,11 +345,112 @@ impl Keys {
             }
         }
     }
+
+    /// Whether [`Keys::merge`] of these two puts equal keys in the order
+    /// of their rows whichever came first: so rows may be taken out and
+    /// put back.  (other kinds leave a row that was there first)
+    pub fn merge_by_row(&self, new: &Keys) -> bool {
+        matches!((self, new), (Keys::Num(_), Keys::Num(_)) | (Keys::Bytes(_), Keys::Bytes(_)))
+    }
+
+    /// Take out the rows of `order` that are `gone`, and their keys.
+    pub fn drop_rows(&mut self, order: &mut Vec<u32>, gone: impl Fn(u32) -> bool) {
+        fn keep<K: Copy>(keys: &mut Vec<K>, order: &mut Vec<u32>, gone: impl Fn(u32) -> bool, mut dropped: impl FnMut(K)) {
+            let mut to = 0;
+            for i in 0..order.len() {
+                if gone(order[i]) {
+                    dropped(keys[i]);
+                    continue;
+                }
+                (order[to], keys[to]) = (order[i], keys[i]);
+                to += 1;
+            }
+            order.truncate(to);
+            keys.truncate(to);
+        }
+        match self {
+            Keys::Num(v) => keep(v, order, gone, |_| ()),
+            Keys::Bytes(b) => {
+                let mut dead = b.dead;
+                keep(&mut b.at, order, gone, |(from, to)| dead += to - from);
+                b.dead = dead;
+                // (keys taken out and put back leave their bytes behind)
+                if b.dead > 1 << 20 && b.dead > b.bytes.len() / 2 {
+                    let mut bytes = Vec::with_capacity(b.bytes.len() - b.dead);
+                    for at in b.at.iter_mut() {
+                        let from = bytes.len();
+                        bytes.extend_from_slice(&b.bytes[at.0..at.1]);
+                        *at = (from, bytes.len());
+                    }
+                    (b.bytes, b.dead) = (bytes, 0);
+                }
+            }
+            Keys::Any(v) => {
+                let mut rows = order.iter();
+                v.retain(|_| !gone(*rows.next().unwrap()));
+                order.retain(|&r| !gone(r));
+            }
+        }
+    }
 }
 
-/// The merge of [`Keys::merge`]: the place of each new key is looked up
-/// in what is left of the old ones, and the old ones before it are moved
-/// in one piece.
+/// The merge of [`Keys::merge`] for keys that are copied, done where the
+/// old ones are: the place of each new key is looked for from that of the
+/// one before, and then the old ones move up, the last first.
+fn merge_in_place<K: Copy>(
+    old: &mut Vec<K>,
+    order: &mut Vec<u32>,
+    new: &[K],
+    rows: &[u32],
+    idx: &[u32],
+    desc: bool,
+    cmp: impl Fn(&K, &K) -> Ordering,
+) {
+    let (n, m) = (old.len(), idx.len());
+    if m == 0 {
+        return;
+    }
+    // how many of the old ones go before each new one
+    let mut before = Vec::with_capacity(m);
+    let mut lo = 0;
+    for &i in idx {
+        let (k, row) = (&new[i as usize], rows[i as usize]);
+        let first = |at: usize| {
+            let c = cmp(&old[at], k);
+            match if desc { c.reverse() } else { c } {
+                Ordering::Less => true,
+                Ordering::Greater => false,
+                Ordering::Equal => order[at] < row,
+            }
+        };
+        // (new keys in order are near each other: look a step, two, four on)
+        let mut step = 1;
+        while lo + step <= n && first(lo + step - 1) {
+            lo += step;
+            step *= 2;
+        }
+        let mut hi = (lo + step - 1).min(n);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if first(mid) { lo = mid + 1 } else { hi = mid }
+        }
+        before.push(lo);
+    }
+    old.resize(n + m, new[0]);
+    order.resize(n + m, 0);
+    let mut end = n;
+    for j in (0..m).rev() {
+        let (at, i) = (before[j], idx[j] as usize);
+        old.copy_within(at..end, at + j + 1);
+        order.copy_within(at..end, at + j + 1);
+        (old[at + j], order[at + j]) = (new[i], rows[i]);
+        end = at;
+    }
+}
+
+/// The merge of [`Keys::merge`] for keys that are moved: the place of each
+/// new key is looked up in what is left of the old ones, and the old ones
+/// before it are moved in one piece.  An old key that is equal goes first.
 fn merge_by<K: Default>(
     old: Vec<K>,
     order: Vec<u32>,
@@ -363,7 +467,6 @@ fn merge_by<K: Default>(
         let mut left = old.into_iter();
         for &i in idx {
             let k = std::mem::take(&mut new[i as usize]);
-            // an old key that is equal goes first
             let before = left.as_slice().partition_point(|o| {
                 let c = cmp(o, &k);
                 if desc { c != Ordering::Less } else { c != Ordering::Greater }
@@ -506,6 +609,38 @@ mod tests {
                 // and the keys are those of the rows, in that order
                 let again = all.in_order(&order);
                 assert_eq!(keys.order(false), again.order(false), "column {c}, desc {desc}");
+            }
+        }
+    }
+
+    #[test]
+    fn rows_taken_out_and_put_back_as_sorted_again() {
+        // the keys of some rows change: those rows come out, and go back
+        // in by their new keys beside rows with the same key on both sides
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+        for (c, (ty, cells)) in columns(&mut dice, 3000).into_iter().enumerate() {
+            let (keys, _) = keys_of(ty, &cells[..1500]);
+            if !keys.merge_by_row(&keys) {
+                continue;
+            }
+            for desc in [false, true] {
+                // rows 0..1500 with the cells of 0..1500, and then every
+                // third row takes the cell 1500 on
+                let idx = keys.order(desc);
+                let mut order = idx.clone();
+                let mut keys = keys.clone().in_order(&idx);
+                let changed: Vec<u32> = (0..1500).filter(|r| r % 3 == 0).collect();
+                let now: Vec<String> = (0..1500).map(|r| cells[if r % 3 == 0 { r + 1500 } else { r }].clone()).collect();
+                let (new, _) = keys_of(ty, &changed.iter().map(|&r| now[r as usize].clone()).collect::<Vec<_>>());
+                if !keys.merge_by_row(&new) {
+                    continue;
+                }
+                keys.drop_rows(&mut order, |r| r % 3 == 0);
+                assert_eq!(order.len(), 1000);
+                (order, keys) = keys.merge(order, new, &changed, desc).unwrap();
+                let (all, was) = keys_of(ty, &now);
+                assert_eq!(order, plain(&was, desc), "column {c}, desc {desc}");
+                assert_eq!(keys.order(false), all.in_order(&order).order(false), "column {c}, desc {desc}");
             }
         }
     }
