@@ -244,27 +244,46 @@ fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
     let block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::default().fg(muted));
     let inner = block.inner(r);
     f.render_widget(block, r);
-    let mut spans = vec![Span::raw(" ")];
-    let mut x = inner.x + 2;
-    for (i, g) in app.groups.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::raw("   "));
-            x += 3;
-        }
-        let mut name = group_label(app, g);
-        // `_tick_group_bar`: the current group's ⏵ blinks every 0.8 s
-        // while it streams, a figure space in its off beat.
-        if i == app.cur_group && app.groups.len() > 1 && (app.frame / 8) % 2 == 1 {
-            if let Some(r) = name.strip_prefix('⏵') {
-                name = format!("\u{2007}{r}");
+    // `_tick_group_bar`: the current group's ⏵ blinks every 0.8 s
+    // while it streams, a figure space in its off beat.
+    let blink = app.groups.len() > 1 && (app.frame / 8) % 2 == 1;
+    let texts: Vec<String> = app
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let name = group_label(app, g);
+            if i != app.cur_group {
+                return name;
             }
+            match name.strip_prefix('⏵') {
+                Some(r) if blink => format!("[\u{2007}{r}]"),
+                _ => format!("[{name}]"),
+            }
+        })
+        .collect();
+    const GAP: u16 = 3;
+    let (left, right) = (inner.x + 2, inner.right().saturating_sub(1));
+    let widths: Vec<u16> = texts.iter().map(|t| t.width() as u16).collect();
+    let (first, last) = bar_window(&widths, GAP, app.cur_group, right.saturating_sub(left));
+    let more = (first > 0, last + 1 < texts.len());
+    let mut spans = vec![Span::raw(" ")];
+    let mut x = left;
+    if more.0 {
+        spans.push(Span::styled(MORE_LEFT, Style::default().fg(accent)));
+        hits.groups.push((x, x + MARK, first - 1));
+        x += MARK;
+    }
+    let end = if more.1 { right.saturating_sub(MARK) } else { right };
+    for i in first..=last.min(texts.len().saturating_sub(1)) {
+        if i > first {
+            spans.push(Span::raw("   "));
+            x += GAP;
         }
         let current = i == app.cur_group;
-        let (text, style) = if current {
-            (format!("[{name}]"), Style::default().fg(accent).add_modifier(Modifier::BOLD))
-        } else {
-            (name, Style::default().fg(muted))
-        };
+        let style = if current { Style::default().fg(accent).add_modifier(Modifier::BOLD) } else { Style::default().fg(muted) };
+        // (only a name wider than the bar itself is cut short)
+        let text = shortened(&texts[i], end.saturating_sub(x) as usize);
         let w = text.width() as u16;
         hits.groups.push((x, x + w, i));
         let hovered = HOVER.with(|h| h.get()).is_some_and(|(hx, hy)| hy + 1 >= inner.y && hy <= inner.y + 1 && hx >= x && hx < x + w);
@@ -274,6 +293,62 @@ fn draw_groups(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
     }
     hits.group_row = Some(inner.y);
     f.render_widget(Paragraph::new(Line::from(spans)), Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(1), 1));
+    if more.1 {
+        hits.groups.push((right - MARK, right, last + 1));
+        f.render_widget(Paragraph::new(Span::styled(MORE_RIGHT, Style::default().fg(accent))), Rect::new(right - MARK, inner.y, MARK, 1));
+    }
+}
+
+/// The mark at an end of a bar that has more than it shows.
+const MORE_LEFT: &str = "‹ ";
+const MORE_RIGHT: &str = " ›";
+const MARK: u16 = 2;
+
+/// The items of a bar to draw, first and last, when they do not all fit in
+/// `width`: the current one, as many of those before it as fit, then as
+/// many of those after.  An end that leaves items out takes `MARK` cells.
+/// Items are `gap` cells apart.
+pub(crate) fn bar_window(widths: &[u16], gap: u16, cur: usize, width: u16) -> (usize, usize) {
+    let n = widths.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let span = |a: usize, b: usize| widths[a..=b].iter().map(|&w| w as u32).sum::<u32>() + (gap as u32) * (b - a) as u32;
+    let room = |a: usize, b: usize| {
+        let marks = u32::from(a > 0) + u32::from(b + 1 < n);
+        (width as u32).saturating_sub(marks * MARK as u32)
+    };
+    if span(0, n - 1) <= width as u32 {
+        return (0, n - 1);
+    }
+    let cur = cur.min(n - 1);
+    let first = (0..=cur).find(|&a| span(a, cur) <= room(a, cur)).unwrap_or(cur);
+    let mut last = cur;
+    while last + 1 < n && span(first, last + 1) <= room(first, last + 1) {
+        last += 1;
+    }
+    (first, last)
+}
+
+/// `text`, or as much of it as fits in `width` cells with a `…` at its end.
+fn shortened(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for c in text.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if w + cw + 1 > width {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    if width > 0 {
+        out.push('…');
+    }
+    out
 }
 
 /// The group's name, its `⏵` turned `✓` once the stream ends.
@@ -384,18 +459,37 @@ fn wrap_styled(line: Line<'static>, w: usize) -> Vec<Line<'static>> {
 fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
     let accent = color(app, "accent");
     let g = app.group();
+    let labels: Vec<(String, String)> = g
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let name = if i == 0 { icon_label(app, g, &t.name) } else { t.name.clone() };
+            (format!(" {} ", i + 1), format!("{name} "))
+        })
+        .collect();
+    let widths: Vec<u16> = labels.iter().map(|(num, label)| (num.width() + label.width()) as u16).collect();
+    // not all of them may fit: the current one is always among those drawn
+    let (first, last) = bar_window(&widths, 0, g.cur, r.width);
+    let more = (first > 0, last + 1 < labels.len());
     let mut spans = vec![];
     let mut hl = None;
     let mut x = r.x;
-    for (i, t) in g.tabs.iter().enumerate() {
-        let name = if i == 0 { icon_label(app, g, &t.name) } else { t.name.clone() };
-        let num = format!(" {} ", i + 1);
-        let label = format!("{name} ");
+    if more.0 {
+        spans.push(Span::styled(MORE_LEFT, Style::default().fg(accent)));
+        hits.tabs.push((x, x + MARK, first - 1));
+        x += MARK;
+    }
+    let end = if more.1 { r.right().saturating_sub(MARK) } else { r.right() };
+    for i in first..=last.min(labels.len().saturating_sub(1)) {
+        let (num, label) = &labels[i];
+        // (only a name wider than the bar itself is cut short)
+        let label = shortened(label, (end.saturating_sub(x) as usize).saturating_sub(num.width()));
         let w = (num.width() + label.width()) as u16;
         hits.tabs.push((x, x + w, i));
         let cur = i == g.cur;
         let st = if cur { Style::default().fg(crate::textual::FG) } else { Style::default().fg(crate::textual::DISABLED) };
-        spans.push(Span::styled(num, Style::default().fg(accent)));
+        spans.push(Span::styled(num.clone(), Style::default().fg(accent)));
         spans.push(Span::styled(label, st));
         if cur {
             // the underline marks the label, not its padding
@@ -403,8 +497,14 @@ fn draw_tabs(f: &mut Frame, app: &App, r: Rect, hits: &mut Hits) {
         }
         x += w;
     }
+    if more.1 {
+        hits.tabs.push((r.right() - MARK, r.right(), last + 1));
+    }
     hits.tab_row = r.y;
     f.render_widget(Paragraph::new(Line::from(spans)), Rect::new(r.x, r.y, r.width, 1));
+    if more.1 {
+        f.render_widget(Paragraph::new(Span::styled(MORE_RIGHT, Style::default().fg(accent))), Rect::new(r.right() - MARK, r.y, MARK, 1));
+    }
     // Textual's own Tabs colors, whatever the nless theme
     let bg = Style::default().fg(Color::Rgb(0x26, 0x26, 0x26));
     let under = underline_bar(r.width as usize, hl, Style::default().fg(crate::textual::PRIMARY), bg);
@@ -1323,6 +1423,35 @@ fn base64(b: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{bar_window, shortened};
+
+    /// A bar that does not fit shows the current item, those before it
+    /// that fit, then those after.
+    #[test]
+    fn a_bar_shows_what_fits_around_the_current_item() {
+        // all of them fit: all are drawn, whichever is current
+        assert_eq!(bar_window(&[10, 10, 10], 0, 2, 30), (0, 2));
+        assert_eq!(bar_window(&[10, 10, 10], 3, 0, 36), (0, 2));
+        // four of 10 in 30 cells: a mark at an end takes two of them
+        assert_eq!(bar_window(&[10; 4], 0, 0, 30), (0, 1));
+        assert_eq!(bar_window(&[10; 4], 0, 1, 30), (0, 1));
+        assert_eq!(bar_window(&[10; 4], 0, 2, 30), (1, 2));
+        assert_eq!(bar_window(&[10; 4], 0, 3, 30), (2, 3));
+        // a long first name does not hide the others
+        assert_eq!(bar_window(&[80, 12, 12, 12], 0, 0, 100), (0, 1));
+        assert_eq!(bar_window(&[80, 12, 12, 12], 0, 3, 100), (1, 3));
+        // one wider than the bar is drawn alone, cut short
+        assert_eq!(bar_window(&[80, 12], 0, 0, 40), (0, 0));
+        assert_eq!(bar_window(&[], 0, 0, 40), (0, 0));
+        for cur in 0..6 {
+            let (a, b) = bar_window(&[7, 30, 4, 19, 11, 8], 3, cur, 40);
+            assert!(a <= cur && cur <= b);
+        }
+        assert_eq!(shortened("abcdef", 6), "abcdef");
+        assert_eq!(shortened("abcdef", 4), "abc…");
+        assert_eq!(shortened("abcdef", 0), "");
+    }
+
     #[test]
     fn base64_matches() {
         assert_eq!(super::base64(b"hello"), "aGVsbG8=");

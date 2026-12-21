@@ -2695,6 +2695,49 @@ mod limits {
         assert!(!l.app.prof_panel());
     }
 
+    /// Buffers that do not fit in the bar: the current one is always in it,
+    /// and an end that has more says so.
+    #[test]
+    fn the_buffer_bar_follows_the_current_buffer() {
+        let mut l = fed(&[], 10);
+        press(&mut l, "N N N N N");
+        let names = ["a very long name for the first buffer of all", "second one", "third", "the fourth buffer", "fifth", "sixth"];
+        assert_eq!(l.app.groups[0].tabs.len(), names.len());
+        for (t, name) in l.app.groups[0].tabs.iter_mut().zip(names) {
+            t.name = name.to_string();
+        }
+        for cur in 0..names.len() {
+            l.app.groups[0].cur = cur;
+            let (rows, _) = drawn(&mut l, 60);
+            let bar = rows.iter().find(|r| r.contains(names[cur])).unwrap_or_else(|| panic!("buffer {} is not in the bar: {rows:?}", cur + 1));
+            assert!(bar.contains(&format!(" {} {}", cur + 1, names[cur])), "{bar:?}");
+            assert_eq!(bar.starts_with('‹'), cur > 0, "{bar:?}");
+            assert_eq!(bar.ends_with('›'), cur < 5, "{bar:?}");
+        }
+        // the mark at an end is the next buffer that way, for a click
+        l.app.groups[0].cur = 3;
+        let (rows, _) = drawn(&mut l, 60);
+        let y = rows.iter().position(|r| r.contains(names[3])).unwrap() as u16;
+        let click = |x: u16| {
+            use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+            Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE })
+        };
+        l.app.on_event(click(59));
+        assert_eq!(l.app.groups[0].cur, 5);
+        drawn(&mut l, 60);
+        l.app.on_event(click(0));
+        assert_eq!(l.app.groups[0].cur, 1);
+        assert_eq!(l.app.groups[0].tabs.len(), names.len());
+        // wide enough for all of them: as it was
+        l.app.groups[0].cur = 3;
+        let (rows, _) = drawn(&mut l, 140);
+        assert!(rows.iter().any(|r| names.iter().all(|n| r.contains(n)) && !r.contains('‹') && !r.contains('›')));
+        // a name wider than the bar is cut short, not cut off
+        l.app.groups[0].cur = 0;
+        let (rows, _) = drawn(&mut l, 30);
+        assert!(rows.iter().any(|r| r.starts_with(" 1 a very long name") && r.ends_with("… ›")), "{rows:?}");
+    }
+
     /// The screen as it is drawn, a row a string, and its cells.
     fn drawn(l: &mut Live, width: u16) -> (Vec<String>, ratatui::buffer::Buffer) {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
