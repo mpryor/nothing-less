@@ -36,6 +36,9 @@ pub struct Menu {
     pub bar: Option<&'static str>,
     /// A right-clicked group: picking an item switches to it first.
     pub group: Option<usize>,
+    /// A right-clicked buffer, by its pane: picking an item switches to it
+    /// first, wherever it is by then.
+    pub pane: Option<usize>,
 }
 
 pub fn bar_items(name: &str) -> Vec<(&'static str, &'static str)> {
@@ -106,7 +109,7 @@ pub fn open_menu(app: &mut App, items: Vec<(&'static str, &'static str)>, x: u16
     if items.is_empty() {
         return;
     }
-    app.menu = Some(Menu { items, sel: 0, x, y, bar, group: None });
+    app.menu = Some(Menu { items, sel: 0, x, y, bar, group: None, pane: None });
 }
 
 fn menu_size(m: &Menu) -> (u16, u16) {
@@ -182,10 +185,19 @@ pub fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
 
 /// Run a menu item's action.
 pub fn choose(app: &mut App, action: &str) {
-    if let Some(g) = app.menu.take().and_then(|m| m.group) {
+    let menu = app.menu.take();
+    if let Some(g) = menu.as_ref().and_then(|m| m.group) {
         if g < app.groups.len() {
             app.cur_group = g;
         }
+    }
+    // (a key goes through an open menu to the table: the current buffer may
+    // be another by now, and the one clicked may be closed)
+    if let Some(pane) = menu.as_ref().and_then(|m| m.pane) {
+        let at = app.groups.iter().enumerate().find_map(|(gi, g)| Some((gi, g.tabs.iter().position(|t| t.pane_id == pane)?)));
+        let Some((gi, ti)) = at else { return };
+        app.cur_group = gi;
+        app.groups[gi].cur = ti;
     }
     match action {
         "close_current_group" => app.close_group(),
@@ -276,9 +288,15 @@ pub fn right_click(app: &mut App, hits: &Hits, x: u16, y: u16) {
         return;
     }
     if y == hits.tab_row {
-        if hits.tabs.iter().any(|(a, b, _)| x >= *a && x < *b) {
-            // acts on the current tab, not the clicked one (§12 quirk 3)
+        if let Some(&(_, _, i)) = hits.tabs.iter().find(|(a, b, _)| x >= *a && x < *b) {
+            // on the buffer that was clicked.  (Python's acted on the current
+            // one, §12 quirk 3: "Close buffer" on another tab closed the
+            // buffer in view)
+            let pane = app.groups[app.cur_group].tabs.get(i).map(|t| t.pane_id);
             open_menu(app, vec![("Rename buffer", "rename_buffer"), ("Close buffer", "close_active_buffer")], x, y + 1, None);
+            if let Some(m) = app.menu.as_mut() {
+                m.pane = pane;
+            }
         }
         return;
     }

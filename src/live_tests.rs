@@ -2914,4 +2914,49 @@ mod limits {
         assert_eq!(names.len(), 20);
         assert!(names.iter().all(|v| v == "b"));
     }
+
+    /// The menu of a right-clicked tab is that buffer's, not the current
+    /// one's: "Close buffer" on another tab does not close the one in view.
+    #[test]
+    fn the_menu_of_a_tab_is_about_that_buffer() {
+        use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let mut l = fed(&[], 10);
+        press(&mut l, "N N N");
+        for (t, name) in l.app.groups[0].tabs.iter_mut().zip(["one", "two", "three", "four"]) {
+            t.name = name.to_string();
+        }
+        let names = |l: &Live| l.app.groups[0].tabs.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        let right_click = |l: &mut Live, name: &str| {
+            let (_, buf) = drawn(l, 100);
+            let at = (0..30u16).flat_map(|y| (0..100u16).map(move |x| (x, y))).find(|&(x, y)| {
+                (x..100).map(|i| buf[(i, y)].symbol()).collect::<String>().starts_with(name)
+            });
+            let (x, y) = at.expect("the tab is drawn");
+            l.app.on_event(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: x, row: y, modifiers: KeyModifiers::NONE }));
+            assert!(l.app.menu.is_some());
+        };
+        // the fourth is in view; the second is closed from its tab
+        assert_eq!(l.app.groups[0].cur, 3);
+        right_click(&mut l, "two");
+        press(&mut l, "down enter");
+        assert_eq!(names(&l), ["one", "three", "four"]);
+        // a key goes through the menu to the table: still the tab that was clicked
+        right_click(&mut l, "three");
+        press(&mut l, "1 down enter");
+        assert_eq!(names(&l), ["one", "four"]);
+        // renamed from its tab: that one, which comes into view
+        l.app.groups[0].cur = 0;
+        right_click(&mut l, "four");
+        press(&mut l, "enter");
+        assert_eq!(l.app.groups[0].cur, 1);
+        assert_eq!(l.app.prompt.as_ref().map(|p| p.id.as_str()), Some("rename_buffer_input"));
+        press(&mut l, "escape");
+        // closed by something else while its menu is open: nothing is closed for it
+        right_click(&mut l, "four");
+        l.app.groups[0].cur = 1;
+        l.app.close_tab();
+        press(&mut l, "down enter");
+        assert_eq!(names(&l), ["one"]);
+        assert!(!l.app.quit);
+    }
 }
