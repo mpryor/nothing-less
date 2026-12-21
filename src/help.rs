@@ -347,6 +347,8 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
             (Some("buffer.aggregations"), "a", "Column aggregations (count, sum, avg, min, max)", "total average mean stats statistics summary summarize"),
             (Some("buffer.row_accounting"), "=", "Row accounting (recount the view from its source)", "verify check audit reconcile total dropped"),
             (Some("buffer.view_recipe"), "V", "Recipe (how this view was built, step by step)", "history audit explain provenance query"),
+            (Some("app.agent_log"), "o", "Agent log (what agents did in this session)", "audit history actions ai mcp claude"),
+            (Some("app.next_example"), ".", "Go to the next row an agent marked", "example note show ai mcp claude"),
             (Some("app.exmode"), ":", "Ex mode (s/, sort, filter, w, q, ...)", "command prompt colon vim"),
         ],
     ),
@@ -398,6 +400,15 @@ pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
             ("clear", "reset", "Reset sort, search, and columns", "undo remove all"),
         ],
     ),
+    (
+        "Marks",
+        &[
+            ("mark <a-z>", "", "Set a mark at the current row", "bookmark remember"),
+            ("marks", "", "List the marks of this buffer", "bookmark show"),
+            ("delmark <a-z>", "delmarks", "Delete marks: delmark abc", "bookmark remove"),
+            ("delmarks!", "", "Delete all marks, those of an agent too", "bookmark remove clear example"),
+        ],
+    ),
     ("Columns", &[("cols <c1|c2|...>", "columns", "Show only named columns", "select cut choose keep hide"), ("cols all", "", "Show all columns", "unhide restore visible")]),
     ("Navigation", &[(":<number>", "", "Jump to line number", "goto go row"), (":<number>%", "", "Jump to percentage of file", "goto go percent")]),
     (
@@ -419,6 +430,8 @@ pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
             ("set max-memory <size|off>", "", "Keep nless to about this much memory (500mb, 2gb), in every run", "cap limit ram rows rolling buffer endless stream tail"),
             ("set at-limit <drop|pause|disconnect>", "", "What a full limit does, in every run: the oldest lines go, reading waits, or the input is closed", "max cap rolling buffer hold stop keep rows"),
             ("delim <d>", "delimiter", "Change delimiter", "separator csv tsv parse"),
+            ("header", "", "Read the first line as the header", "names titles"),
+            ("noheader", "", "Read the first line as a row, with the columns numbered", "headerless"),
         ],
     ),
     (
@@ -438,6 +451,7 @@ pub const EX_CATEGORIES: &[(&str, &[(&str, &str, &str, &str)])] = &[
         ],
     ),
     ("Column Types", &[("type <col> <type>", "", "Set column type (numeric/date/string/auto)", "cast number int float convert parse")]),
+    ("Agents", &[("audit", "", "Open the log of what agents did in this session", "history actions ai mcp claude")]),
     ("Other", &[("help", "", "Show this help screen", "docs manual keys commands")]),
 ];
 
@@ -543,6 +557,168 @@ fn filter_categories(cats: Vec<Cat>, query: &str) -> Vec<Cat> {
         })
         .filter(|(_, es)| !es.is_empty())
         .collect()
+}
+
+/// What a search shows: the entries, and the text to mark in them; or why
+/// there is nothing.
+type Found = Result<(Vec<Cat>, String), String>;
+
+/// The keys with a name of their own.
+const KEY_NAMES: &[&str] = &[
+    "space", "enter", "return", "escape", "esc", "tab", "backspace", "delete", "up", "down", "left", "right", "home", "end", "pageup",
+    "pagedown", "page_up", "page_down",
+];
+
+/// The key a query names, and whether it can be nothing else: one
+/// character or one with a modifier, and not a word such as `left`.
+fn key_named(query: &str) -> Option<(String, bool)> {
+    let q = query.trim();
+    if q.chars().count() == 1 {
+        return Some((q.to_string(), true));
+    }
+    let low = q.to_lowercase();
+    if KEY_NAMES.contains(&low.as_str()) {
+        return Some((crate::keymap::normalize(&low), false));
+    }
+    if let Some(n) = low.strip_prefix('f').filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+        return Some((format!("f{n}"), true));
+    }
+    // `alt+F` is not `alt+f`; with ctrl the terminal sends one for both
+    let mut mods = String::new();
+    let mut rest = q;
+    while let Some((m, r)) = rest.split_once('+').filter(|(_, r)| !r.is_empty()) {
+        let m = m.to_lowercase();
+        if !["ctrl", "alt", "shift"].contains(&m.as_str()) {
+            return None;
+        }
+        mods.push_str(&m);
+        mods.push('+');
+        rest = r;
+    }
+    if mods.is_empty() || (rest.chars().count() > 1 && !KEY_NAMES.contains(&rest.to_lowercase().as_str())) {
+        return None;
+    }
+    let base = if rest.chars().count() > 1 || mods.contains("ctrl+") { rest.to_lowercase() } else { rest.to_string() };
+    Some((crate::keymap::normalize(&format!("{mods}{base}")), true))
+}
+
+/// What `key` does in the table, as `App::on_key_inner` has it: the section
+/// and the description of its entry.
+fn bound_to(app: &App, key: &str) -> Option<(&'static str, &'static str)> {
+    let entry = |id: Option<&str>, k: &str| {
+        let is = |e: &&Entry| if id.is_some() { e.0 == id } else { e.0.is_none() && e.1 == k };
+        CATEGORIES.iter().find_map(|(n, es)| es.iter().find(is).map(|e| (*n, e.2)))
+    };
+    let id = app.bindings.resolve(key);
+    match key {
+        "'" => return entry(None, "' + a-z"),
+        "escape" => return None,
+        "enter" => return entry(None, "enter"),
+        "ctrl+c" => return Some(("Buffers", "Quit at once")),
+        "home" => return entry(Some("table.scroll_top"), ""),
+        "end" => return entry(Some("table.scroll_bottom"), ""),
+        "pagedown" => return entry(Some("table.page_down"), ""),
+        "pageup" => return entry(Some("table.page_up"), ""),
+        "left" | "right" if matches!(id, None | Some("table.cursor_left" | "table.cursor_right")) => {
+            return entry(None, "left / right");
+        }
+        k if k.len() == 1 && ("1"..="9").contains(&k) => return entry(None, "1-9"),
+        _ => {}
+    }
+    let id = id?;
+    // (`q` is bound twice, to the same)
+    let listed = if id == "buffer.quit" { "app.close_active_buffer" } else { id };
+    entry(Some(listed), "").or_else(|| crate::keymap::DEFAULTS.iter().find(|(i, _, _)| *i == id).map(|(_, _, d)| ("Other", *d)))
+}
+
+/// `found` before what else the query finds, each entry once.
+fn before(found: Vec<Cat>, rest: Vec<Cat>) -> Vec<Cat> {
+    let had: Vec<&str> = found.iter().flat_map(|(_, es)| es.iter().map(|e| e.2)).collect();
+    let rest: Vec<Cat> = rest
+        .into_iter()
+        .map(|(n, es)| (n, es.into_iter().filter(|e| !had.contains(&e.2)).collect::<Vec<_>>()))
+        .filter(|(_, es)| !es.is_empty())
+        .collect();
+    found.into_iter().chain(rest).collect()
+}
+
+/// A search of the keys: a key finds what it is bound to and nothing else,
+/// `:name` the command, and words the entries that answer them.
+fn search_keys(app: &App, query: &str) -> Found {
+    let q = query.trim();
+    if let Some((_, how)) = command_named(q).filter(|_| q.starts_with(':') && q.len() > 1) {
+        return how;
+    }
+    let words = || filter_categories(keybinding_categories(app), q);
+    let found = match key_named(q) {
+        None => words(),
+        Some((key, only)) => {
+            let shown = crate::keymap::display(&key);
+            let hit = bound_to(app, &key).map(|(n, d)| vec![(n, vec![(shown.clone(), "", d, "")])]);
+            match (hit, only) {
+                (Some(c), true) => return Ok((c, String::new())),
+                (None, true) => return Err(format!("{shown} is not bound in the {} keymap", app.bindings.name)),
+                (hit, false) => before(hit.unwrap_or_default(), words()),
+            }
+        }
+    };
+    if found.is_empty() { Err(format!("No keybindings match {}", crate::batch::py_repr(q))) } else { Ok((found, q.to_string())) }
+}
+
+/// The commands of that name, by any of its names (`f` is `filter`), when
+/// the query is `:name` or one word: those entries, and what a search for
+/// nothing else shows.
+fn command_named(query: &str) -> Option<(Vec<Cat>, Found)> {
+    let said = query.strip_prefix(':').unwrap_or(query);
+    let (name, args) = said.split_once(char::is_whitespace).unwrap_or((said, ""));
+    if name.is_empty() || (!query.starts_with(':') && !args.is_empty()) {
+        return None;
+    }
+    let name = name.to_lowercase();
+    // (`42` and `50%` are commands too)
+    let number = name.trim_end_matches('%').chars().all(|c| c.is_ascii_digit()).then(|| if name.ends_with('%') { ":<number>%" } else { ":<number>" });
+    let own = |c: &str| c.split([' ', '/']).next().unwrap_or("").to_string();
+    let real = |n: &str| crate::exmode::canonical(n).map_or(n.to_string(), str::to_string);
+    let pick = |is: &dyn Fn(&str, &str) -> bool| -> Vec<Cat> {
+        ex_categories()
+            .into_iter()
+            .map(|(n, es)| (n, es.into_iter().filter(|e| is(&e.0, e.1)).collect::<Vec<_>>()))
+            .filter(|(_, es)| !es.is_empty())
+            .collect()
+    };
+    let exact = pick(&|c, _| match number {
+        Some(n) => c == n,
+        None => real(&own(c)) == real(&name),
+    });
+    let only = if !exact.is_empty() {
+        exact.clone()
+    } else {
+        // (not all of it is typed yet)
+        pick(&|c, a| own(c).starts_with(&name) || a.starts_with(&name))
+    };
+    let narrowed = filter_categories(only.clone(), args);
+    let only = if narrowed.is_empty() { only } else { narrowed };
+    let how = if only.is_empty() { Err(format!(":{name} is not a command")) } else { Ok((only, said.trim().to_string())) };
+    Some((exact, how))
+}
+
+/// A search of the commands: `:name` or one letter finds that command and
+/// nothing else, a word that is a command finds it first.
+fn search_ex(query: &str) -> Found {
+    let q = query.trim();
+    let words = || filter_categories(ex_categories(), q);
+    let found = match command_named(q) {
+        Some((exact, how)) if q.starts_with(':') || q.chars().count() == 1 => {
+            // one letter is a command or none: not the start of one
+            if exact.is_empty() && !q.starts_with(':') {
+                return Err(format!(":{q} is not a command"));
+            }
+            return how;
+        }
+        Some((exact, _)) => before(exact, words()),
+        None => words(),
+    };
+    if found.is_empty() { Err(format!("No commands match {}", crate::batch::py_repr(q))) } else { Ok((found, q.to_string())) }
 }
 
 /// `_split_columns`: five sections left unfiltered; balanced by rows while
@@ -755,11 +931,12 @@ fn category_table(app: &App, cats: &[Cat], query: &str, key_w: usize, width: usi
 /// The Keybindings tab's body: two tables side by side, as Rich `Columns`
 /// does with `padding=(0, 3)`, or stacked when they don't fit.
 fn keys_body(app: &App, query: &str, width: usize) -> Vec<Line<'static>> {
-    let cats = filter_categories(keybinding_categories(app), query);
-    if cats.is_empty() {
-        return vec![Line::styled(format!("  No keybindings match {}", crate::batch::py_repr(query.trim())), Style::default().fg(color(app, "muted")))];
-    }
+    let (cats, mark) = match search_keys(app, query) {
+        Ok(f) => f,
+        Err(why) => return vec![Line::styled(format!("  {why}"), Style::default().fg(color(app, "muted")))],
+    };
     let (left, right) = split_columns(cats, !query.trim().is_empty());
+    let query = mark.as_str();
     let (l, lw) = category_table(app, &left, query, 12, width);
     if right.is_empty() {
         return l;
@@ -790,11 +967,10 @@ fn keys_body(app: &App, query: &str, width: usize) -> Vec<Line<'static>> {
 }
 
 fn ex_body(app: &App, query: &str, width: usize) -> Vec<Line<'static>> {
-    let cats = filter_categories(ex_categories(), query);
-    if cats.is_empty() {
-        return vec![Line::styled(format!("  No commands match {}", crate::batch::py_repr(query.trim())), Style::default().fg(color(app, "muted")))];
+    match search_ex(query) {
+        Ok((cats, mark)) => category_table(app, &cats, &mark, 22, width).0,
+        Err(why) => vec![Line::styled(format!("  {why}"), Style::default().fg(color(app, "muted")))],
     }
-    category_table(app, &cats, query, 22, width).0
 }
 
 // ------------------------------------------------------------------ markdown
@@ -1218,7 +1394,7 @@ pub fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     let mut top_y = area.y + 2;
     if h.tab < 2 {
         if let Some(tb) = &h.search[h.tab] {
-            let ph = if h.tab == KEYS_TAB { "Search keys and descriptions" } else { "Search commands and descriptions" };
+            let ph = if h.tab == KEYS_TAB { "Words, or a key: b, ctrl+d" } else { "Words, or a command: :sort" };
             draw_textbox(buf, Rect::new(area.x + 2, top_y, cw.saturating_sub(4), 3), tb, ph, h.search_focus);
             top_y += 3;
         }
@@ -1648,7 +1824,7 @@ mod tests {
         // the filler is looked for when it is all there is
         assert!(found("to").0.contains(&"W".to_string()));
         assert_eq!(found(""), found("   "));
-        assert_eq!(found("").0.len(), 70);
+        assert_eq!(found("").0.len(), 72);
     }
 
     #[test]
@@ -1680,6 +1856,84 @@ mod tests {
         // not by fewer: what is not shown answers no one or two letters
         assert!(!keys("fr").contains(&"m".to_string()));
         assert!(!keys("y").contains(&"m".to_string()));
+    }
+
+    #[test]
+    fn a_key_finds_what_it_is_bound_to_and_nothing_else() {
+        let ask = |keymap: &str, q: &str| -> Vec<(String, &'static str)> {
+            let l = crate::live_tests::live(&["-k", keymap]);
+            match search_keys(&l.app, q) {
+                Ok((cats, _)) => cats.into_iter().flat_map(|(_, es)| es.into_iter().map(|e| (e.0, e.2))).collect(),
+                Err(why) => vec![(why, "")],
+            }
+        };
+        let one = |k: &str, d: &'static str| vec![(k.to_string(), d)];
+        assert_eq!(ask("vim", "b"), one("b", "Left"));
+        assert_eq!(ask("less", "b"), one("b", "Page up"));
+        // one key and the other case of it
+        assert_eq!(ask("vim", "g"), one("g", "First row"));
+        assert_eq!(ask("vim", " G "), one("G", "Last row"));
+        assert_eq!(ask("vim", "q"), one("q", "Close buffer or quit"));
+        assert_eq!(ask("vim", ":"), one(":", "Ex mode (s/, sort, filter, w, q, ...)"));
+        assert_eq!(ask("vim", "+")[0].0, "+");
+        assert_eq!(ask("vim", "3"), one("3", "Switch to buffer"));
+        assert_eq!(ask("vim", "Ctrl+D"), one("ctrl+d", "Page down"));
+        assert_eq!(ask("emacs", "alt+F")[0].0, "alt+F");
+        assert_ne!(ask("emacs", "alt+F"), ask("emacs", "alt+f"));
+        assert_eq!(ask("vim", "z"), one("z is not bound in the vim keymap", ""));
+        assert_eq!(ask("vim", "ctrl+b"), one("ctrl+b is not bound in the vim keymap", ""));
+        // the name of a key can be a word too: the key is first
+        assert_eq!(ask("less", "space")[0], ("space".into(), "Page down"));
+        assert_eq!(ask("vim", "left")[0], ("left".into(), "Scroll left / right"));
+        assert!(ask("vim", "left").len() > 1);
+        assert!(ask("vim", "tab").len() > 3);
+        // a command is found from here too
+        assert_eq!(ask("vim", ":q"), one("q", "Close buffer or quit"));
+    }
+
+    /// Every key of every keymap says what it does.
+    #[test]
+    fn every_bound_key_is_found() {
+        for (name, _) in crate::config::builtin_keymaps() {
+            let l = crate::live_tests::live(&["-k", &name]);
+            for (id, keys) in &l.app.bindings.keys {
+                for k in keys {
+                    let (named, _) = key_named(&crate::keymap::display(k)).unwrap_or_else(|| panic!("{id}: {k}"));
+                    assert_eq!(&named, k);
+                    assert!(bound_to(&l.app, k).is_some(), "{name}: {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_is_found_by_its_name() {
+        let ask = |q: &str| -> Vec<String> {
+            match search_ex(q) {
+                Ok((cats, _)) => cats.into_iter().flat_map(|(_, es)| es.into_iter().map(|e| e.0)).collect(),
+                Err(why) => vec![why],
+            }
+        };
+        assert_eq!(ask(":sort"), ["sort <col> [asc|desc]"]);
+        assert_eq!(ask("w"), ["w [path]"]);
+        assert_eq!(ask(":write"), ["w [path]"]);
+        assert_eq!(ask(":f"), ask(":filter"));
+        assert_eq!(ask(":drop"), ["drop"]);
+        assert_eq!(ask(":set theme"), ["set theme <name>"]);
+        assert_eq!(ask(":42"), [":<number>"]);
+        assert_eq!(ask(":50%"), [":<number>%"]);
+        assert_eq!(ask("b"), [":b is not a command"]);
+        assert_eq!(ask(":zebra"), [":zebra is not a command"]);
+        // typed in part
+        assert_eq!(ask(":sor"), ["sort <col> [asc|desc]"]);
+        // without the colon the command is first, and the rest follows
+        assert_eq!(ask("drop")[0], "drop");
+        assert!(ask("drop").len() > 1);
+        assert_eq!(ask("sort by column"), found("sort by column").1);
+        // each command there is has an entry
+        for name in crate::exmode::names() {
+            assert!(!ask(&format!(":{name}"))[0].contains("not a command"), "{name}");
+        }
     }
 
     #[test]

@@ -61,6 +61,8 @@ pub fn bar_items(name: &str) -> Vec<(&'static str, &'static str)> {
             ("Column aggregations", "aggregations"),
             ("Row accounting", "row_accounting"),
             ("How this view was built", "view_recipe"),
+            ("Agent log", "agent_log"),
+            ("Next row an agent marked", "next_example"),
             ("View excluded lines", "view_unparsed_logs"),
             ("Reset highlights", "reset_highlights"),
             ("Select theme", "select_theme"),
@@ -926,6 +928,6 @@ mod tests {
     fn categories_complete() {
         let n: usize = crate::help::CATEGORIES.iter().map(|c| c.1.len()).sum();
         assert_eq!(crate::help::CATEGORIES.len(), 18);
-        assert_eq!(n, 70);
+        assert_eq!(n, 72);
     }
 }

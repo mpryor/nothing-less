@@ -6,8 +6,8 @@
            s/pat/rep/g  Substitute in all columns
            s/pat/rep/i  Case-insensitive substitute
           s/pat/rep/gi  All columns, case-insensitive
-
-                        Filtering & Sorting                                                                                            ▄▄
+                                                                                                                                       ▅▅
+                        Filtering & Sorting
  sort <col> [asc|desc]  Sort by column name
     filter <col> <pat>  Filter column by pattern (alias: f)
    exclude <col> <pat>  Exclude matches from column (alias: e)
@@ -18,8 +18,8 @@
 bucket _arrival <size>  The same, by when each row was read
                  clear  Reset sort, search, and columns (alias: reset)
 
-                        Columns
-      cols <c1|c2|...>  Show only named columns (alias: columns)
-              cols all  Show all columns
+                        Marks
+            mark <a-z>  Set a mark at the current row
+                 marks  List the marks of this buffer
  q to close · h/l to switch tabs · / to search
 --- toasts

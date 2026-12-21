@@ -1,4 +1,5 @@
 mod actions;
+mod agents;
 mod aggregate;
 mod app;
 mod batch;
@@ -10,6 +11,7 @@ mod control_server;
 mod dec;
 mod delimiter;
 mod difflib;
+mod examples;
 mod exmode;
 mod expr;
 mod help;

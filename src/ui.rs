@@ -73,6 +73,13 @@ fn draw_screen(f: &mut Frame, app: &mut App) {
     y += 2;
     let status_y = area.bottom().saturating_sub(1);
     let mut bottom = status_y;
+    let note = app.example_note();
+    if !note.is_empty() {
+        bottom = bottom.saturating_sub(note.len() as u16).max(y);
+        let st = Style::default().fg(color(app, "accent")).add_modifier(Modifier::BOLD);
+        let r = Rect::new(area.x, bottom, area.width, status_y - bottom);
+        f.render_widget(Paragraph::new(note.into_iter().map(Line::raw).collect::<Vec<_>>()).style(st), r);
+    }
     if let Some(p) = &app.prompt {
         let h = p.input.height().min(bottom.saturating_sub(y));
         bottom -= h;
@@ -399,7 +406,7 @@ fn draw_caption(f: &mut Frame, app: &App, area: Rect) {
     crate::textual::tall_border(f.buffer_mut(), r, color(app, "accent"), crate::textual::BG);
 }
 
-fn wrap_plain(text: &str, w: usize) -> Vec<String> {
+pub(crate) fn wrap_plain(text: &str, w: usize) -> Vec<String> {
     let mut out = vec![];
     let mut cur = String::new();
     for word in text.split(' ') {
@@ -780,7 +787,7 @@ fn draw_table(f: &mut Frame, app: &mut App, r: Rect, hits: &mut Hits) {
     for i in t.scroll_y..(t.scroll_y + rows_h).min(n) {
         let zebra = if i % 2 != 0 { odd_bg } else { even_bg };
         let is_cur_row = i == t.row;
-        let is_marked = !is_cur_row && marked.contains(&i);
+        let is_marked = (!is_cur_row && marked.contains(&i)) || t.examples.iter().any(|e| e.is(b, d, i));
         let fresh = t.fresh_since.is_some_and(|f| b.row_of(i) >= f) || (b.grouped() && is_fresh_group(b, i, t));
         let rc = if any_whole { row_color(&highlights, b, d, i, &vis) } else { None };
         let mut spans: Vec<Span> = vec![];
@@ -885,6 +892,7 @@ fn draw_raw(f: &mut Frame, app: &mut App, r: Rect) {
     let normal = Style::default().fg(color(app, "col_even_fg")).bg(color(app, "row_even_bg"));
     let new_fg = color(app, "highlight");
     let sm = Style::default().fg(color(app, "search_match_fg")).bg(color(app, "search_match_bg"));
+    let mark_bg = color(app, "mark_bg");
     let App { groups, streams, cur_group, .. } = app;
     let g = &mut groups[*cur_group];
     let t = &mut g.tabs[g.cur];
@@ -915,6 +923,9 @@ fn draw_raw(f: &mut Frame, app: &mut App, r: Rect) {
         if i != t.row {
             if let Some(rc) = row_color(&highlights, b, d, i, &vis) {
                 st = st.fg(rc);
+            }
+            if t.examples.iter().any(|e| e.is(b, d, i)) {
+                st = st.bg(mark_bg);
             }
         }
         let text = b.cell(d, i, c);

@@ -28,7 +28,7 @@ pub struct Feed {
 #[derive(Clone, Debug)]
 pub struct Origin {
     pub stream: usize,
-    parse: Parse,
+    pub parse: Parse,
     table: usize,
 }
 

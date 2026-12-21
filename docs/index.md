@@ -66,9 +66,9 @@ New here? Start with [Getting Started](getting-started.md), then the [Tutorials]
 - **Pipe mode** — use nless as a pipeline stage; `Q` quits immediately (piping output in pipe mode), batch mode with `--no-tui`, or `--tui` to force interactive mode; output as CSV, TSV, JSON Lines, raw lines, Markdown or HTML
 - **Sessions** — save and restore your complete workspace state including filters, sort, highlights, delimiter, cursor position, and multiple buffer groups
 - **Views** — save reusable analysis patterns (filters, sort, columns) and apply them to any dataset; undo to restore your previous state
-- **Help & settings** — `?` lists every key and command, searchable with `/` by name or by what other tools call it (`cut`, `uniq`, `grep -v`); its Config tab changes the theme, keymap and status bar in place
+- **Help & settings** — `?` lists every key and command, searchable with `/` by name or by what other tools call it (`cut`, `uniq`, `grep -v`), or by one key or command to see what it does (`b`, `:sort`); its Config tab changes the theme, keymap and status bar in place
 - **Themes & keymaps** — 10 built-in color themes (Dracula, Nord, Gruvbox, and more) plus custom theme support; configurable keymap presets
-- **Agent control (experimental)** — with `--listen`, an AI agent such as Claude Code can read the view you are looking at and open filtered, grouped or sorted tabs in it (see [Agent Control](agents.md))
+- **Agent control (experimental)** — with `--listen`, an AI agent such as Claude Code can read the view you are looking at and open filtered, grouped or sorted views in a group of its own, with a log of all it did under `o`, and move your cursor to a row you ask to be shown (see [Agent Control](agents.md))
 
 ## Demos
 

@@ -147,6 +147,21 @@ impl Reading {
 }
 
 impl App {
+    /// A stream with no input, whose lines nless writes itself.
+    pub fn own_stream(&mut self, name: &str, header: &str) -> usize {
+        let s = self.new_stream(false);
+        let now = crate::input::now();
+        let st = &mut self.streams[s];
+        st.own = true;
+        let si = st.data.lines.source_index(name);
+        st.data.lines.push(header, now, si);
+        // (the header is all of the first batch: the tab is set up from it
+        // at once, and not when the first row has come)
+        st.first_at = Some(now - crate::ingest::FIRST_BATCH_SECS);
+        st.arrived += 1;
+        s
+    }
+
     /// `:prof`: open the feed, or go to it where it is open.  `table`:
     /// show its rows as a table, and not the bars.
     pub fn open_prof(&mut self, table: bool) {
@@ -160,16 +175,7 @@ impl App {
             g.cur = g.tabs.iter().position(|t| t.panel).unwrap_or(g.cur);
             return;
         }
-        let s = self.new_stream(false);
-        let now = crate::input::now();
-        let st = &mut self.streams[s];
-        st.own = true;
-        let si = st.data.lines.source_index(NAME);
-        st.data.lines.push(HEADER, now, si);
-        // (the header is all of the first batch: the tab is set up from it
-        // at once, and not when the first row has come)
-        st.first_at = Some(now - crate::ingest::FIRST_BATCH_SECS);
-        st.arrived += 1;
+        let s = self.own_stream(NAME, HEADER);
         self.add_group(NAME.to_string(), s, false);
         let t = &mut self.groups[self.cur_group].tabs[0];
         t.forced = Some(",".to_string());

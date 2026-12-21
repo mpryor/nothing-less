@@ -1430,6 +1430,11 @@ impl Buffer {
         &self.pivot_hidden
     }
 
+    /// What is hidden now was chosen: new data does not show it.
+    pub fn keep_hidden(&mut self) {
+        self.pivot_hidden.clear();
+    }
+
     /// New data shows the columns grouping hid (`_pivot_hidden_columns`).
     pub fn reveal_pivot_hidden(&mut self) {
         if self.pivot_hidden.is_empty() {

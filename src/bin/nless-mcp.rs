@@ -33,7 +33,16 @@ nless_get_rows (small samples) -> nless_create_view to open a filtered / \
 grouped / sorted tab for the user. Prefer creating views over pulling many rows: \
 a `unique` view returns counts per key, and with `aggregates` sums, averages, \
 minimums, maximums and distinct counts per key, which is usually what you need. \
-To color rows without hiding any, use nless_highlight.";
+To color rows without hiding any, use nless_highlight. \
+When the user asks to be shown something, or an example would make your answer plain, \
+nless_show_row puts their cursor on a row, with a note from you. \
+When lines were dropped at the parse step, nless_get_unparsed reads them. To split the lines \
+another way, pass `delimiter` to nless_create_view for a new tab; use nless_set_delimiter to \
+change a tab of the user's in place, when they ask for that.\n\
+Your views open in a buffer group of your own, named after you. A tab index counts within its \
+group: pass 'group' along with it, as nless_list_sessions and the result of each call give them; \
+without it the group the user is looking at is meant. The first tab of your group \
+is a log of every call you make, for the user to read.";
 
 const TOOLS: &str = include_str!("../mcp_tools.json");
 
@@ -45,6 +54,11 @@ const SPEC_KEYS: [&str; 11] =
 unsafe extern "C" {
     fn getuid() -> u32;
     fn kill(pid: i32, sig: i32) -> i32;
+}
+
+thread_local! {
+    /// What the client calls itself in `initialize`: the user sees it.
+    static CLIENT_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -116,7 +130,10 @@ impl ControlClient {
     fn call(&mut self, method: &str, params: Option<J>) -> Result<J, String> {
         self.next_id += 1;
         let params = params.filter(|p| p.as_object().is_some_and(|m| !m.is_empty())).unwrap_or(json!({}));
-        let req = json!({"id": self.next_id, "method": method, "params": params});
+        let mut req = json!({"id": self.next_id, "method": method, "params": params});
+        if let Some(n) = CLIENT_NAME.with(|n| n.borrow().clone()) {
+            req["agent"] = J::String(n);
+        }
         let sock = UnixStream::connect(&self.path).map_err(|e| format!("cannot connect to {}: {}", self.path, os_error(&e)))?;
         let t = Some(Duration::from_secs_f64(self.timeout));
         let _ = sock.set_read_timeout(t);
@@ -240,16 +257,22 @@ fn call_tool(name: &str, args: &Map<String, J>) -> Result<J, String> {
         return Ok(J::Array(out));
     }
     let mut client = client_for(args.get("pid"))?;
+    // the tab a tool is about, with its group when that is given
+    let at = |more: J| {
+        let mut p = Map::new();
+        p.insert("tab".into(), get(args, "tab"));
+        p.extend(args.get("group").map(|g| ("group".to_string(), g.clone())));
+        if let J::Object(m) = more {
+            p.extend(m);
+        }
+        J::Object(p)
+    };
     match name {
         "nless_get_view" => {
-            let mut p = Map::new();
-            p.insert("tab".into(), get(args, "tab"));
-            if let Some(a) = args.get("accounting") {
-                p.insert("accounting".into(), J::Bool(truthy(a)));
-            }
-            client.call("get_view", Some(J::Object(p)))
+            let more = args.get("accounting").map_or(json!({}), |a| json!({"accounting": truthy(a)}));
+            client.call("get_view", Some(at(more)))
         }
-        "nless_get_rows" => client.call("get_rows", Some(pick(args, &["tab", "offset", "limit", "columns"]))),
+        "nless_get_rows" => client.call("get_rows", Some(pick(args, &["group", "tab", "offset", "limit", "columns"]))),
         "nless_create_view" => {
             let mut p = Map::new();
             p.insert("spec".into(), pick(args, &SPEC_KEYS));
@@ -257,17 +280,26 @@ fn call_tool(name: &str, args: &Map<String, J>) -> Result<J, String> {
             if let Some(s) = args.get("source_tab") {
                 p.insert("source_tab".into(), s.clone());
             }
+            for k in ["group", "delimiter", "header"] {
+                p.extend(args.get(k).map(|v| (k.to_string(), v.clone())));
+            }
             client.call("create_view", Some(J::Object(p)))
         }
-        "nless_close_tab" => client.call("close_tab", Some(json!({"tab": get(args, "tab")}))),
+        "nless_close_tab" => client.call("close_tab", Some(at(json!({})))),
         "nless_rename_tab" => {
-            client.call("rename_tab", Some(json!({"tab": get(args, "tab"), "name": get(args, "name")})))
+            client.call("rename_tab", Some(at(json!({"name": get(args, "name")}))))
         }
         "nless_highlight" => {
-            client.call("highlight", Some(pick(args, &["tab", "pattern", "column", "color", "scope", "remove"])))
+            client.call("highlight", Some(pick(args, &["group", "tab", "pattern", "column", "color", "scope", "remove"])))
         }
-        "nless_export_recipe" => client.call("export_recipe", Some(json!({"tab": get(args, "tab")}))),
-        "nless_focus_tab" => client.call("focus_tab", Some(json!({"tab": get(args, "tab")}))),
+        "nless_show_row" => {
+            let keys = ["row", "pattern", "column", "where", "occurrence", "cursor_column", "note", "focus", "mark", "clear"];
+            client.call("show_row", Some(at(pick(args, &keys))))
+        }
+        "nless_get_unparsed" => client.call("get_unparsed", Some(pick(args, &["group", "tab", "offset", "limit"]))),
+        "nless_set_delimiter" => client.call("set_delimiter", Some(at(pick(args, &["delimiter", "header"])))),
+        "nless_export_recipe" => client.call("export_recipe", Some(at(json!({})))),
+        "nless_focus_tab" => client.call("focus_tab", Some(at(json!({})))),
         _ => Err(format!("unknown tool: {name}")),
     }
 }
@@ -283,6 +315,8 @@ pub fn handle_message(msg: &Map<String, J>) -> Option<J> {
     let params = msg.get("params").filter(|p| truthy(p)).cloned().unwrap_or(json!({}));
     match method.and_then(J::as_str) {
         Some("initialize") => {
+            let info = |k: &str| params.get("clientInfo")?.get(k)?.as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+            CLIENT_NAME.with(|n| *n.borrow_mut() = info("title").or_else(|| info("name")));
             let requested = params.get("protocolVersion").and_then(J::as_str);
             let version = requested.filter(|r| SUPPORTED_PROTOCOL_VERSIONS.contains(r)).unwrap_or(DEFAULT_PROTOCOL_VERSION);
             ok(json!({
@@ -364,7 +398,7 @@ mod tests {
             r#"{"jsonrpc": "2.0", "id": 5, "error": {"code": -32601, "message": "method not found: None"}}"#
         );
         let tools = handle(r#"{"id":6,"method":"tools/list"}"#).unwrap();
-        for name in ["nless_list_sessions", "nless_create_view", "nless_highlight", "nless_export_recipe", "nless_focus_tab"] {
+        for name in ["nless_list_sessions", "nless_create_view", "nless_highlight", "nless_export_recipe", "nless_focus_tab", "nless_show_row", "nless_get_unparsed", "nless_set_delimiter"] {
             assert!(tools.contains(&format!(r#""name": "{name}""#)), "{name}");
         }
     }

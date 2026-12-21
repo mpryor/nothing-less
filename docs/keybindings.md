@@ -53,6 +53,7 @@ nless uses vi-like keybindings. Press `?` inside the app to view this reference.
 | `:mark a`–`z` | Set a mark at the current row |
 | `'` + `a`–`z` | Jump to a mark |
 | `''` | Jump to the previous cursor position |
+| `.` | Go to the next [row an agent marked](agents.md#rows-it-shows-you) |
 
 ## Column Visibility
 
@@ -165,6 +166,7 @@ Buckets follow each other without overlapping, and a stretch of time in which no
 | `a` | Show aggregations for the current column (count, distinct, sum, avg, min, max) |
 | `=` | Row accounting: recount the view from its source lines and show where every line went |
 | `V` | Recipe panel: how this view was built, step by step |
+| `o` | [Log of what an agent did](agents.md#the-agents-group-and-its-log) in this session. Again for the next agent, and after the last to go back |
 
 ### How a column is ordered
 
@@ -438,7 +440,7 @@ The feed is nless's own and not an input: no limit drops or stops its rows, `:pa
 
 | Key | Action |
 |-----|--------|
-| `S` | Open the session menu — save, load, rename, or delete sessions. Sessions capture your entire workspace (all buffer groups and their state) tied to a specific data source. When opening a file that matches a saved session, nless prompts to restore it. |
+| `S` | Open the session menu — save, load, rename, or delete sessions. Sessions capture your entire workspace (all buffer groups and their state) tied to a specific data source. When opening a file that matches a saved session, nless prompts to restore it. With another file open, it asks whether to use the session on that file or to open the one it was saved with. |
 | `v` | Open the view menu — save, load, rename, or delete views. Views capture a single buffer's analysis settings (filters, sort, columns, highlights) and can be applied to any dataset. Undo restores the buffer to its previous state. |
 
 ## Help
@@ -449,6 +451,10 @@ The feed is nless's own and not an input: no limit drops or stops its rows, `:pa
 | `#` | Type a caption and show it over the table for a few seconds, for demos and recordings. `nless --demo` names each key on screen as you press it |
 
 In the help screen, `/` searches the keybindings or the ex-mode commands. The words can come in any order and form (`columns splitting` finds `Split column`), and an action is also found by what other tools call it: `cut`, `awk`, `grep -v`, `uniq`, `order by`, `yank`, `freeze`. `Enter` leaves the search box and keeps the list filtered, `/` goes back to the box, and `Esc` in the box clears the search.
+
+To see what one key does, type only that key: `b`, `G`, `ctrl+d`, `alt+F`. You get what it is bound to in the keymap you use and nothing else, or that it is not bound. Case counts: `g` and `G` are two keys. The name of a key that is also a word, such as `space`, `tab` or `left`, shows the key first and then whatever else the word finds.
+
+To see one ex command, type it with its colon: `:sort`, `:w`, `:set theme`. Any of its names will do (`:f` is `:filter`), and it works on either tab. On the **Ex Mode** tab one letter is read as a command too, and a word that is a command, such as `drop`, comes first among what is found.
 
 The **Config** tab changes the settings in place: the theme, the keymap, `show_getting_started` and `status_format`. A change applies and is saved to the config file right away.
 
@@ -514,7 +520,8 @@ Ex mode supports the following commands:
 | `mark <a-z>` | | Set a mark at the current row |
 | `marks` | | List all marks in the current buffer |
 | `delmark <a-z>` | `delmarks` | Delete mark(s) (e.g. `:delmark a` or `:delmark abc`) |
-| `delmarks!` | | Delete all marks |
+| `delmarks!` | | Delete all marks, those of an agent too |
+| `audit` | | Open the [log](agents.md#the-agents-group-and-its-log) of what agents did in this session, the same as `o` |
 | `help` | | Show the help screen |
 
 ### Expressions

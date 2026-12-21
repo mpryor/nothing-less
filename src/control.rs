@@ -9,11 +9,12 @@ use fancy_regex::Regex as FRegex;
 use serde_json::{Map, Value as J, json};
 
 use crate::aggregate::{Aggregate, parse_aggregate};
-use crate::app::{App, Highlight, Severity, Tab};
+use crate::app::{App, Highlight, Tab};
 use crate::buffer::{Buffer, COUNT, Column, Derive, Filter, SOURCE, Src};
 use crate::delimiter::Delimiter;
 use crate::expr::{Expr, compile_condition, compile_expr};
-use crate::pyfmt::{py_repr, py_strip};
+pub use crate::pyfmt::py_repr;
+use crate::pyfmt::py_strip;
 
 pub const DEFAULT_ROW_LIMIT: i64 = 50;
 pub const MAX_ROW_LIMIT: i64 = 1000;
@@ -553,6 +554,8 @@ pub fn apply_view_spec(b: &mut Buffer, spec: &ViewSpec) -> Result<Vec<String>, S
             for c in b.columns.iter_mut() {
                 c.hidden = !keep.contains(&c.name);
             }
+            // (chosen by name, they stay so when new rows arrive)
+            b.keep_hidden();
         }
     }
     Ok(warnings)
@@ -715,20 +718,117 @@ pub fn buffer_rows(app: &App, t: &Tab, offset: i64, limit: i64, columns: Option<
     }))
 }
 
+/// What an agent may give as a delimiter: (what `D` takes, the name of the
+/// log format).
+fn read_delimiter(given: &str) -> Result<(String, Option<String>), String> {
+    if let Some(f) = crate::logformats::by_name(given) {
+        return Ok((f.pattern, Some(f.name)));
+    }
+    let value = match given.to_lowercase().as_str() {
+        "" => return Err("'delimiter' is empty".into()),
+        "csv" | "comma" => ",",
+        "tsv" | "tab" => "\\t",
+        "pipe" | "\\|" => "|",
+        "semicolon" => ";",
+        "space-aligned" => "space+",
+        _ => given,
+    };
+    match FRegex::new(&crate::delimiter::to_rust_regex(value)) {
+        Err(e) if value.contains('(') => return Err(format!("invalid regex in 'delimiter': {e}")),
+        Ok(re) if re.captures_len() > 1 && re.capture_names().skip(1).any(|n| n.is_none()) => {
+            return Err("the regex in 'delimiter' has unnamed groups; name them, (?P<name>...), or make them non-capturing with (?:...)".into());
+        }
+        _ => {}
+    }
+    Ok((value.to_string(), None))
+}
+
 impl App {
-    /// `_create_view_from_spec`: a new tab derived from tab `source` of the
-    /// active group.  Returns the new tab's index and the warnings.
+    /// A new tab at the end of group `into` with every line of the input of
+    /// tab `source`, split at `delimiter`, or read with or without a header
+    /// line.  The source is left as it is.
+    pub fn reparsed_tab(
+        &mut self,
+        (from, source): (usize, usize),
+        into: usize,
+        delimiter: Option<&str>,
+        header: Option<bool>,
+    ) -> Result<usize, String> {
+        let pane = self.alloc_pane();
+        let t = &self.groups[from].tabs[source];
+        let (Some(b), Some(now)) = (t.buf.as_ref(), t.parse.splitter.as_ref()) else {
+            return Err("the source tab is still loading".into());
+        };
+        if t.unparsed_of.is_some() {
+            return Err("a tab of excluded lines (~) cannot be split another way; name the tab its lines came from".into());
+        }
+        let (value, format) = match delimiter {
+            Some(d) => read_delimiter(d)?,
+            None => (delimiter_value(&now.delim), None),
+        };
+        let new = crate::ingest::parse_delimiter_input(&value)?;
+        if header.is_some() && crate::ingest::headerless(&new) {
+            return Err("'header' is for delimited text: raw lines, JSON, log formats and regexes have no header line".into());
+        }
+        if let Delimiter::Str(s) = &new {
+            let lines = &self.streams[t.stream].data.lines;
+            if !(0..lines.len()).any(|i| lines.get(i).contains(s.as_str())) {
+                return Err(format!(
+                    "no line has the delimiter {} in it; it is taken as plain text unless it is a regex with named groups",
+                    py_repr(s)
+                ));
+            }
+        }
+        let mut nt = t.derive(pane, String::new(), Buffer::new(b.table, vec![]));
+        nt.search = None;
+        nt.redetect = None;
+        nt.column_history = Default::default();
+        (nt.row, nt.col, nt.scroll_x, nt.scroll_y) = (0, 0, 0, 0);
+        if header.is_some() {
+            nt.parse.header_given = header;
+        }
+        self.groups[into].tabs.push(nt);
+        let ti = self.groups[into].tabs.len() - 1;
+        crate::joined::prepare(self, into, ti, &value);
+        let App { groups, streams, .. } = self;
+        let t = &mut groups[into].tabs[ti];
+        let d = &mut streams[t.stream].data;
+        let tables = d.tables.len();
+        let mut notes = crate::ingest::Notes::default();
+        let old = t.buf.take().unwrap();
+        let failed = match crate::ingest::switch_delimiter(d, &mut t.parse, &old, &value, &mut notes) {
+            Some(mut b) => {
+                d.catch_up();
+                b.rebuild(d);
+                let none = b.len() == 0 && matches!(new, Delimiter::Regex { .. });
+                t.buf = Some(b);
+                none.then(|| "no line matches the regex in 'delimiter'; it has to match from the start of a line".to_string())
+            }
+            None => Some(notes.errors.pop().unwrap_or_else(|| "the source tab is still loading".into())),
+        };
+        if let Some(e) = failed {
+            d.tables.truncate(tables);
+            groups[into].tabs.pop();
+            return Err(e);
+        }
+        t.parse.name = format;
+        Ok(ti)
+    }
+
+    /// `_create_view_from_spec`: a new tab in group `into`, derived from
+    /// tab `source` (its group, its index).  Returns the new tab's index
+    /// and the warnings.
     pub fn create_view_from_spec(
         &mut self,
-        source: usize,
+        (from, source): (usize, usize),
+        into: usize,
         spec: &ViewSpec,
         name: &str,
         activate: bool,
     ) -> Result<(usize, Vec<String>), String> {
         let recipe = describe_spec(spec);
         let pane = self.alloc_pane();
-        let gi = self.cur_group;
-        let t = &self.groups[gi].tabs[source];
+        let t = &self.groups[from].tabs[source];
         let Some(src) = t.buf.as_ref() else {
             return Err("failed to build view: the source tab is still loading".into());
         };
@@ -737,10 +837,7 @@ impl App {
         let mut nb = src.derive_tab();
         let warnings = match apply_view_spec(&mut nb, spec) {
             Ok(w) => w,
-            Err(e) => {
-                self.notify(format!("Error: {e}"), Severity::Error);
-                return Err(format!("failed to build view: {e}"));
-            }
+            Err(e) => return Err(format!("failed to build view: {e}")),
         };
         nb.rebuild(data);
         let rows = nb.len();
@@ -750,7 +847,7 @@ impl App {
         nt.fresh_since = Some(fresh);
         nt.skip = Some(skip);
         nt.agent_created = true;
-        nt.agent_recipe = Some(recipe.clone());
+        nt.agent_recipe = Some(recipe);
         nt.row = nt.row.min(rows.saturating_sub(1));
         nt.widths_valid = false;
         nt.flash(format!("Agent view {} → {} rows", crate::app::commas(src_rows), crate::app::commas(rows)));
@@ -760,22 +857,12 @@ impl App {
                 nt.search = Some(crate::app::Search::new(s, re, b, data));
             }
         }
-        let g = &mut self.groups[gi];
+        let g = &mut self.groups[into];
         g.tabs.push(nt);
         let idx = g.tabs.len() - 1;
         if activate {
             g.cur = idx;
-        }
-        // `_show_agent_recipe`
-        let mut lines: Vec<String> = recipe.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect();
-        if lines.is_empty() {
-            lines.push("copy of source".into());
-        }
-        lines.extend(warnings.iter().map(|w| format!("⚠ {w}")));
-        self.notify_titled(&format!("Agent built {name}"), &lines.join("\n"), Severity::Info, 10.0);
-        if !activate {
-            let group = self.groups[gi].name.clone();
-            self.notify(format!("Buffer ready: {name} ({group})"), Severity::Info);
+            self.cur_group = into;
         }
         self.dirty = true;
         Ok((idx, warnings))

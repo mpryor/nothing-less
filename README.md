@@ -111,7 +111,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - **JSON & log parsing** — extract nested JSON fields into columns. 22 common log formats (syslog, Apache, HAProxy, Spring Boot, Rails, and more) are detected on load, also behind the prefix that `stern`, `kubectl logs --prefix` or `docker compose logs` puts on each line. Parse anything else with a regex, and save it as a format of your own.
 - **Results you can check** — row accounting (`=`) shows where every line of the input went, `V` shows how a view was built, and `:recipe` exports it as a file that `nless --replay` rebuilds and checks without the TUI.
 - **Pipe mode** — use nless as a pipeline stage with `Q` to pipe and exit, or `--no-tui` for batch mode. Output as CSV, TSV, JSON Lines, raw lines, Markdown or HTML.
-- **Agent control (experimental)** — with `--listen`, an AI agent such as Claude Code can read the view you are looking at and open filtered, grouped or sorted tabs in it, through the `nless-mcp` bridge that is installed with nless. See [Agent Control](https://mpryor.github.io/nothing-less/agents/).
+- **Agent control (experimental)** — with `--listen`, an AI agent such as Claude Code can read the view you are looking at and open filtered, grouped or sorted views in a group of its own, with a log of all it did under `o`. Ask it to show you a row and it moves your cursor there. It works through the `nless-mcp` bridge that is installed with nless. See [Agent Control](https://mpryor.github.io/nothing-less/agents/).
 
 <details>
 <summary>All features</summary>
@@ -151,7 +151,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - **Pipe mode** — use nless as a pipeline stage. Interactive exploration with `Q` to pipe and exit, batch mode with `--no-tui`, or `--tui` to force interactive mode.
 - **Mouse support** — click column headers to sort, double-click pivot rows to drill in, right-click for context menus, navigate via the menu bar.
 - **Merge files** — combine multiple files into a single view with a `_source` column using `--merge`.
-- **Agent control (experimental)** — `nless --listen` lets an agent drive the session through `nless-mcp`. It sees what you see, the tabs it opens are marked `✦`, and it cannot close yours.
+- **Agent control (experimental)** — `nless --listen` lets an agent drive the session through `nless-mcp`. It sees what you see, the tabs it opens are in a group of its own and marked `✦`, `o` shows a log of all it did, and it cannot close yours.
 
 </details>
 
@@ -297,6 +297,8 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 **Agents**:
 - `nless --listen` - open a local control socket for this session
 - `claude mcp add nless -- nless-mcp` - register the bridge with Claude Code, once
+- `o` - show the log of what the agent did; again to go back
+- `.` - go to the next row the agent marked
 
 **Mouse**:
 - Left-click column headers to sort

@@ -95,6 +95,9 @@ pub struct BufferState {
     pub source_labels: Vec<String>,
     pub marks: Vec<(String, i64)>,
     pub aggregates: Vec<String>,
+    /// For a view in the group of an agent: the saved group whose input it
+    /// is of.
+    pub source_group: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,7 +125,13 @@ impl Session {
 
     /// Non-empty data sources across the groups.
     pub fn data_sources(&self) -> Vec<String> {
-        self.groups.iter().filter_map(|g| g.data_source.clone()).filter(|s| !s.is_empty()).collect()
+        let mut all: Vec<String> = vec![];
+        for s in self.groups.iter().filter_map(|g| g.data_source.as_ref()) {
+            if !s.is_empty() && !all.contains(s) {
+                all.push(s.clone());
+            }
+        }
+        all
     }
 }
 
@@ -251,6 +260,9 @@ pub(crate) fn state_to_value(s: &BufferState) -> Value {
     // written only when so: a table with a header is saved as Python saves it
     if s.no_header {
         v["no_header"] = Value::Bool(true);
+    }
+    if let Some(g) = s.source_group {
+        v["source_group"] = Value::from(g);
     }
     v
 }
@@ -453,6 +465,7 @@ pub fn state_from_value(v: &Value) -> Result<BufferState, String> {
         source_labels: strings(b, "source_labels")?,
         marks,
         aggregates: strings(b, "aggregates")?,
+        source_group: b.get("source_group").and_then(Value::as_i64),
     })
 }
 
@@ -846,36 +859,53 @@ fn abspath(p: &str) -> String {
     std::path::absolute(p).map(|a| a.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string())
 }
 
-fn capture_session(app: &App, name: &str) -> Session {
+pub fn capture_session(app: &App, name: &str) -> Session {
     // (nless's own feed, `:prof`, is of this run: it is not saved)
-    let saved: Vec<usize> = (0..app.groups.len()).filter(|&gi| !app.streams[app.groups[gi].stream].own).collect();
-    let current = saved.iter().position(|&gi| gi == app.cur_group).unwrap_or(0);
-    let groups = saved
-        .into_iter()
-        .map(|gi| {
+    let inputs: Vec<usize> = (0..app.groups.len()).filter(|&gi| !app.streams[app.groups[gi].stream].own).collect();
+    // the tabs of the tables under the first are not saved, nor
+    // those made from them: a tab is made again as a view of the
+    // first table.  They open by themselves when the input is read
+    let kept = |gi: usize, t: &Tab| app.groups[gi].tabs.first().is_some_and(|first| first.parse.start == t.parse.start);
+    let capture = |t: &Tab| {
+        let st = &app.streams[t.stream];
+        capture_tab(t, &st.data, st.merged)
+    };
+    let mut current = inputs.iter().position(|&gi| gi == app.cur_group).unwrap_or(0);
+    let mut groups: Vec<SessionGroup> = inputs
+        .iter()
+        .map(|&gi| {
             let g = &app.groups[gi];
-            // the tabs of the tables under the first are not saved, nor
-            // those made from them: a tab is made again as a view of the
-            // first table.  They open by themselves when the input is read
-            let start = g.tabs.first().map(|t| t.parse.start);
-            let kept = |t: &&Tab| Some(t.parse.start) == start;
-            let cur = g.tabs.get(g.cur).filter(kept).map_or(0, |_| g.tabs[..g.cur].iter().filter(kept).count());
+            let cur = g.tabs.get(g.cur).filter(|t| kept(gi, t)).map_or(0, |_| g.tabs[..g.cur].iter().filter(|t| kept(gi, t)).count());
             SessionGroup {
                 name: g.name.clone(),
                 data_source: data_source(app, gi),
-                buffers: g
-                    .tabs
-                    .iter()
-                    .filter(kept)
-                    .map(|t| {
-                        let st = &app.streams[t.stream];
-                        capture_tab(t, &st.data, st.merged)
-                    })
-                    .collect(),
+                buffers: g.tabs.iter().filter(|t| kept(gi, t)).map(capture).collect(),
                 active_buffer_idx: cur as i64,
             }
         })
         .collect();
+    // the group of an agent: its views, each with the group of its input,
+    // and not its log, which is of this run
+    for (gi, g) in app.groups.iter().enumerate() {
+        if !app.agents.iter().any(|a| a.stream == g.stream) {
+            continue;
+        }
+        let (mut buffers, mut cur) = (vec![], 0);
+        for (ti, t) in g.tabs.iter().enumerate() {
+            let input = app.input_stream(t.stream);
+            let Some(of) = inputs.iter().position(|&i| app.groups[i].stream == input && kept(i, t)) else { continue };
+            if ti == g.cur {
+                cur = buffers.len();
+            }
+            buffers.push(BufferState { source_group: Some(of as i64), ..capture(t) });
+        }
+        let Some(of) = buffers.first().and_then(|b| b.source_group) else { continue };
+        if gi == app.cur_group {
+            current = groups.len();
+        }
+        let data_source = groups[of as usize].data_source.clone();
+        groups.push(SessionGroup { name: g.name.clone(), data_source, buffers, active_buffer_idx: cur as i64 });
+    }
     Session::new(name.to_string(), groups, current as i64)
 }
 
@@ -1208,24 +1238,34 @@ pub(crate) fn apply_to(app: &mut App, gi: usize, ti: usize, s: &BufferState) -> 
     skipped
 }
 
+/// Say what of a session does not fit the input it is loaded on.
+fn say_skipped(app: &mut App, gi: usize, ti: usize, skipped: &[String]) {
+    if !skipped.is_empty() {
+        let name = app.groups[gi].tabs[ti].name.clone();
+        app.notify(format!("{name}: {} skipped: {}", skipped.len(), skipped.join(", ")), Severity::Warning);
+    }
+}
+
 /// A tab with session state waiting has just been set up.
 pub fn apply_pending(app: &mut App, gi: usize, ti: usize) {
     if let Some(s) = app.groups[gi].tabs[ti].pending.take() {
-        apply_to(app, gi, ti, &s);
+        let skipped = apply_to(app, gi, ti, &s);
+        say_skipped(app, gi, ti, &skipped);
     }
 }
 
 // ------------------------------------------------------------------- load
 
-/// A tab for saved state `s` in group `gi` (`_create_additional_buffers`).
-fn add_tab(app: &mut App, gi: usize, i: usize, s: &BufferState) {
+/// A tab for saved state `s` in group `gi`, on the input of group `from`
+/// (`_create_additional_buffers`).
+fn add_tab(app: &mut App, from: usize, gi: usize, i: usize, s: &BufferState) {
     // Excluded-lines tabs are not rebuilt (Python recreates them).
     if s.tab_name.contains("unparsed") {
         return;
     }
     let name = if s.tab_name.is_empty() { format!("buffer {}", i + 1) } else { s.tab_name.clone() };
     let pane = app.alloc_pane();
-    let g = &app.groups[gi];
+    let g = &app.groups[from];
     let src = &g.tabs[0];
     let mut t = Tab::new_pub(pane, name, g.stream, src.parse.start, src.parse.merged);
     t.forced = src.forced.clone();
@@ -1237,10 +1277,32 @@ fn clamp_idx(i: i64, len: usize) -> usize {
     (i.max(0) as usize).min(len.saturating_sub(1))
 }
 
+/// The input a session is loaded on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum On {
+    /// The one that is open, such as another file of the same kind.
+    Open,
+    /// The file it was saved with.
+    Saved,
+}
+
+/// The file `s` was saved with, where it is there and is not the one open.
+pub fn other_file(app: &App, s: &Session) -> Option<String> {
+    let gi = (0..app.groups.len()).find(|&gi| !app.streams[app.groups[gi].stream].own)?;
+    let current = app.stream_path(app.groups[gi].stream).map(|p| abspath(&p));
+    let ds = s.groups.first()?.data_source.as_deref()?;
+    let other = !ds.is_empty() && !ds.starts_with('⏵') && Path::new(ds).exists() && current.as_deref() != Some(ds);
+    other.then(|| ds.to_string())
+}
+
 /// `_load_session`
-pub fn load_session(app: &mut App, s: &Session) {
+pub fn load_session(app: &mut App, s: &Session, on: On) {
     if s.groups.is_empty() {
         return;
+    }
+    // (the group of an agent can be first, when that of the input was closed)
+    if let Some(gi) = (0..app.groups.len()).find(|&gi| !app.streams[app.groups[gi].stream].own) {
+        app.groups.swap(0, gi);
     }
     while app.groups.len() > 1 {
         app.cur_group = app.groups.len() - 1;
@@ -1251,12 +1313,8 @@ pub fn load_session(app: &mut App, s: &Session) {
     app.groups[0].cur = 0;
 
     let g0 = &s.groups[0];
-    let current = app.stream_path(app.groups[0].stream).map(|p| abspath(&p));
-    let reload = g0.data_source.as_deref().filter(|ds| {
-        !ds.is_empty() && !ds.starts_with('⏵') && Path::new(ds).exists() && current.as_deref() != Some(*ds)
-    });
-    if let Some(ds) = reload {
-        let base = basename(ds);
+    if let Some(ds) = other_file(app, s).filter(|_| on == On::Saved) {
+        let base = basename(&ds);
         let name = if g0.name.is_empty() { format!("📄 {base}") } else { g0.name.clone() };
         app.open_source(Source::File(ds.to_string()), name.clone(), &base);
         let newg = app.groups.pop().unwrap();
@@ -1269,15 +1327,26 @@ pub fn load_session(app: &mut App, s: &Session) {
             app.groups[0].tabs[0].pending = Some(Box::new(b0.clone()));
         }
     } else if let Some(b0) = g0.buffers.first() {
-        apply_to(app, 0, 0, b0);
+        let skipped = apply_to(app, 0, 0, b0);
+        say_skipped(app, 0, 0, &skipped);
     }
     app.cur_group = 0;
     for (i, bs) in g0.buffers.iter().enumerate().skip(1) {
-        add_tab(app, 0, i, bs);
+        add_tab(app, 0, 0, i, bs);
     }
 
     let mut skipped = vec![];
+    // where each saved group is now
+    let mut at = vec![Some(0)];
     for gs in s.groups.iter().skip(1) {
+        if gs.buffers.iter().any(|b| b.source_group.is_some()) {
+            at.push(load_agent_group(app, gs, &at));
+            if at.last() == Some(&None) {
+                skipped.push(format!("{} (no source)", gs.name));
+            }
+            continue;
+        }
+        at.push(None);
         let ds = gs.data_source.clone().unwrap_or_default();
         if let Some(cmd) = ds.strip_prefix("⏵") {
             let cmd = cmd.strip_prefix(' ').unwrap_or(cmd).to_string();
@@ -1299,8 +1368,9 @@ pub fn load_session(app: &mut App, s: &Session) {
             app.groups[gi].tabs[0].pending = Some(Box::new(b0.clone()));
         }
         for (i, bs) in gs.buffers.iter().enumerate().skip(1) {
-            add_tab(app, gi, i, bs);
+            add_tab(app, gi, gi, i, bs);
         }
+        *at.last_mut().unwrap() = Some(gi);
         let n = app.groups[gi].tabs.len();
         app.groups[gi].cur = clamp_idx(gs.active_buffer_idx, n);
     }
@@ -1309,7 +1379,7 @@ pub fn load_session(app: &mut App, s: &Session) {
         app.groups[0].tabs[0].name = name;
     }
     if s.groups.len() > 1 {
-        app.cur_group = clamp_idx(s.active_group_idx, app.groups.len());
+        app.cur_group = at.get(s.active_group_idx.max(0) as usize).copied().flatten().unwrap_or(0);
         if !skipped.is_empty() {
             app.notify_for(format!("Skipped {} group(s): {}", skipped.len(), skipped.join(", ")), Severity::Info, 5.0);
         }
@@ -1322,13 +1392,40 @@ pub fn load_session(app: &mut App, s: &Session) {
     app.dirty = true;
 }
 
+/// The group of an agent, with its views on the inputs that have been
+/// loaded (`at`: where each saved group is).  An agent of that name that
+/// connects works on in it.
+fn load_agent_group(app: &mut App, gs: &SessionGroup, at: &[Option<usize>]) -> Option<usize> {
+    let from = |b: &BufferState| at.get(usize::try_from(b.source_group?).ok()?).copied().flatten();
+    if !gs.buffers.iter().any(|b| from(b).is_some()) {
+        return None;
+    }
+    let ai = app.agent(&crate::agents::clean_name(Some(&gs.name)));
+    let gi = app.open_agent_group(ai);
+    app.groups[gi].name = gs.name.clone();
+    // (`o` puts the log there when it is asked for)
+    app.groups[gi].tabs.clear();
+    for (i, bs) in gs.buffers.iter().enumerate() {
+        if let Some(from) = from(bs) {
+            add_tab(app, from, gi, i, bs);
+        }
+    }
+    let g = &mut app.groups[gi];
+    for t in &mut g.tabs {
+        t.agent_created = t.name.starts_with(crate::control::AGENT_TAB_PREFIX);
+    }
+    g.cur = clamp_idx(gs.active_buffer_idx, g.tabs.len());
+    Some(gi)
+}
+
 /// The start-up check (`app.py`): `-S NAME`, else offer a session saved
 /// for this file.
 pub fn startup(app: &mut App) {
     let store = Store::sessions();
     if let Some(name) = app.opts.args.session.clone() {
         match store.load_by_name::<Session>(&name) {
-            Some(s) => load_session(app, &s),
+            // (a file or a pipe that was given is what the session is for)
+            Some(s) => load_session(app, &s, if app.bare.is_some() { On::Saved } else { On::Open }),
             None => app.notify(format!("Session '{name}' not found"), Severity::Error),
         }
         return;
@@ -1496,7 +1593,19 @@ pub fn select_chosen(app: &mut App, id: &str, v: &str, ctx: Option<String>) {
             } else if let Some(i) = index(v, "load:") {
                 let sessions: Vec<Session> = Store::sessions().load_all();
                 if let Some(s) = sessions.get(i) {
-                    load_session(app, s);
+                    // (nothing is open when nless was started bare)
+                    let nothing = app.bare.is_some() && app.bare == app.groups.first().map(|g| g.stream);
+                    if let Some(saved) = other_file(app, s).filter(|_| !nothing) {
+                        let open = "Use it on what is open now".to_string();
+                        app.open_select(
+                            "session_load_on",
+                            format!("Session '{}' was saved with another file", s.name),
+                            vec![(open, "open".into()), (format!("Open {}", basename(&saved)), "saved".into())],
+                            Some(s.name.clone()),
+                        );
+                        return;
+                    }
+                    load_session(app, s, On::Saved);
                     app.notify(format!("Loaded session: {}", s.name), Severity::Info);
                 }
             } else if let Some(i) = index(v, "rename:") {
@@ -1531,13 +1640,16 @@ pub fn select_chosen(app: &mut App, id: &str, v: &str, ctx: Option<String>) {
                 app.notify(format!("Deleted session: {}", s.name), Severity::Info);
             }
         }
-        "session_load_prompt" => {
-            if v != "yes" {
-                return;
-            }
+        "session_load_prompt" | "session_load_on" => {
+            let on = match v {
+                // ("found for this file": it is for the one that is open)
+                "yes" | "open" => On::Open,
+                "saved" => On::Saved,
+                _ => return,
+            };
             let Some(name) = ctx else { return };
             if let Some(s) = Store::sessions().load_by_name::<Session>(&name) {
-                load_session(app, &s);
+                load_session(app, &s, on);
                 app.notify(format!("Loaded session: {}", s.name), Severity::Info);
             }
         }

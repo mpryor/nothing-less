@@ -211,7 +211,7 @@ pub fn first_line_columns(sp: &Splitter, line: &str) -> Vec<String> {
             _ => vec!["value".into()],
         },
         d if d.is_space() && sp.column_positions.as_ref().is_some_and(|p| !p.is_empty()) => {
-            split_by_positions(line, sp.column_positions.as_ref().unwrap())
+            split_by_positions(line, sp.names_at.as_ref().or(sp.column_positions.as_ref()).unwrap())
                 .iter()
                 .map(|c| clean(c))
                 .collect()
@@ -336,6 +336,7 @@ pub fn setup(
     // spaces that were asked for too, as `--no-tui` reads them
     (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &sp.delim);
     sp.aligned = aligned_columns(&sample, &sp.delim);
+    sp.names_at = crate::delimiter::names_at(&sample, &sp.delim);
     sp.measure(&sample);
     sp.bordered = crate::delimiter::bordered(&sample, &sp.delim);
     if let (true, Some(at), true) = (p.inferred, &sp.aligned, sp.column_positions.is_some()) {
@@ -502,11 +503,59 @@ pub fn skipped<'a>(data: &'a Data, table: usize) -> (usize, Vec<&'a str>) {
 /// How lines read that start with a table naming its columns: the lines
 /// above its header, the delimiter, and where its columns start.  As
 /// [`setup`] reads them.
+///
+/// Where the lines do not read as one table, or as one further down, those
+/// above the next title over a header may: a short table with another close
+/// under it.
 pub fn headed_table(lines: &[&str]) -> Option<(usize, Delimiter, Vec<usize>)> {
+    let whole = one_headed_table(lines);
+    match (&whole, next_title(lines)) {
+        (Some((title, ..)), Some(k)) if *title < k => whole,
+        (_, Some(k)) => one_headed_table(&lines[..k]).or(whole),
+        _ => whole,
+    }
+}
+
+/// The next title over a header, under a title, a header and a row or more;
+/// or the last line, when it reads as a title and what is under it is not in.
+fn next_title(lines: &[&str]) -> Option<usize> {
+    let n = lines.len().min(FIRST_BATCH_LINES);
+    (3..n).find(|&k| match lines[..n].get(k + 1) {
+        Some(header) => titled_header(lines[k], header),
+        None => title_words(lines[k]) && !lines[k].split_whitespace().any(|w| w.chars().all(|c| c.is_ascii_digit())),
+    })
+}
+
+/// Whether the line is two words or more, one space apart.
+fn title_words(line: &str) -> bool {
+    let t = py_strip(line);
+    !t.contains("  ") && crate::delimiter::space_cells(t, &Delimiter::Space) >= 2
+}
+
+fn one_headed_table(lines: &[&str]) -> Option<(usize, Delimiter, Vec<usize>)> {
     let d = infer_delimiter(&sample_lines(lines, FIRST_BATCH_LINES));
     let (d, title) = table_below_title(&d, lines).unwrap_or((d, 0));
     let columns = aligned_columns(&sample_lines(&lines[title..], FIRST_BATCH_LINES), &d)?;
     Some((title, d, columns))
+}
+
+/// How many of the lines, from the first on, are tables without a row: a
+/// title and a header, with the title of another table right under them
+/// (`Active Multipath Internet connections` in `netstat -an` on macOS), or
+/// nothing (`ended`: the last of the lines is the last of the input).
+fn empty_tables(lines: &[&str], ended: bool) -> usize {
+    let mut at = 0;
+    while let [title, header, rest @ ..] = &lines[at..] {
+        let over = match rest.iter().all(|l| py_strip(l).is_empty()) {
+            true => ended,
+            false => empty_tables(rest, ended) > 0 || headed_table(rest).is_some_and(|(t, ..)| t == 1),
+        };
+        if !titled_header(title, header) || !over {
+            break;
+        }
+        at += 2;
+    }
+    at
 }
 
 /// What a line of a table that does not fit its columns says of the lines
@@ -562,8 +611,9 @@ pub fn table_under<'a>(
     };
     // where the title would be, and the header under it
     for (t, h) in [(suspect, suspect + 1), (suspect.saturating_sub(1), suspect), (suspect.saturating_sub(2), suspect.saturating_sub(1))] {
-        // (a row with a number in it names no columns: most are told here)
-        if h >= n || !names(h) {
+        // (a row with a number in it names no columns: most are told here;
+        // nor does a title, under a row that does not fit)
+        if h >= n || !names(h) || h + 1 < n && titled_header(line(h), line(h + 1)) {
             continue;
         }
         if *checks == 0 {
@@ -576,6 +626,7 @@ pub fn table_under<'a>(
         let window: Vec<&str> = (t..n.min(t + FIRST_BATCH_LINES)).map(&line).collect();
         match headed_table(&window) {
             Some((1, _, own)) if own != columns => return Under::At(t),
+            _ if empty_tables(&window, done && t + window.len() == n) > 0 => return Under::At(t),
             _ => {}
         }
     }
@@ -607,8 +658,20 @@ pub fn end_of_table(lines: &[&str], header: usize, columns: &[usize]) -> Option<
 /// The lines to tell the layout of a batch by: those of its first table,
 /// when it names its columns and ends above the last line.  What is under
 /// it would be read as rows of it, or make text of all of it.
+///
+/// A batch can end on the title of the next table, with nothing under it to
+/// tell it by: a last line of words that is no row is left out too.
 pub fn first_table<'s, 'a>(batch: &'s [&'a str]) -> &'s [&'a str] {
-    &batch[..first_table_end(batch).unwrap_or(batch.len())]
+    if let Some(end) = first_table_end(batch) {
+        return &batch[..end];
+    }
+    if let Some((last, above)) = batch.split_last().filter(|(l, above)| above.len() > 2 && title_words(l) && words_for_names(l)) {
+        let first = headed_table(&above[..above.len().min(FIRST_BATCH_LINES)]);
+        if first.is_some_and(|(t, _, columns)| t + 2 <= above.len() && !crate::delimiter::fits(&columns, last)) {
+            return above;
+        }
+    }
+    batch
 }
 
 /// Where the table a batch starts with ends, when it names its columns and
@@ -635,8 +698,11 @@ pub fn nth_table<'s, 'a>(lines: &'s [&'a str], n: usize) -> Result<(&'s [&'a str
     let mut at = 0;
     for k in 1..n {
         let rest = &lines[at..];
-        let end = first_table_end(rest).filter(|&e| matches!(below(|i| rest[i], rest.len(), e, true), Below::Table(_)));
-        at += end.ok_or(k)?;
+        let next = first_table_end(rest).and_then(|e| match below(&|i| rest[i], rest.len(), e, true) {
+            Below::Table(start, _) => Some(start),
+            _ => None,
+        });
+        at += next.ok_or(k)?;
     }
     Ok((&lines[at..], at))
 }
@@ -647,18 +713,23 @@ pub enum Below {
     Wait,
     /// Lines that are no table: a note, a total.
     Text,
-    /// A table, and the first line of its title when it has one.
-    Table(Option<String>),
+    /// A table, the line it starts at (under any that have no rows), and
+    /// the first line of its title when it has one.
+    Table(usize, Option<String>),
 }
 
 /// What the lines from `at` on are, where a table ended.
-pub fn below<'a>(line: impl Fn(usize) -> &'a str, n: usize, at: usize, done: bool) -> Below {
+pub fn below<'a>(line: &dyn Fn(usize) -> &'a str, n: usize, at: usize, done: bool) -> Below {
     if at + FIRST_BATCH_LINES > n && !done {
         return Below::Wait;
     }
-    let window: Vec<&str> = (at..n.min(at + FIRST_BATCH_LINES)).map(&line).collect();
+    let window: Vec<&str> = (at..n.min(at + FIRST_BATCH_LINES)).map(line).collect();
+    let empty = empty_tables(&window, done && at + window.len() == n);
+    if empty > 0 {
+        return below(line, n, at + empty, done);
+    }
     match headed_table(&window) {
-        Some((title, ..)) => Below::Table(window[..title].iter().map(|l| py_strip(l)).find(|l| !l.is_empty()).map(str::to_string)),
+        Some((title, ..)) => Below::Table(at, window[..title].iter().map(|l| py_strip(l)).find(|l| !l.is_empty()).map(str::to_string)),
         None => Below::Text,
     }
 }
@@ -777,6 +848,7 @@ pub fn try_auto_switch(data: &mut Data, p: &mut Parse, buf: &Buffer, notes: &mut
     // column_positions and max_fields stay, as in Python (§12.7 quirk)
     let mut sp = cur.clone();
     sp.delim = cand;
+    sp.names_at = None;
     sp.headless = false;
     let header_text = data.lines.get(new_header_ix as usize).to_string();
     let names = first_line_columns(&sp, &header_text);
@@ -823,7 +895,21 @@ fn warn_mismatch_once(p: &mut Parse, count: usize, notes: &mut Notes) {
 /// as `space`.  It is a title when the line below it names columns two
 /// spaces apart, and not as many of them as it has words.
 pub fn table_below_title(inferred: &Delimiter, lines: &[&str]) -> Option<(Delimiter, usize)> {
-    plain_below_title(inferred, lines).or_else(|| headed_below_title(inferred, lines, None))
+    one_row_below_title(inferred, lines)
+        .or_else(|| plain_below_title(inferred, lines))
+        .or_else(|| headed_below_title(inferred, lines, None))
+}
+
+/// A title, a header and one row: too little to infer a delimiter from, but
+/// the row stands in the columns the header names.
+fn one_row_below_title(inferred: &Delimiter, lines: &[&str]) -> Option<(Delimiter, usize)> {
+    let spaces = matches!(inferred, Delimiter::Raw | Delimiter::Space | Delimiter::DoubleSpace);
+    let [title, header, row] = lines else { return None };
+    if !spaces || !titled_header(title, header) || words_for_names(row) {
+        return None;
+    }
+    let columns = aligned_columns(&lines[1..], &Delimiter::Space)?;
+    (crate::delimiter::fits(&columns, row) && !crate::delimiter::fits(&columns, title)).then_some((Delimiter::Space, 1))
 }
 
 /// How far down a table may start under lines that are not part of it (the
@@ -839,7 +925,7 @@ fn headed_below_title(inferred: &Delimiter, lines: &[&str], given: Option<&Delim
     let spaces = matches!(inferred, Delimiter::Raw | Delimiter::Space | Delimiter::DoubleSpace);
     use crate::delimiter::{fits, heading_line, named_words, names_apart, space_cells};
     let headed = |sample: &[&str], d: &Delimiter| aligned_columns(sample, d).is_some() || named_words(sample, d).is_some();
-    if !spaces || headed(&sample_lines(lines, FIRST_BATCH_LINES), inferred) {
+    if !spaces || headed(&sample_lines(lines, FIRST_BATCH_LINES), inferred) && !title_of_words(lines) {
         return None;
     }
     (1..lines.len().min(TITLE_LINES + 1)).filter(|&k| !py_strip(lines[k]).is_empty()).find_map(|k| {
@@ -863,6 +949,36 @@ fn headed_below_title(inferred: &Delimiter, lines: &[&str], given: Option<&Delim
         };
         above.all(apart).then_some((d, k))
     })
+}
+
+/// Whether the first line is a title whose words could each name a column
+/// (`Registered kernel control modules` in `netstat` on macOS): one space
+/// apart, over a header of another number of names set further apart, which
+/// no line under that could be, down to the title of the next table.
+fn title_of_words(lines: &[&str]) -> bool {
+    use crate::delimiter::space_cells;
+    let end = next_title(lines).unwrap_or(lines.len().min(FIRST_BATCH_LINES));
+    let [title, header, rows @ ..] = &lines[..end] else { return false };
+    let mut rows = rows.iter().filter(|l| !py_strip(l).is_empty()).peekable();
+    titled_header(title, header)
+        && space_cells(title, &Delimiter::Space) != space_cells(header, &Delimiter::Space)
+        && rows.peek().is_some()
+        && !rows.any(|l| words_for_names(l))
+}
+
+/// Whether a line of words one space apart stands over one that could name
+/// three columns or more, set further apart.
+fn titled_header(title: &str, header: &str) -> bool {
+    use crate::delimiter::space_cells;
+    let h = py_strip(header);
+    title_words(title) && h.contains("  ") && space_cells(h, &Delimiter::Space) >= 3 && words_for_names(h)
+}
+
+/// Whether each word of the line could name a column, and none is a number:
+/// one could be a year in a header, but `kevt 0 0 1` is a row.
+fn words_for_names(line: &str) -> bool {
+    let number = |w: &str| w.chars().all(|c| c.is_ascii_digit());
+    crate::delimiter::heading_line(line, &Delimiter::Space) && !line.split_whitespace().any(number)
 }
 
 fn plain_below_title(inferred: &Delimiter, lines: &[&str]) -> Option<(Delimiter, usize)> {
@@ -1016,6 +1132,7 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
                 let sample = sample_lines(&below, FIRST_BATCH_LINES);
                 (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &new);
                 sp.aligned = aligned_columns(&sample, &new);
+                sp.names_at = crate::delimiter::names_at(&sample, &new);
                 sp.measure(&sample);
                 k += sp.header_index(&below);
             }

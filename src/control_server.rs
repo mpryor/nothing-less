@@ -163,7 +163,7 @@ pub fn json_line(v: &J) -> String {
 }
 
 /// A request error a client may see.
-struct ControlError(String);
+pub(crate) struct ControlError(pub String);
 
 impl From<String> for ControlError {
     fn from(s: String) -> Self {
@@ -178,6 +178,30 @@ impl From<&str> for ControlError {
 }
 
 type R = Result<J, ControlError>;
+
+/// The `offset` and `limit` of a request that reads a page.
+fn page_params(params: &Map<String, J>) -> Result<(i64, i64), ControlError> {
+    let int = |k: &str, default: i64| params.get(k).map_or(Some(default), |v| py_int(Some(v)));
+    match (int("offset", 0), int("limit", DEFAULT_ROW_LIMIT)) {
+        (Some(o), Some(l)) => Ok((o, l)),
+        _ => Err("offset and limit must be integers".into()),
+    }
+}
+
+/// The `delimiter` and `header` of a request that splits lines another way.
+fn split_params(params: &Map<String, J>) -> Result<(Option<&str>, Option<bool>), ControlError> {
+    let delimiter = match params.get("delimiter") {
+        None | Some(J::Null) => None,
+        Some(J::String(s)) => Some(s.as_str()),
+        Some(_) => return Err("'delimiter' must be a string".into()),
+    };
+    let header = match params.get("header") {
+        None | Some(J::Null) => None,
+        Some(J::Bool(b)) => Some(*b),
+        Some(_) => return Err("'header' must be true or false".into()),
+    };
+    Ok((delimiter, header))
+}
 
 impl App {
     /// `handle_line`: one request line in, one response line out.
@@ -214,6 +238,9 @@ impl App {
                     | "close_tab"
                     | "rename_tab"
                     | "highlight"
+                    | "show_row"
+                    | "get_unparsed"
+                    | "set_delimiter"
                     | "export_recipe"
             )
         });
@@ -228,44 +255,80 @@ impl App {
         let J::Object(params) = params else {
             return reply(Err("params must be an object".into()));
         };
-        self.note_client();
+        // (a ping is the bridge looking for sessions, and not an agent at work)
+        let agent = (m != "ping").then(|| {
+            let name = crate::agents::clean_name(req.get("agent").and_then(J::as_str));
+            self.agent(&name)
+        });
+        if let Some(ai) = agent.filter(|_| m != "list_tabs") {
+            self.meet_agent(ai);
+        }
+        let key = if m == "create_view" { "source_tab" } else { "tab" };
+        let about = (m != "list_tabs").then(|| self.resolve_tab(&params, key).ok()).flatten();
+        let mut about = about.map(|(gi, ti)| (self.groups[gi].name.clone(), self.groups[gi].tabs[ti].name.clone()));
         let r = match m {
             "ping" => self.c_ping(),
             "list_tabs" => self.c_list_tabs(),
             "get_view" => self.c_get_view(&params),
             "get_rows" => self.c_get_rows(&params),
-            "create_view" => self.c_create_view(&params),
+            "create_view" => self.c_create_view(&params, agent.unwrap_or(0)),
             "focus_tab" => self.c_focus_tab(&params),
             "close_tab" => self.c_close_tab(&params),
             "rename_tab" => self.c_rename_tab(&params),
             "highlight" => self.c_highlight(&params),
+            "show_row" => self.c_show_row(&params).map_err(ControlError),
+            "get_unparsed" => self.c_get_unparsed(&params),
+            "set_delimiter" => self.c_set_delimiter(&params),
             "export_recipe" => self.c_export_recipe(&params),
             _ => unreachable!(),
         };
+        if let Some(ai) = agent {
+            let r = r.as_ref().map(J::clone).map_err(|e| e.0.clone());
+            if let ("create_view", Ok(v)) = (m, &r) {
+                let (gi, ti) = (v["group"].as_u64().unwrap() as usize, v["tab"].as_u64().unwrap() as usize);
+                about = Some((self.groups[gi].name.clone(), self.groups[gi].tabs[ti].name.clone()));
+            }
+            let (group, tab) = about.unwrap_or_default();
+            let (detail, result) = crate::agents::describe(m, &params, &r);
+            self.log_request(ai, m, &group, &tab, &detail, &result);
+        }
         reply(r)
     }
 
-    fn note_client(&mut self) {
-        if !self.control_client_seen {
-            self.control_client_seen = true;
-            self.notify_titled("Agent control", "An agent connected to this session", Severity::Info, 5.0);
-        }
-    }
-
-    /// `_resolve_tab`: a tab index in the active group, or the current tab.
-    fn resolve_tab(&self, params: &Map<String, J>, key: &str) -> Result<usize, ControlError> {
-        let n = self.groups[self.cur_group].tabs.len();
-        match params.get(key) {
-            None | Some(J::Null) => Ok(self.groups[self.cur_group].cur),
+    /// The group a request names, or the active one.
+    fn resolve_group(&self, params: &Map<String, J>) -> Result<usize, ControlError> {
+        let n = self.groups.len();
+        match params.get("group") {
+            None | Some(J::Null) => Ok(self.cur_group),
             v => match py_int(v) {
                 Some(i) if i >= 0 && (i as usize) < n => Ok(i as usize),
-                _ => Err(format!("'{key}' must be a tab index 0..{} in the active group", n as i64 - 1).into()),
+                _ => Err(format!("'group' must be a group index 0..{}", n as i64 - 1).into()),
             },
         }
     }
 
-    fn locate(&self, ti: usize) -> J {
-        json!({"group": self.cur_group, "tab": ti})
+    /// `_resolve_tab`: (group, tab), by a tab index in the group that is
+    /// named or the active one, or the current tab of it.
+    pub(crate) fn resolve_tab(&self, params: &Map<String, J>, key: &str) -> Result<(usize, usize), ControlError> {
+        let gi = self.resolve_group(params)?;
+        let n = self.groups[gi].tabs.len();
+        match params.get(key) {
+            None | Some(J::Null) => Ok((gi, self.groups[gi].cur)),
+            v => match py_int(v) {
+                Some(i) if i >= 0 && (i as usize) < n => Ok((gi, i as usize)),
+                _ => {
+                    let which = match params.get("group") {
+                        None | Some(J::Null) => "the active group; pass 'group' for a tab of another".to_string(),
+                        _ => format!("group {gi}"),
+                    };
+                    Err(format!("'{key}' must be a tab index 0..{} in {which}", n as i64 - 1).into())
+                }
+            },
+        }
+    }
+
+    pub(crate) fn locate(&self, (gi, ti): (usize, usize)) -> J {
+        json!({"group": gi, "tab": ti})
     }
 
     fn c_ping(&mut self) -> R {
@@ -293,6 +356,7 @@ impl App {
                             "active": bi == g.cur,
                             "row_count": t.rows(),
                             "agent_created": t.agent_created,
+                            "agent_log": self.is_agent_log(gi, bi),
                         })
                     })
                     .collect();
@@ -302,16 +366,16 @@ impl App {
         Ok(json!({"groups": groups}))
     }
 
-    fn tab(&self, ti: usize) -> &crate::app::Tab {
-        &self.groups[self.cur_group].tabs[ti]
+    fn tab(&self, (gi, ti): (usize, usize)) -> &crate::app::Tab {
+        &self.groups[gi].tabs[ti]
     }
 
     fn c_get_view(&mut self, params: &Map<String, J>) -> R {
-        let ti = self.resolve_tab(params, "tab")?;
-        let t = self.tab(ti);
+        let at = self.resolve_tab(params, "tab")?;
+        let t = self.tab(at);
         let mut view = describe_buffer(self, t);
         let J::Object(m) = &mut view else { unreachable!() };
-        if let J::Object(l) = self.locate(ti) {
+        if let J::Object(l) = self.locate(at) {
             m.extend(l);
         }
         let cursor = match t.buf.as_ref() {
@@ -330,17 +394,7 @@ impl App {
     }
 
     fn c_get_rows(&mut self, params: &Map<String, J>) -> R {
-        let offset = match params.get("offset") {
-            None => Some(0),
-            v => py_int(v),
-        };
-        let limit = match params.get("limit") {
-            None => Some(DEFAULT_ROW_LIMIT),
-            v => py_int(v),
-        };
-        let (Some(offset), Some(limit)) = (offset, limit) else {
-            return Err("offset and limit must be integers".into());
-        };
+        let (offset, limit) = page_params(params)?;
         let columns: Option<Vec<String>> = match params.get("columns") {
             None | Some(J::Null) => None,
             Some(J::Array(a)) if a.iter().all(J::is_string) => {
@@ -348,15 +402,122 @@ impl App {
             }
             Some(_) => return Err("columns must be a list of column names".into()),
         };
-        let ti = self.resolve_tab(params, "tab")?;
-        Ok(buffer_rows(self, self.tab(ti), offset, limit, columns.as_deref())?)
+        let at = self.resolve_tab(params, "tab")?;
+        Ok(buffer_rows(self, self.tab(at), offset, limit, columns.as_deref())?)
+    }
+
+    /// The lines the table of a tab could not be made from, in the order
+    /// they came.  Blank ones are counted and not listed.
+    fn c_get_unparsed(&mut self, params: &Map<String, J>) -> R {
+        let (offset, limit) = page_params(params)?;
+        if offset < 0 {
+            return Err("offset must be >= 0".into());
+        }
+        let (offset, limit) = (offset as usize, limit.clamp(0, control::MAX_ROW_LIMIT) as usize);
+        let at = self.resolve_tab(params, "tab")?;
+        let t = self.tab(at);
+        let d = self.data_of(t);
+        let b = t.buf.as_ref().ok_or("the tab is still loading")?;
+        let table = &d.tables[b.table];
+        // (the lines of a tab on joined JSON or merged inputs are not
+        // numbered as those of a file are)
+        let numbered = t.origin.is_none() && !t.parse.merged;
+        let show = |l: u32, fields: Option<usize>| {
+            let l = l as usize;
+            let mut m = Map::new();
+            if numbered {
+                m.insert("line".into(), json!(d.lines.gone + l + 1));
+            } else if let Some(s) = d.lines.sources.get(d.lines.source[l] as usize).filter(|_| t.parse.merged) {
+                m.insert("source".into(), json!(s));
+            }
+            if let Some(n) = fields {
+                m.insert("fields".into(), json!(n));
+            }
+            m.insert("text".into(), json!(d.lines.get(l)));
+            J::Object(m)
+        };
+        let blank = |l: u32| crate::pyfmt::py_strip(d.lines.get(l as usize)).is_empty();
+        let mut left: Vec<(u32, Option<usize>)> = table.rejected.iter().copied().filter(|&(l, _)| !blank(l)).collect();
+        left.sort_by_key(|&(l, _)| l);
+        let page: Vec<J> = left.iter().skip(offset).take(limit).map(|&(l, n)| show(l, n)).collect();
+        let above: Vec<u32> = t.parse.preamble.iter().copied().filter(|&l| !blank(l)).collect();
+        let mut r = self.locate(at);
+        let m = r.as_object_mut().unwrap();
+        m.insert("delimiter".into(), control::tab_delimiter(t));
+        m.insert("fields_expected".into(), json!(table.width));
+        m.insert("total".into(), json!(left.len()));
+        m.insert("blank".into(), json!(table.rejected.len() - left.len()));
+        m.insert("offset".into(), json!(offset));
+        m.insert("truncated".into(), json!(offset + page.len() < left.len()));
+        m.insert("lines".into(), J::Array(page));
+        if offset == 0 && !above.is_empty() {
+            if above.len() > limit {
+                m.insert("above_header_total".into(), json!(above.len()));
+            }
+            m.insert("above_header".into(), above.iter().take(limit).map(|&l| show(l, None)).collect());
+        }
+        Ok(r)
+    }
+
+    /// Split the lines of a tab another way, in its place.  Its filters,
+    /// grouping and sort were on the columns it had, and go.
+    fn c_set_delimiter(&mut self, params: &Map<String, J>) -> R {
+        let (delimiter, header) = split_params(params)?;
+        if delimiter.is_none() && header.is_none() {
+            return Err("pass 'delimiter', 'header' or both".into());
+        }
+        let at = self.resolve_tab(params, "tab")?;
+        let (gi, ti) = at;
+        let t = self.tab(at);
+        if self.streams[t.stream].own {
+            return Err("nless writes the lines of this tab itself; pass 'group' and 'tab' for the tab to change".into());
+        }
+        let before = describe_buffer(self, t);
+        let made = self.reparsed_tab(at, gi, delimiter, header)?;
+        let mut new = self.groups[gi].tabs.remove(made);
+        let old = &mut self.groups[gi].tabs[ti];
+        new.pane_id = old.pane_id;
+        new.name = std::mem::take(&mut old.name);
+        new.agent_created = old.agent_created;
+        new.highlights = std::mem::take(&mut old.highlights);
+        let rows = crate::app::commas(new.rows());
+        let how = if delimiter.is_some() { "split another way" } else { "header changed" };
+        new.flash(format!("Agent: {how} → {rows} rows"));
+        *old = new;
+        self.dirty = true;
+        let t = self.tab(at);
+        let accounting = crate::stats::account_tab(self, t).unwrap_or(J::Null);
+        if accounting["reconciles"] == J::Bool(false) {
+            crate::stats::show_accounting(self, &accounting);
+        }
+        let t = self.tab(at);
+        let mut view = describe_buffer(self, t);
+        let J::Object(m) = &mut view else { unreachable!() };
+        if let J::Object(l) = self.locate(at) {
+            m.extend(l);
+        }
+        // what was there, to tell the user of or to put back
+        let mut previous = Map::new();
+        for k in ["delimiter", "filters", "unique", "aggregates", "sort", "sort_desc", "search"] {
+            previous.extend(before.get(k).filter(|v| truthy(v)).map(|v| (k.to_string(), v.clone())));
+        }
+        let derived: Vec<&J> =
+            before["columns"].as_array().into_iter().flatten().filter(|c| c.get("derived_from").is_some()).collect();
+        if !derived.is_empty() {
+            previous.insert("derived_columns".into(), json!(derived));
+        }
+        m.insert("previous".into(), J::Object(previous));
+        m.insert("accounting".into(), accounting);
+        m.insert("preview".into(), buffer_rows(self, t, 0, PREVIEW_ROWS, None)?);
+        Ok(view)
     }
 
     fn c_focus_tab(&mut self, params: &Map<String, J>) -> R {
-        let ti = self.resolve_tab(params, "tab")?;
-        self.groups[self.cur_group].cur = ti;
+        let at = self.resolve_tab(params, "tab")?;
+        self.cur_group = at.0;
+        self.groups[at.0].cur = at.1;
         self.dirty = true;
-        Ok(json!({"tab": ti}))
+        Ok(self.locate(at))
     }
 
     fn c_rename_tab(&mut self, params: &Map<String, J>) -> R {
@@ -373,8 +534,9 @@ impl App {
         if name.is_empty() {
             return Err("'name' must not be empty".into());
         }
-        let ti = self.resolve_tab(params, "tab")?;
-        let g = &mut self.groups[self.cur_group];
+        let at = self.resolve_tab(params, "tab")?;
+        let (gi, ti) = at;
+        let g = &mut self.groups[gi];
         let icon = crate::app::icon_of(&g.name).to_string();
         let t = &mut g.tabs[ti];
         let old = t.name.clone();
@@ -383,18 +545,17 @@ impl App {
         t.name = if ti == 0 { format!("{icon} {new}").trim().to_string() } else { new };
         let new = t.name.clone();
         self.dirty = true;
-        self.notify_titled("Agent control", &format!("Renamed tab {}: {old} → {new}", ti + 1), Severity::Info, 5.0);
-        Ok(json!({"tab": ti, "name": new, "previous_name": old}))
+        Ok(json!({"group": gi, "tab": ti, "name": new, "previous_name": old}))
     }
 
     fn c_highlight(&mut self, params: &Map<String, J>) -> R {
         let remove = params.get("remove").is_some_and(truthy);
-        let ti = self.resolve_tab(params, "tab")?;
-        let t = self.tab(ti);
+        let at = self.resolve_tab(params, "tab")?;
+        let t = self.tab(at);
         let names: Vec<String> = t.buf.as_ref().map(control::visible_names).unwrap_or_default();
         let mut new = parse_highlight(params, &names)?;
         let existing = t.highlights.iter().position(|h| h.same_target(&new));
-        let t = &mut self.groups[self.cur_group].tabs[ti];
+        let t = &mut self.groups[at.0].tabs[at.1];
         if remove {
             let Some(i) = existing else { return Err("no such highlight on this tab".into()) };
             new = t.highlights.remove(i);
@@ -404,7 +565,7 @@ impl App {
             t.highlights.push(new.clone());
         }
         self.dirty = true;
-        let t = self.tab(ti);
+        let t = self.tab(at);
         let (count, shown) = match (t.buf.as_ref(), new.regex()) {
             (Some(b), Some(re)) => {
                 use rayon::prelude::*;
@@ -421,20 +582,9 @@ impl App {
             }
             (b, _) => (0, b.map_or(0, |b| b.len())),
         };
-        let text = format!("[{c}]{}[/{c}]", crate::markup::escape(&new.label()), c = new.color);
-        let body = if remove {
-            format!("Removed highlight: {text}")
-        } else {
-            format!(
-                "Highlighted {text}: {} of {} rows (press - to change it)",
-                crate::app::commas(count),
-                crate::app::commas(shown)
-            )
-        };
-        self.notify_for(format!("[bold]Agent control[/bold]\n{body}"), Severity::Info, 5.0);
-        let mut result = self.locate(ti);
+        let mut result = self.locate(at);
         let J::Object(m) = &mut result else { unreachable!() };
-        m.insert("highlights".into(), J::Array(self.tab(ti).highlights.iter().map(describe_highlight).collect()));
+        m.insert("highlights".into(), J::Array(self.tab(at).highlights.iter().map(describe_highlight).collect()));
         if !remove {
             m.insert("rows_highlighted".into(), json!(count));
             m.insert("rows_shown".into(), json!(shown));
@@ -443,32 +593,40 @@ impl App {
     }
 
     fn c_export_recipe(&mut self, params: &Map<String, J>) -> R {
-        let ti = self.resolve_tab(params, "tab")?;
-        let view = self.tab(ti).name.clone();
-        Ok(crate::recipe::export_tab(self, self.cur_group, ti, &view)?)
+        let at = self.resolve_tab(params, "tab")?;
+        let view = self.tab(at).name.clone();
+        Ok(crate::recipe::export_tab(self, at.0, at.1, &view)?)
     }
 
     fn c_close_tab(&mut self, params: &Map<String, J>) -> R {
         if py_int(params.get("tab")).is_none() {
             return Err("'tab' is required".into());
         }
-        let ti = self.resolve_tab(params, "tab")?;
-        if !self.tab(ti).agent_created {
+        let at = self.resolve_tab(params, "tab")?;
+        if !self.tab(at).agent_created {
             return Err("can only close tabs created by an agent (marked ✦); ask the user to close other tabs".into());
         }
-        self.close_tab_at(ti);
-        let tabs: Vec<J> = self.groups[self.cur_group]
+        let (gi, ti) = at;
+        if self.groups[gi].tabs.len() == 1 {
+            return Err("it is the only tab of its group; ask the user to close it".into());
+        }
+        self.close_tab_in(gi, ti);
+        let tabs: Vec<J> = self.groups[gi]
             .tabs
             .iter()
             .enumerate()
             .map(|(i, t)| json!({"index": i, "name": t.name, "agent_created": t.agent_created}))
             .collect();
-        Ok(json!({"closed": ti, "tabs": tabs}))
+        Ok(json!({"group": gi, "closed": ti, "tabs": tabs}))
     }
 
     /// `_close_buffer_at`: close a tab of the active group (never the last).
     pub fn close_tab_at(&mut self, idx: usize) {
-        let g = &mut self.groups[self.cur_group];
+        self.close_tab_in(self.cur_group, idx);
+    }
+
+    fn close_tab_in(&mut self, gi: usize, idx: usize) {
+        let g = &mut self.groups[gi];
         if g.tabs.len() <= 1 || idx >= g.tabs.len() {
             return;
         }
@@ -481,7 +639,8 @@ impl App {
         self.dirty = true;
     }
 
-    fn c_create_view(&mut self, params: &Map<String, J>) -> R {
+    /// The view goes to the group of the agent, wherever its source is.
+    fn c_create_view(&mut self, params: &Map<String, J>, agent: usize) -> R {
         let spec_v = match params.get("spec") {
             Some(v) if truthy(v) => v.clone(),
             _ => J::Object(Map::new()),
@@ -489,16 +648,50 @@ impl App {
         let spec = parse_view_spec(&spec_v)?;
         let focus = params.get("focus").is_none_or(truthy);
         let source = self.resolve_tab(params, "source_tab")?;
+        if params.get("group").is_none_or(J::is_null) && self.is_agent_log(source.0, source.1) {
+            // (asked for by an index alone, it is a tab of another group
+            // that is meant)
+            return Err("the source tab is the log of an agent; pass 'group' and 'source_tab' for the tab to derive from".into());
+        }
+        let (delimiter, header) = split_params(params)?;
         let label = spec.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| default_view_name(&spec));
         let name = format!("{AGENT_TAB_PREFIX}{label}");
-        let (ti, warnings) = self.create_view_from_spec(source, &spec, &name, focus)?;
-        let t = self.tab(ti);
+        let into = self.open_agent_group(agent);
+        let (ti, warnings) = if delimiter.is_some() || header.is_some() {
+            // the input split anew, for the view to be made from
+            let from = self.reparsed_tab(source, into, delimiter, header)?;
+            let made = self.create_view_from_spec((into, from), into, &spec, &name, focus);
+            self.groups[into].tabs.remove(from);
+            if self.groups[into].cur > from {
+                self.groups[into].cur -= 1;
+            }
+            let (ti, warnings) = made?;
+            let ti = ti - 1;
+            let t = &mut self.groups[into].tabs[ti];
+            let mut how = vec![];
+            if delimiter.is_some() {
+                let d = crate::control::tab_delimiter(t);
+                how.push(format!("split lines as {}", d.as_str().unwrap_or_default().replace('\t', "\\t")));
+            }
+            if let Some(h) = header {
+                how.push(if h { "first line is the header" } else { "first line is a row" }.into());
+            }
+            t.agent_recipe.get_or_insert_default().splice(0..0, how);
+            (ti, warnings)
+        } else {
+            self.create_view_from_spec(source, into, &spec, &name, focus)?
+        };
+        let at = (into, ti);
+        let t = self.tab(at);
         let accounting = crate::stats::account_tab(self, t).unwrap_or(J::Null);
-        crate::stats::show_accounting(self, &accounting, false);
-        let t = self.tab(ti);
+        // (what else there is to say of a view is in the log)
+        if accounting["reconciles"] == J::Bool(false) {
+            crate::stats::show_accounting(self, &accounting);
+        }
+        let t = self.tab(at);
         let mut view = describe_buffer(self, t);
         let J::Object(m) = &mut view else { unreachable!() };
-        if let J::Object(l) = self.locate(ti) {
+        if let J::Object(l) = self.locate(at) {
             m.extend(l);
         }
         m.insert("warnings".into(), json!(warnings));
@@ -574,7 +767,7 @@ mod tests {
             vec![
                 ask("{\"id\": 1, \"method\": \"bogus\"}\n"),
                 ask("{\"id\": 2, \"method\": \"create_view\", \"params\": {\"spec\": {\"unique\": \"Sex\"}, \"focus\": false}}\n"),
-                ask("{\"id\": 3, \"method\": \"get_rows\", \"params\": {\"tab\": 1, \"limit\": 5}}\n"),
+                ask("{\"id\": 3, \"method\": \"get_rows\", \"params\": {\"group\": 1, \"tab\": 1, \"limit\": 5}}\n"),
                 ask("not json\n"),
             ]
         });
@@ -602,7 +795,7 @@ mod tests {
             replies[3],
             "{\"id\": null, \"error\": {\"message\": \"invalid JSON: Expecting value: line 1 column 1 (char 0)\"}}\n"
         );
-        assert_eq!(app.groups[0].tabs[1].name, "✦ +u:Sex");
+        assert_eq!(app.groups[1].tabs[1].name, "✦ +u:Sex");
         drop(server);
     }
 }

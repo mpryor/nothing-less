@@ -343,7 +343,8 @@ fn run_lines(opts: &Options, lines: &[&str], w: &mut impl Write) -> Result<(), F
                 }
                 let hl = lines[idx];
                 let cells: Vec<String> = if let Some(p) = &positions {
-                    split_by_positions(hl, p).iter().map(|c| clean(c)).collect()
+                    let names = crate::delimiter::names_at(&sample, &delim);
+                    split_by_positions(hl, names.as_ref().unwrap_or(p)).iter().map(|c| clean(c)).collect()
                 } else if max_fields > 0 && delim.is_space() {
                     let parts = if matches!(delim, Delimiter::Space) {
                         split_aligned_row(hl, max_fields)
@@ -396,7 +397,7 @@ fn run_lines(opts: &Options, lines: &[&str], w: &mut impl Write) -> Result<(), F
     let plan = Plan::of(opts, &names);
     let (Tally { mut left_out, first }, written) = pour(&rows, start, &plan, fmt, w);
     if let Some(end) = table {
-        let under = end.filter(|&e| matches!(crate::ingest::below(|k| lines[k], lines.len(), e, true), crate::ingest::Below::Table(_)));
+        let under = end.filter(|&e| matches!(crate::ingest::below(&|k| lines[k], lines.len(), e, true), crate::ingest::Below::Table(..)));
         if let Some(e) = under {
             let n = lines[e..].iter().filter(|l| !py_strip(l).is_empty()).count();
             left_out -= n.min(left_out);

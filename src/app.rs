@@ -67,7 +67,8 @@ pub struct Stream {
     pub fits: Option<usize>,
     /// Its inputs were closed by nless (`:disconnect`, or at a limit).
     pub closed: Option<crate::limit::Closed>,
-    /// It has no input: nless writes its lines itself (`:prof`).  The
+    /// It has no input: nless writes its lines itself (`:prof`,
+    /// the log of an agent).  The
     /// limits are on the inputs, and are not on it.
     pub own: bool,
 }
@@ -233,6 +234,9 @@ pub struct Tab {
     pub free_scroll: bool,
     pub tailing: bool,
     pub marks: HashMap<char, usize>,
+    /// Rows an agent marked, in the order it did, and the one last gone to.
+    pub examples: Vec<crate::examples::Example>,
+    pub example_at: usize,
     pub search: Option<Search>,
     pub highlights: Vec<Highlight>,
     /// Made by an agent over the control socket (marked ✦).
@@ -249,6 +253,10 @@ pub struct Tab {
     /// Column widths by column index, and how far they are worked out.
     pub widths: Vec<usize>,
     pub widths_valid: bool,
+    /// Whether rows came or went since the widths were measured, in a view
+    /// that is otherwise the same: its columns may widen, and none narrows,
+    /// or they would move with every batch (a group shows its newest line).
+    pub widths_grow: bool,
     pub widths_at: Instant,
     pub prev_row: Option<usize>,
     /// Session state to apply once the tab is set up (`_pending_session_state`).
@@ -293,6 +301,8 @@ impl Tab {
             into: (0, 0),
             tailing: false,
             marks: HashMap::new(),
+            examples: vec![],
+            example_at: 0,
             search: None,
             highlights: vec![],
             agent_created: false,
@@ -304,6 +314,7 @@ impl Tab {
             loading: None,
             widths: vec![],
             widths_valid: false,
+            widths_grow: false,
             widths_at: Instant::now(),
             prev_row: None,
             pending: None,
@@ -570,13 +581,14 @@ pub struct App {
     pub session: Option<String>,
     pub menu: Option<crate::screens::Menu>,
     pub getting_started: bool,
+    /// The empty stream shown when nothing was given to read.
+    pub bare: Option<usize>,
     pub wizard: Option<crate::screens::RegexWizard>,
     pub naming: Option<crate::screens::ColumnNaming>,
     /// The start-up session check (`-S`, auto-match) has run.
     session_checked: bool,
     /// `--listen`: the control socket, removed when the app goes.
     pub control_server: Option<crate::control_server::Server>,
-    pub control_client_seen: bool,
     /// The `V` recipe panel.
     pub recipe_panel: Option<crate::recipe::PanelState>,
     /// The newest lines of each stream that are kept (`--max-lines`,
@@ -617,6 +629,10 @@ pub struct App {
     /// The feed of what nless holds and does, while its tab is open
     /// (`:prof`).
     pub prof: Option<crate::prof::Prof>,
+    /// The agents that asked for something, each with its log.
+    pub agents: Vec<crate::agents::Agent>,
+    /// The pane the user went to the log of an agent from.
+    pub log_from: Option<usize>,
 }
 
 impl App {
@@ -647,6 +663,8 @@ impl App {
             unfit: 0,
             behind: false,
             prof: None,
+            agents: vec![],
+            log_from: None,
             groups: vec![],
             cur_group: 0,
             streams: vec![],
@@ -677,12 +695,12 @@ impl App {
             session: None,
             menu: None,
             getting_started: false,
+            bare: None,
             caption: None,
             wizard: None,
             naming: None,
             session_checked: false,
             control_server: None,
-            control_client_seen: false,
             recipe_panel: None,
         }
     }
@@ -797,6 +815,7 @@ impl App {
             self.streams[s].open += 1;
             let _ = self.tx.send(Event::Done { source: id, error: None });
             self.add_group("stdin".into(), s, true);
+            self.bare = Some(s);
             self.getting_started = self.config.show_getting_started;
             return;
         }
@@ -1174,9 +1193,9 @@ impl App {
                     continue;
                 }
                 let lines = &st.data.lines;
-                let title = match ingest::below(|k| lines.get(k), lines.len(), end, done || merged) {
+                let (start, title) = match ingest::below(&|k| lines.get(k), lines.len(), end, done || merged) {
                     ingest::Below::Wait => continue,
-                    ingest::Below::Table(title) if !merged => title,
+                    ingest::Below::Table(start, title) if !merged => (start, title),
                     _ => {
                         st.data.tables[table].under_table = Some(false);
                         continue;
@@ -1206,7 +1225,7 @@ impl App {
                     Severity::Info,
                 );
                 let pane = self.alloc_pane();
-                let mut t = Tab::new_pub(pane, name, si, end, false);
+                let mut t = Tab::new_pub(pane, name, si, start, false);
                 (t.tailing, t.parse.titled) = (tailing, titled);
                 self.groups[gi].tabs.push(t);
                 let at = self.groups[gi].tabs.len() - 1;
@@ -1403,7 +1422,7 @@ impl App {
         }
         // `_track_column_widths`: columns widen to fit the first rows of a view
         if b.len() != before && before < COLUMN_WIDTH_SAMPLE_SIZE {
-            t.widths_valid = false;
+            t.widths_grow = true;
         }
         // `action_scroll_bottom` on every batch, also when a grouped view
         // only changed counts
@@ -1412,7 +1431,7 @@ impl App {
         }
         if b.grouped() || b.sort.is_some() {
             // order changes in place; widths are worked out again lazily
-            t.widths_valid = false;
+            t.widths_grow = true;
         }
     }
 
@@ -1532,6 +1551,7 @@ impl App {
         if self.prompt.is_some() || self.select.is_some() {
             used += 2;
         }
+        used += self.example_note().len();
         (self.size.1 as usize).saturating_sub(used)
     }
 
@@ -1928,7 +1948,7 @@ impl App {
                 let before = b.len();
                 b.rebuild(&streams[t.stream].data);
                 if b.len() != before {
-                    t.widths_valid = false;
+                    t.widths_grow = true;
                     t.row = t.row.min(b.len().saturating_sub(1));
                     *dirty = true;
                 }
@@ -2067,14 +2087,21 @@ impl App {
         let n = b.columns.len();
         // under a flood, big views are measured at most twice a second
         let big = b.len() > 200_000;
-        if t.widths_valid && t.widths.len() == n {
+        let same = t.widths_valid && t.widths.len() == n;
+        if same && !t.widths_grow {
             return;
         }
         if big && t.widths.len() == n && t.widths_at.elapsed() < Duration::from_millis(500) {
             return;
         }
-        t.widths = column_widths(b, d);
-        t.widths_valid = true;
+        let mut widths = column_widths(b, d);
+        if same {
+            for (w, had) in widths.iter_mut().zip(&t.widths) {
+                *w = (*w).max(*had);
+            }
+        }
+        t.widths = widths;
+        (t.widths_valid, t.widths_grow) = (true, false);
         t.widths_at = Instant::now();
     }
 
@@ -2154,7 +2181,7 @@ impl App {
             }
             // widths that the twice-a-second limit left unmeasured are measured
             // once it has passed, also when nothing else asks for a frame
-            if !self.dirty && self.cur_tab().is_some_and(|t| !t.widths_valid && t.buf.is_some() && t.widths_at.elapsed() >= Duration::from_millis(500)) {
+            if !self.dirty && self.cur_tab().is_some_and(|t| (!t.widths_valid || t.widths_grow) && t.buf.is_some() && t.widths_at.elapsed() >= Duration::from_millis(500)) {
                 self.dirty = true;
             }
             if self.dirty && last_draw.elapsed() >= Duration::from_millis(16) {

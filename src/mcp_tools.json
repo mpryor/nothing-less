@@ -17,9 +17,13 @@
      "type": "integer",
      "description": "nless process id; optional if only one session is running"
     },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
     "tab": {
      "type": "integer",
-     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+     "description": "Tab index within the group (from nless_list_sessions); defaults to the current tab of the group"
     },
     "accounting": {
      "type": "boolean",
@@ -39,9 +43,13 @@
      "type": "integer",
      "description": "nless process id; optional if only one session is running"
     },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
     "tab": {
      "type": "integer",
-     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+     "description": "Tab index within the group (from nless_list_sessions); defaults to the current tab of the group"
     },
     "offset": {
      "type": "integer",
@@ -66,7 +74,7 @@
  },
  {
   "name": "nless_create_view",
-  "description": "Open a new tab in the user's nless, derived from a source tab. Filters are ADDED to the source tab's filters (views only narrow; derive from tab 0 to start broad). 'unique' groups rows by those columns into a composite key and adds a 'count' column (sorted by count desc unless 'sort' is given). Patterns are case-insensitive regexes. Returns the new tab's state, warnings for anything skipped, and a preview of rows. The tab is marked ✦ so the user knows an agent made it. 'accounting' is an independent recount from the source lines: every line is either a header, not parsed, removed by a named filter, or in the view. 'steps' gives rows in / out / dropped for each; 'notes' names rows an extract pattern did not match. 'reconciles' is true when the recount agrees with what the tab shows, false when it does not (see 'problems'), null when it could not be checked (see 'unverified'). Report counts to the user only from a view that reconciles, and say so when it does not.",
+  "description": "Open a new tab in your own group of the user's nless, derived from a source tab of any group. Filters are ADDED to the source tab's filters (views only narrow; derive from tab 0 of the group that has the input to start broad). 'unique' groups rows by those columns into a composite key and adds a 'count' column (sorted by count desc unless 'sort' is given). Patterns are case-insensitive regexes. Returns the new tab's state, warnings for anything skipped, and a preview of rows. The tab is marked ✦ so the user knows an agent made it. 'accounting' is an independent recount from the source lines: every line is either a header, not parsed, removed by a named filter, or in the view. 'steps' gives rows in / out / dropped for each; 'notes' names rows an extract pattern did not match. 'reconciles' is true when the recount agrees with what the tab shows, false when it does not (see 'problems'), null when it could not be checked (see 'unverified'). Report counts to the user only from a view that reconciles, and say so when it does not.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -74,13 +82,25 @@
      "type": "integer",
      "description": "nless process id; optional if only one session is running"
     },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'source_tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
     "source_tab": {
      "type": "integer",
-     "description": "Tab to derive from; defaults to the tab the user is viewing"
+     "description": "Index of the tab to derive from; defaults to the current tab of the group"
     },
     "name": {
      "type": "string",
      "description": "Short tab label"
+    },
+    "delimiter": {
+     "type": "string",
+     "description": "Split the source tab's lines another way in the new tab, e.g. when the accounting shows lines dropped at 'parse' or the columns are wrong. One of: 'csv', 'tsv', 'pipe', 'semicolon' or any other plain text; 'space' (any run of spaces) or 'space+' (two or more, for aligned columns); 'json'; 'raw' (the whole line in one column, 'log'); a named log format such as 'Apache/nginx Combined'; or a regex with a named group for each column, (?P<name>...), matched from the start of the line. The view then starts from every line of the input: the source tab's filters, grouping and computed columns are not carried over, since its columns are gone. The source tab is not changed. Check 'accounting' in the result for the lines that did not parse, and derive further views from the new tab."
+    },
+    "header": {
+     "type": "boolean",
+     "description": "Whether the first line of delimited text names the columns (true) or is a row of data (false: the columns are named col1, col2, ...). Found from the text when not given. Like 'delimiter', it starts from every line of the input."
     },
     "extract": {
      "type": "array",
@@ -205,9 +225,13 @@
      "type": "integer",
      "description": "nless process id; optional if only one session is running"
     },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
     "tab": {
      "type": "integer",
-     "description": "Tab index within the active group"
+     "description": "Tab index within the group"
     }
    },
    "required": [
@@ -225,9 +249,13 @@
      "type": "integer",
      "description": "nless process id; optional if only one session is running"
     },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
     "tab": {
      "type": "integer",
-     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+     "description": "Tab index within the group (from nless_list_sessions); defaults to the current tab of the group"
     },
     "pattern": {
      "type": "string",
@@ -272,8 +300,8 @@
   }
  },
  {
-  "name": "nless_rename_tab",
-  "description": "Rename a tab in the active group, the user's own included. Rename a tab the user made only when they ask. Tabs you created keep their ✦ mark.",
+  "name": "nless_show_row",
+  "description": "Show the user one row of a tab: put their cursor on it, mark it, and show your note beside it. Use it when they ask to be shown something, or for a concrete example of what you found. Name the row by one of 'row', 'pattern' or 'where'. Filters, sort and columns stay as they are, and the user presses '' to go back to where the cursor was. This moves what the user is looking at, so don't use it for rows they haven't asked about. For several examples, mark each with focus=false, then show the first one again; the user steps through them with the . key. Returns the row's index and values and, for a search, how many rows match. The mark stays on its row through sorting and new data. It fails, and the cursor stays, when no row matches.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -281,9 +309,145 @@
      "type": "integer",
      "description": "nless process id; optional if only one session is running"
     },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
     "tab": {
      "type": "integer",
-     "description": "Tab index within the active group"
+     "description": "Tab index within the group (from nless_list_sessions); defaults to the current tab of the group"
+    },
+    "row": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Row index as shown, counted from 0 like the offsets of nless_get_rows; nless itself counts from 1"
+    },
+    "pattern": {
+     "type": "string",
+     "description": "Case-insensitive regex the row has to match, in 'column' or in any visible column"
+    },
+    "column": {
+     "type": "string",
+     "description": "With 'pattern': the visible column to match in"
+    },
+    "where": {
+     "type": "string",
+     "description": "Condition the row has to meet, as in nless_create_view, e.g. \"status >= 500 and bytes > 1000\". In a grouped view it can use count and the aggregates."
+    },
+    "occurrence": {
+     "type": "string",
+     "enum": [
+      "first",
+      "last",
+      "next"
+     ],
+     "default": "first",
+     "description": "Which matching row, in the order shown; 'next' is the first one under the cursor"
+    },
+    "cursor_column": {
+     "type": "string",
+     "description": "Visible column to put the cursor in; defaults to 'column', or else stays"
+    },
+    "note": {
+     "type": "string",
+     "description": "One short sentence on what to see in this row; it is shown while the cursor is on the row"
+    },
+    "focus": {
+     "type": "boolean",
+     "default": true,
+     "description": "Switch to the tab and move the cursor. false marks the row and leaves the user where they are."
+    },
+    "mark": {
+     "type": "boolean",
+     "default": true,
+     "description": "Mark the row. false only moves the cursor."
+    },
+    "clear": {
+     "type": "boolean",
+     "default": false,
+     "description": "First take away the marks this tab has; on its own, only that"
+    }
+   }
+  }
+ },
+ {
+  "name": "nless_get_unparsed",
+  "description": "Read the lines of a tab's input that did not fit its delimiter or log format, and so are in no row: the 'unparsed' lines of the accounting's parse step. Each has its line number in the input, its text and, where known, the number of fields it split into, against 'fields_expected'. Blank lines are only counted. 'above_header' has the lines left out over the header. Page with 'offset' until 'truncated' is false. Lines that a filter took out are not here: read those with a view without the filter.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the group (from nless_list_sessions); defaults to the current tab of the group"
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "default": 0
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1000,
+     "default": 50
+    }
+   }
+  }
+ },
+ {
+  "name": "nless_set_delimiter",
+  "description": "Split the lines of a tab another way in place, the user's own tab included. Change a tab the user made only when they ask for it; otherwise use 'delimiter' of nless_create_view, which leaves their tab alone. The tab starts again from every line of its input: its filters, grouping, sort and computed columns go, since they were on the old columns. 'previous' in the result has them and the old delimiter, to tell the user of or to put back. A delimiter that cannot split the lines is refused and the tab stays as it was. Check 'accounting' for the lines that did not parse.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the group (from nless_list_sessions); defaults to the current tab of the group"
+    },
+    "delimiter": {
+     "type": "string",
+     "description": "One of: 'csv', 'tsv', 'pipe', 'semicolon' or any other plain text; 'space' (any run of spaces) or 'space+' (two or more, for aligned columns); 'json'; 'raw' (the whole line in one column, 'log'); a named log format such as 'Apache/nginx Combined'; or a regex with a named group for each column, (?P<name>...), matched from the start of the line."
+    },
+    "header": {
+     "type": "boolean",
+     "description": "Whether the first line of delimited text names the columns (true) or is a row of data (false: the columns are named col1, col2, ...). Found from the text when not given. Can be passed without 'delimiter'."
+    }
+   }
+  }
+ },
+ {
+  "name": "nless_rename_tab",
+  "description": "Rename a tab, the user's own included. Rename a tab the user made only when they ask. Tabs you created keep their ✦ mark.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the group"
     },
     "name": {
      "type": "string",
@@ -306,16 +470,20 @@
      "type": "integer",
      "description": "nless process id; optional if only one session is running"
     },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
     "tab": {
      "type": "integer",
-     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+     "description": "Tab index within the group (from nless_list_sessions); defaults to the current tab of the group"
     }
    }
   }
  },
  {
   "name": "nless_focus_tab",
-  "description": "Switch the user's nless to a tab in the active group.",
+  "description": "Switch the user's nless to a tab, and to its group.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -323,9 +491,13 @@
      "type": "integer",
      "description": "nless process id; optional if only one session is running"
     },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
     "tab": {
      "type": "integer",
-     "description": "Tab index within the active group (from nless_list_sessions); defaults to the tab the user is viewing"
+     "description": "Tab index within the group (from nless_list_sessions); defaults to the current tab of the group"
     }
    },
    "required": [

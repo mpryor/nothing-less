@@ -602,7 +602,7 @@ fn drive(app: &mut App, recipe: &J, out: &mut Replay) {
     };
     spec.default_sort = false; // a recipe says exactly how its view is sorted
     let name = recipe.get("view").and_then(J::as_str).filter(|s| !s.is_empty()).unwrap_or("replay").to_string();
-    let (ti, warnings) = match app.create_view_from_spec(0, &spec, &name, true) {
+    let (ti, warnings) = match app.create_view_from_spec((0, 0), 0, &spec, &name, true) {
         Ok(r) => r,
         Err(e) => {
             out.error = Some(e);
@@ -1279,7 +1279,7 @@ mod tests {
             "sort_desc": true,
         }))
         .unwrap();
-        let (ti, warnings) = app.create_view_from_spec(0, &spec, "✦ women by job", true).unwrap();
+        let (ti, warnings) = app.create_view_from_spec((0, 0), 0, &spec, "✦ women by job", true).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         let recipe = export_tab(&app, 0, ti, "✦ women by job").unwrap();
         assert_eq!(recipe["kind"], KIND);
@@ -1323,7 +1323,7 @@ mod tests {
     fn export_refusals() {
         let mut app = loaded(PEOPLE);
         let spec = parse_view_spec(&json!({"compute": [{"name": "t", "expr": "_arrival"}]})).unwrap();
-        let (ti, _) = app.create_view_from_spec(0, &spec, "x", true).unwrap();
+        let (ti, _) = app.create_view_from_spec((0, 0), 0, &spec, "x", true).unwrap();
         let e = export_tab(&app, 0, ti, "x").unwrap_err();
         assert_eq!(
             e,
@@ -1352,7 +1352,7 @@ mod tests {
     fn panel_text() {
         let mut app = loaded(PEOPLE);
         let spec = parse_view_spec(&json!({"unique": ["Sex"], "filters": [{"pattern": "a"}]})).unwrap();
-        app.create_view_from_spec(0, &spec, "v", true).unwrap();
+        app.create_view_from_spec((0, 0), 0, &spec, "v", true).unwrap();
         open_panel(&mut app);
         let p = app.recipe_panel.as_ref().unwrap();
         let text = as_text(&p.recipe, p.rows.as_deref());

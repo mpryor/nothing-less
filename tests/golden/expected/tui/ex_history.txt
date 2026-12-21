@@ -15,7 +15,7 @@ time @                 host   status #   latency # ▼   bytes #   path
 │mark  — set mark at current row (e.g. :mark a)                                                                                            │
 │marks  — list all marks in current buffer                                                                                                 │
 │delmark  — delete mark(s) (e.g. :delmark a or :delmark abc)                                                                               │
-│delmarks!  — delete all marks                                                                                                           ▆▆│
+│delmarks!  — delete all marks                                                                                                           ▅▅│
 │help  — show help screen                                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎
