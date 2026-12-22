@@ -1218,6 +1218,7 @@ mod control {
     fn a_session_of_requests() {
         let mut l = events();
         assert_eq!(l.ok("ping", json!({}))["pid"], std::process::id());
+        assert_eq!(l.ok("ping", json!({}))["methods"], json!(crate::control_methods::METHODS), "for a bridge of another version");
         let tabs = l.ok("list_tabs", json!({}));
         assert_eq!(tabs["groups"][0]["tabs"].as_array().unwrap().len(), 1);
         let view = l.ok("create_view", json!({"spec": {"filters": [{"column": "reason", "pattern": "backoff"}], "unique": "pod"}}));

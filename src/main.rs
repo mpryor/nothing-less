@@ -7,6 +7,7 @@ mod buffer;
 mod cli;
 mod config;
 mod control;
+mod control_methods;
 mod control_server;
 mod dec;
 mod delimiter;

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.2 (2026-12-22)
+
+### Feat
+
+- when nless-mcp and an nless session are different versions, as after an upgrade with either still running, `nless_list_sessions` says which to restart, and a tool the session does not have fails with an error that names both versions, where it said `unknown method`
+
 ## 2.1.1 (2026-12-21)
 
 ### Feat
