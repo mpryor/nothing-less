@@ -33,7 +33,7 @@ nless uses vi-like keybindings. Press `?` inside the app to view this reference.
 | `h` | Move cursor left |
 | `l` | Move cursor right |
 | `←` / `→` | Move cursor left or right; along a cell wider than the screen, or a raw line, scroll half a screen at a time |
-| `PageUp` / `PageDown`, `shift` + arrows | While `d`, `D` or `P` shows a preview: scroll it |
+| `PageUp` / `PageDown`, `shift` + arrows | While `d` or `D` shows a preview: scroll it |
 | `j` | Move cursor down |
 | `k` | Move cursor up |
 | `0` | Jump to first column |
@@ -313,9 +313,8 @@ A recipe describes one view built from one input. `:recipe` refuses, and lists w
 
 | Key | Action |
 |-----|--------|
-| `D` | Swap the delimiter on the fly (common delimiters, regex with named capture groups, `raw`, `json`, or `  ` for double-space aligned output like kubectl) |
-| `d` | Split a column into more columns using a columnar delimiter (`json`, `kv` for key=value pairs, regex with named capture groups, or any string). After splitting, a naming wizard prompts you to rename each new column. |
-| `P` | Choose how the lines are split, from one list of the delimiters, your saved log formats and the built-in ones (syslog, Apache, HAProxy, Spring Boot, etc.), the likeliest first with its confidence. The table previews the highlighted one, and `Enter` applies it |
+| `D` | Choose how the lines are split. The list has the delimiters, your saved log formats and the built-in ones (syslog, Apache, HAProxy, Spring Boot, etc.) and what you typed before, the likeliest first with its confidence and columns. Type to narrow it, or type what is not in it: a delimiter, a regex with named capture groups, `raw`, `json`, `kv` for lines of key=value pairs, or `  ` for double-space aligned output like kubectl. The table previews the highlighted one or what you typed, and `Enter` applies it |
+| `d` | Split a column into more columns using a columnar delimiter (`json`, `kv` for key=value pairs, a log format, regex with named capture groups, or any string). The choices are rated on the column's values, the likeliest first with its confidence, and the table previews the highlighted one. `json` and `kv` make a column of every key in the column, not only those of the cursor's cell. After splitting, a naming wizard prompts you to rename each new column. |
 | `^` | Read the first line the other way: as a row, with the columns numbered `col1`, `col2`, …, or as the header. The choice stays when the delimiter changes |
 
 ## JSON
@@ -512,7 +511,7 @@ Ex mode supports the following commands:
 | `prof` | `profile` | Open a tab of bars: nless's own memory, speed and work, a reading a second |
 | `prof table` | | Show the readings as rows, to sort, filter and write out; `prof` shows the bars again |
 | `memory` | `mem` | Show the memory nless holds and what is left |
-| `delim <d>` | `delimiter` | Change delimiter |
+| `delim <d>` | `delimiter` | Change delimiter or format |
 | `header` | | Read the first line as the header |
 | `noheader` | | Read the first line as a row, with the columns numbered |
 | `:<number>` | | Jump to line number |
@@ -675,11 +674,10 @@ The menu bar provides mouse-driven access to all major actions. Click a menu lab
 
 | Item |
 |------|
-| Change delimiter |
+| Change delimiter or format |
 | Split column |
 | Undo column split |
 | Extract JSON key |
-| Choose format or delimiter |
 | First line: header or row |
 | Time window |
 

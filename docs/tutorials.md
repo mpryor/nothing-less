@@ -383,14 +383,10 @@ nless audit.csv
 ```
 
 1. Press `c` and select `detail`
-2. Press `d`. The first suggestion is `kv`, with the keys nless found in the cell: `user, action, ms`
-3. Type `kv` and press ++enter++. The columns `user`, `action` and `ms` are added after `detail`
+2. Press `d`. The first suggestion is `kv`, with its confidence and the keys nless found in the column: `user, action, ms, job, queue`. The choices are rated on the column's values, the likeliest first, and the table previews the highlighted one
+3. Press ++enter++ on `kv`. The columns `user`, `action`, `ms`, `job` and `queue` are added after `detail`. A row without a key has an empty cell in its column: the `worker` rows have no `user`
 
-The keys are those of the row the cursor is on. The two `worker` rows have `job` and `queue` where the others have `user` and `action`, so their `user` and `action` cells are empty. To have those keys too:
-
-1. Move the cursor down to a `worker` row
-2. Press `c`, select `detail`, press `d`, type `kv` and press ++enter++
-3. `job` and `queue` are added. `ms` is there already, and nless says so and leaves it alone
+**Whole lines of pairs:** when each line is nothing but `key=value` pairs, as in many application logs, split the lines themselves: press `D` and choose `kv`. nless lists it first when the lines hold pairs. Every key in the lines read so far becomes a column, in the order the keys first appear. A line without pairs is not a row, and `~` shows it. A quoted value keeps its spaces: `msg="started up"` gives `started up`. Keys that first appear in lines that arrive later get no column: press `D` and choose `kv` again to add them.
 
 **Split a column with a log format:**
 
@@ -1085,7 +1081,7 @@ nless server.log -w 'timestamp 5m'
 
 ## 15. Auto-Detecting Log Formats
 
-nless detects common log formats when it opens your data, and applies the right regex delimiter. Press `P` to choose another. This saves you from manually writing regex patterns for well-known formats like syslog, Apache access logs, Spring Boot, and more.
+nless detects common log formats when it opens your data, and applies the right regex delimiter. Press `D` to choose another. This saves you from manually writing regex patterns for well-known formats like syslog, Apache access logs, Spring Boot, and more.
 
 ### Opening a log
 
@@ -1109,22 +1105,22 @@ nless syslog.log
 
 ### Choosing another layout
 
-Press `P` to see every way nless can split the lines: the delimiters, your saved formats and the built-in ones, in one list sorted by confidence.
+Press `D` to see every way nless can split the lines: the delimiters, your saved formats and the built-in ones, and what you typed there before, in one list sorted by confidence. Type to narrow the list to a name, such as `sys` for the syslog formats, or type a delimiter or a regex that is not in it.
 
 The confidence comes from a sample of lines from across the data. It is the share of lines that fit, lowered when the match could be an accident. For example, a delimiter scores higher when there is a header row, and a format nless made up from the data scores lower than a built-in one. Of two saved formats that both match, the one with more columns scores higher.
 
-As you move through the list with ++up++ and ++down++, the table shows the first 200 lines the way the highlighted one would split them. Nothing changes until you press ++enter++, which applies it and clears the filters and sort; ++escape++ goes back to the view you had. Scroll the preview with ++left++ and ++right++, ++page-up++ and ++page-down++, or the mouse.
+As you move through the list with ++up++ and ++down++, the table shows the first 200 lines the way the highlighted one would split them, and so it does for a delimiter you type. Nothing changes until you press ++enter++, which applies it and clears the filters and sort; ++escape++ goes back to the view you had. Scroll the preview with ++shift++ and the arrows, ++page-up++ and ++page-down++, or the mouse.
 
 ### Logs behind a prefix
 
-Container tools put something in front of each line, such as the pod and container. `P` lists these prefixes too, alone and together with each saved or built-in format that matches the rest of the line:
+Container tools put something in front of each line, such as the pod and container. `D` lists these prefixes too, alone and together with each saved or built-in format that matches the rest of the line:
 
 ```
  93%  stern + HAProxy HTTP (pod, container, host, client_ip, client_port +19)
  85%  stern (pod, container, message)
 ```
 
-When the lines carry the mark of one of these tools, such as a pod name as Kubernetes makes them, nless opens them this way without being asked, with the first of these that `P` would list. Two plain words in front of a line are not enough for that.
+When the lines carry the mark of one of these tools, such as a pod name as Kubernetes makes them, nless opens them this way without being asked, with the first of these that `D` would list. Two plain words in front of a line are not enough for that.
 
 With a pair like the first, lines the format does not match are kept, with their text in the `unparsed` column. When both parts have a column of the same name, the prefix's gets `log_` in front.
 
@@ -1163,7 +1159,7 @@ If your application uses a non-standard log format, you can save it, and nless w
 
 When nless has guessed a format (**Auto-detected**), you can save it without writing a regex:
 
-1. Press `P` and choose **Auto-detected**, also when it is the one in use
+1. Press `D` and choose **Auto-detected**, also when it is the one in use
 2. Type a name for the format and press ++enter++, or press ++escape++ to leave it unsaved
 3. nless goes through the columns one by one, with a sample value of each. Type a new name, or press ++enter++ to keep the one it made up. ++escape++ keeps the rest as they are
 

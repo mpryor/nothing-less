@@ -193,6 +193,7 @@ fn delimiter_label(d: Option<&Delimiter>) -> String {
         Some(Delimiter::DoubleSpace) => "space-aligned".into(),
         Some(Delimiter::Raw) => "raw".into(),
         Some(Delimiter::Json) => "json".into(),
+        Some(Delimiter::Kv) => "kv".into(),
         None => "None".into(),
     }
 }

@@ -14,7 +14,7 @@
 //! is `to_lowercase()`, and sorting is by code point (= UTF-8 byte order).
 #![allow(dead_code)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -33,6 +33,11 @@ pub trait Provider {
     /// How what is being typed is written, and which part of it the cursor
     /// is on.  The prompt shows it above its suggestions.
     fn hint(&self, _text: &str) -> Option<Hint> {
+        None
+    }
+    /// What choosing `item` does, when its text does not say it: the `D`
+    /// prompt's log formats are `"{name}\0{pattern}"`.
+    fn value(&self, _item: &str) -> Option<String> {
         None
     }
 }
@@ -202,15 +207,23 @@ impl Provider for StaticProvider {
 #[derive(Clone, Debug)]
 pub struct RatedProvider {
     items: Vec<(String, String)>,
+    /// What an item stands for, where it is not the text typed.
+    values: HashMap<String, String>,
 }
 
 impl RatedProvider {
     pub fn new(rated: Vec<(String, String)>, history: &[String]) -> Self {
         if !rated.is_empty() {
-            return RatedProvider { items: rated };
+            return RatedProvider { items: rated, values: HashMap::new() };
         }
         let p = StaticProvider::new(DELIMITER_OPTIONS.map(String::from).to_vec(), history);
-        RatedProvider { items: p.history.into_iter().chain(p.options).map(|o| (o, String::new())).collect() }
+        let items = p.history.into_iter().chain(p.options).map(|o| (o, String::new())).collect();
+        RatedProvider { items, values: HashMap::new() }
+    }
+
+    pub fn with_values(mut self, values: HashMap<String, String>) -> Self {
+        self.values = values;
+        self
     }
 }
 
@@ -225,6 +238,12 @@ impl Provider for RatedProvider {
 
     fn description(&self, item: &str) -> Option<String> {
         self.items.iter().find(|(v, _)| v == item).map(|(_, d)| d.clone())
+    }
+
+    fn value(&self, item: &str) -> Option<String> {
+        // a name typed in another case is still the name
+        let v = self.values.get(item).or_else(|| self.values.iter().find(|(k, _)| k.eq_ignore_ascii_case(item)).map(|(_, v)| v));
+        v.cloned()
     }
 }
 
@@ -242,17 +261,23 @@ pub struct ColumnDelimiterProvider {
     formats: Vec<(String, String)>,
     /// How many of them match the column; the rest show once typed.
     matching: usize,
+    /// The delimiters and formats rated on the column's values, surest
+    /// first, as `(item, description)`: in place of `detected` and the
+    /// matching formats.
+    ranked: Option<Vec<(String, String)>>,
 }
 
 const PROBE_DELIMITERS: [&str; 6] = ["|", ";", ",", ":", ".", "\t"];
-const COLDELIM_STATIC: [&str; 8] = DELIMITER_OPTIONS;
+/// `raw` splits nothing in a column: it is for lines only.
+const COLDELIM_STATIC: [&str; 7] = [",", "\\t", "space", "space+", "|", ";", ":"];
 
 fn kv_regex() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
         // Python: (\w[\w.-]*)=([^,|;\s]+|"[^"]*"|'[^']*'); Python's \s also
         // covers \x1c-\x1f.
-        regex::Regex::new(r#"(\w[\w.\-]*)=([^,|;\s\x1c-\x1f]+|"[^"]*"|'[^']*')"#).unwrap()
+        // the quoted values first, or a quote would never hold a space
+        regex::Regex::new(r#"(\w[\w.\-]*)=("[^"]*"|'[^']*'|[^,|;\s\x1c-\x1f]+)"#).unwrap()
     })
 }
 
@@ -265,7 +290,15 @@ impl ColumnDelimiterProvider {
             detected: Self::detect(cell_value),
             formats: vec![],
             matching: 0,
+            ranked: None,
         }
+    }
+
+    /// The choices rated on the column, and the formats that match none of
+    /// it, offered once something is typed.
+    pub fn ranked(mut self, ranked: Vec<(String, String)>, rest: Vec<(String, String)>) -> Self {
+        (self.ranked, self.formats, self.matching) = (Some(ranked), rest, 0);
+        self
     }
 
     pub fn with_formats(mut self, formats: Vec<(String, String)>, matching: usize) -> Self {
@@ -321,9 +354,15 @@ impl Provider for ColumnDelimiterProvider {
         // a JSON cell is surely JSON; a log format says more than a delimiter
         let json = self.detected.iter().take_while(|(d, _)| d == "json").count();
         let shown = if value.is_empty() { self.matching } else { self.formats.len() };
-        let mut items: Vec<String> = self.detected[..json].iter().map(|(d, _)| d.clone()).collect();
-        items.extend(self.formats[..self.matching].iter().map(|(n, _)| n.clone()));
-        items.extend(self.detected[json..].iter().map(|(d, _)| d.clone()));
+        let mut items: Vec<String> = match &self.ranked {
+            Some(r) => r.iter().map(|(d, _)| d.clone()).collect(),
+            None => {
+                let mut items: Vec<String> = self.detected[..json].iter().map(|(d, _)| d.clone()).collect();
+                items.extend(self.formats[..self.matching].iter().map(|(n, _)| n.clone()));
+                items.extend(self.detected[json..].iter().map(|(d, _)| d.clone()));
+                items
+            }
+        };
         if value.is_empty() {
             items.truncate(MAX_RESULTS);
         }
@@ -348,8 +387,11 @@ impl Provider for ColumnDelimiterProvider {
     }
 
     fn description(&self, item: &str) -> Option<String> {
-        if let Some((_, d)) = self.formats.iter().find(|(n, _)| n == item) {
+        if let Some((_, d)) = self.ranked.iter().flatten().chain(&self.formats).find(|(n, _)| n == item) {
             return Some(d.clone());
+        }
+        if self.ranked.is_some() {
+            return None;
         }
         let (d, parts) = self.detected.iter().find(|(d, _)| d == item)?;
         let keys = |label: &str| {

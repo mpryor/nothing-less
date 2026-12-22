@@ -24,7 +24,7 @@ New here? Start with [Getting Started](getting-started.md), then the [Tutorials]
 
 - **Delimiter inference** — no configuration needed; nless infers the delimiter from your data and auto-switches when it detects a mismatch
 - **Delimiter swapping** — swap between CSV, TSV, space-aligned, JSON, regex with named capture groups, and raw mode on the fly with `D`; the likeliest come first, and the data previews the highlighted one
-- **JSON & log parsing** — convert unstructured data streams into tabular data; 22 common log formats are detected on load, or chosen with `P` from a list ordered by how well each fits (syslog, Apache, HAProxy, Spring Boot, Rails, and more), and your own regexes can be saved as formats
+- **JSON & log parsing** — convert unstructured data streams into tabular data; 22 common log formats are detected on load, or chosen with `D` from a list ordered by how well each fits (syslog, Apache, HAProxy, Spring Boot, Rails, and more), and your own regexes can be saved as formats
 - **Logs behind a prefix** — the pod, container and timestamp that `stern`, `kubectl logs --prefix`, `docker compose logs` and CRI log files put in front of each line are recognized together with the format of the rest
 - **Kubernetes-friendly** — built for K8s use-cases like parsing streams from kubectl; an output with several tables, such as `kubectl get all`, opens each table in a buffer of its own
 - **Column delimiters** — split a column into more columns using JSON, key=value pairs, a log format, regex, or string delimiters; name the new columns as they are made, and undo splits to restore previous columns

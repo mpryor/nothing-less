@@ -670,6 +670,19 @@ fn keeps_commas(fmt: &LogFormat, sample: &[&str]) -> bool {
 /// The usual number of columns `d` splits the lines into, when more than one,
 /// and the share of the lines that have it.
 pub fn even_columns(sample: &[&str], d: &Delimiter) -> (f64, usize) {
+    if matches!(d, Delimiter::Kv) {
+        // the pairs need not be the same in each line: the lines with two
+        // or more, and every key a column
+        let lines: Vec<&str> = sample.iter().copied().filter(|l| !py_strip(l).is_empty()).collect();
+        let pairs = |l: &str| {
+            let mut n = 0;
+            crate::buffer::kv_pairs(l, |_, _| n += 1);
+            n
+        };
+        let with = lines.iter().filter(|l| pairs(l) > 1).count();
+        let share = if lines.is_empty() { 0.0 } else { with as f64 / lines.len() as f64 };
+        return (share, if with > 0 { crate::buffer::kv_keys(lines).len() } else { 0 });
+    }
     let mut sp = crate::delimiter::Splitter::new(d.clone());
     (sp.column_positions, sp.max_fields) = crate::delimiter::detect_space_splitting_strategy(sample, d);
     sp.bordered = crate::delimiter::bordered(sample, d);

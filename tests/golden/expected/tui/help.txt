@@ -6,7 +6,7 @@
            L  Next buffer                          enter  Drill into pivot
            H  Previous buffer
            q  Close buffer or quit                        Filtering
-           Q  Quit (pipe output if piped)              f  Filter column                                                                ▁▁
+           Q  Quit (pipe output if piped)              f  Filter column
            N  New buffer                               F  Filter by cursor word
            r  Rename buffer                            e  Exclude from column
            M  Merge with another buffer                E  Exclude by cursor word

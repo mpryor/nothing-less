@@ -8,14 +8,13 @@
 
 use std::collections::HashMap;
 
-use crate::app::{App, Severity, Tab};
+use crate::app::{App, Tab};
 use crate::buffer::{Buffer, Data};
 use crate::delimiter::{self, Delimiter};
 use crate::ingest;
 use crate::logformats as lf;
 use crate::store::{Lines, Table};
 
-pub const SELECT: &str = "log_format_select";
 /// Lines looked at to rate the formats, taken from all over the buffer.
 const SAMPLE: usize = 200;
 /// Lines shown in the preview, from the top: where Enter leads.
@@ -103,6 +102,9 @@ fn delimiter_confidence(d: &Delimiter, lines: &[&str], inferred: &Delimiter) -> 
     let (share, columns) = lf::even_columns(lines, d);
     let kind = if matches!(d, Delimiter::Json) {
         0.98
+    } else if matches!(d, Delimiter::Kv) {
+        // above the spaces between the pairs, below a delimiter with a header
+        0.95
     } else if lf::header_columns(lines, d).is_some() || is_inferred && d.is_space() && spaced_header(lines) {
         if is_inferred { 0.98 } else { 0.9 }
     } else if is_inferred {
@@ -127,7 +129,7 @@ fn rated_delimiters(src: Source, lines: &[&str], inferred: &Delimiter) -> Vec<(&
     // space+ first: of two that split alike it says more
     // the bar of a table drawn with box lines is offered only where it is
     let bar = matches!(inferred, Delimiter::Str(b) if b == "│").then_some("│");
-    [",", "\\t", "space+", "space", "|", ";", ":", "json", "raw"]
+    [",", "\\t", "space+", "space", "|", ";", ":", "json", "kv", "raw"]
         .into_iter()
         .chain(bar)
         .filter_map(|v| Some((v, ingest::parse_delimiter_input(v).ok()?)))
@@ -142,12 +144,25 @@ fn rated_delimiters(src: Source, lines: &[&str], inferred: &Delimiter) -> Vec<(&
         .collect()
 }
 
-/// The delimiters for the `D` prompt and those typed there before, as (typed,
-/// description), sorted by confidence.
+/// The delimiters of the `D` prompt and those typed there before, without its
+/// log formats, as (typed, description), sorted by confidence.
+#[cfg(test)]
 pub fn line_delimiters(app: &App, history: &[String]) -> Vec<(String, String)> {
     let Some((t, src)) = app.cur_tab().and_then(|t| Some((t, crate::joined::source(app, t)?))) else { return vec![] };
     let (lines, inferred) = infer(sample(src));
-    let rated = rated_delimiters(src, &lines, &inferred);
+    delimiter_entries(src, &lines, &inferred, history)
+        .into_iter()
+        .map(|(conf, v, columns)| {
+            let current = if in_use(t, &v) { " (current)" } else { "" };
+            (v, format!("{:.0}%{columns}{current}", conf * 100.0))
+        })
+        .collect()
+}
+
+/// The delimiters and those typed before as (confidence, typed, columns),
+/// surest first.
+fn delimiter_entries(src: Source, lines: &[&str], inferred: &Delimiter, history: &[String]) -> Vec<(f64, String, String)> {
+    let rated = rated_delimiters(src, lines, inferred);
     let mut seen: std::collections::HashSet<String> = rated.iter().map(|(_, d, _)| d.label()).collect();
 
     let mut all: Vec<(f64, String, String)> = vec![];
@@ -166,24 +181,19 @@ pub fn line_delimiters(app: &App, history: &[String]) -> Vec<(String, String)> {
                     2 => 0.5,
                     _ => 0.7,
                 };
-                let broad = if lf::table_fits_better(&f, &lines, &inferred) { 0.5 } else { 1.0 };
-                (lf::matched(&f, &lines) * kind * broad, n)
+                let broad = if lf::table_fits_better(&f, lines, inferred) { 0.5 } else { 1.0 };
+                (lf::matched(&f, lines) * kind * broad, n)
             }),
-            d => (delimiter_confidence(d, &lines, &inferred), lf::even_columns(&lines, d).1),
+            d => (delimiter_confidence(d, lines, inferred), lf::even_columns(lines, d).1),
         };
         all.push((conf, h.clone(), columns_text(n)));
     }
     for (v, d, conf) in rated {
-        let n = if matches!(d, Delimiter::Raw | Delimiter::Json) { 0 } else { lf::even_columns(&lines, &d).1 };
+        let n = if matches!(d, Delimiter::Raw | Delimiter::Json) { 0 } else { lf::even_columns(lines, &d).1 };
         all.push((conf, v.to_string(), columns_text(n)));
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
-    all.into_iter()
-        .map(|(conf, v, columns)| {
-            let current = if in_use(t, &v) { " (current)" } else { "" };
-            (v, format!("{:.0}%{columns}{current}", conf * 100.0))
-        })
-        .collect()
+    all
 }
 
 fn columns_text(n: usize) -> String {
@@ -195,7 +205,7 @@ fn columns_text(n: usize) -> String {
 }
 
 /// Up to `SAMPLE` values of column `c` of the current view.
-fn column_sample(t: &Tab, d: &Data, c: usize) -> Vec<String> {
+pub fn column_sample(t: &Tab, d: &Data, c: usize) -> Vec<String> {
     let Some(b) = t.buf.as_ref() else { return vec![] };
     let n = b.view.order.len();
     let k = n.min(SAMPLE);
@@ -210,6 +220,59 @@ pub fn column_formats(app: &App) -> (Vec<(String, String)>, usize) {
     let values = column_sample(t, app.data_of(t), c);
     let lines: Vec<&str> = values.iter().map(|s| s.as_str()).collect();
     let inferred = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
+    let all = rated_column_formats(&lines, &inferred);
+    let matching = all.iter().filter(|a| a.0 >= 0.005).count();
+    (all.into_iter().map(|a| (a.2, a.3)).collect(), matching)
+}
+
+/// The delimiters `d` tries on a column, beside what is typed.
+const COLUMN_DELIMITERS: [&str; 8] = ["json", "kv", "|", ";", ",", ":", ".", "\\t"];
+
+/// `d`: each way to split the cursor column, rated on its values. First the
+/// delimiters and log formats that split some, surest first, as (typed,
+/// description); then the formats that match none, offered once typed.
+pub fn column_choices(app: &App) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let Some(t) = app.cur_tab() else { return Default::default() };
+    let Some(c) = t.cursor_column() else { return Default::default() };
+    let cell = app.cell_at_cursor().unwrap_or_default();
+    let mut values = column_sample(t, app.data_of(t), c);
+    // the cell under the cursor speaks first: its parts are the ones shown
+    values.insert(0, cell);
+    let lines: Vec<&str> = values.iter().map(|s| s.as_str()).filter(|s| !s.trim().is_empty()).collect();
+    let inferred = delimiter::infer_delimiter(&ingest::sample_lines(&lines, 15));
+    let mut all = rated_column_formats(&lines, &inferred);
+    let rest = all.split_off(all.iter().take_while(|a| a.0 >= 0.005).count());
+    for v in COLUMN_DELIMITERS {
+        let Ok(d) = ingest::parse_delimiter_input(v) else { continue };
+        let conf = delimiter_confidence(&d, &lines, &inferred);
+        if conf < 0.005 {
+            continue;
+        }
+        let (n, parts) = match v {
+            "json" => (0, crate::actions::json_keys(&lines).map(|k| format!("JSON keys: {}", short_list(&k)))),
+            "kv" => (0, Some(crate::buffer::kv_keys(lines.iter().copied())).filter(|k| k.len() > 1).map(|k| format!("key=value: {}", short_list(&k)))),
+            _ => {
+                let sp = delimiter::Splitter::new(d);
+                lines.iter().find_map(|l| sp.split(l).filter(|p| p.len() > 1)).map_or((0, None), |p| {
+                    let mut s = p.iter().take(4).map(|c| c.trim()).collect::<Vec<_>>().join(", ");
+                    if p.len() > 4 {
+                        s += ", \u{2026}";
+                    }
+                    (p.len(), Some(format!("{} parts: {s}", p.len())))
+                })
+            }
+        };
+        let Some(parts) = parts else { continue };
+        all.push((conf, n, v.to_string(), format!("{:.0}%: {parts}", conf * 100.0)));
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+    let pairs = |v: Vec<(f64, usize, String, String)>| v.into_iter().map(|a| (a.2, a.3)).collect();
+    (pairs(all), pairs(rest))
+}
+
+/// The log formats rated on a column's values as (confidence, columns,
+/// name, description), surest first.
+fn rated_column_formats(lines: &[&str], inferred: &Delimiter) -> Vec<(f64, usize, String, String)> {
     let saved = lf::load_custom_formats();
     let mut all: Vec<(f64, usize, String, String)> = vec![];
     for (f, is_saved) in saved.iter().map(|f| (f, true)).chain(lf::LOG_FORMATS.iter().map(|f| (f, false))) {
@@ -217,12 +280,11 @@ pub fn column_formats(app: &App) -> (Vec<(String, String)>, usize) {
             continue;
         }
         let names = f.column_names();
-        let conf = format_confidence(f, is_saved, &lines, &inferred);
+        let conf = format_confidence(f, is_saved, lines, inferred);
         all.push((conf, names.len(), f.name.clone(), format!("{:.0}%: {}", conf * 100.0, short_list(&names))));
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
-    let matching = all.iter().filter(|a| a.0 >= 0.005).count();
-    (all.into_iter().map(|a| (a.2, a.3)).collect(), matching)
+    all
 }
 
 /// Whether `f` matches any of the sampled values of the cursor column.
@@ -239,21 +301,22 @@ fn short_list(names: &[String]) -> String {
     s
 }
 
-/// `P`: every way to split the lines, sorted by confidence.
-pub fn choose(app: &mut App) {
-    let Some(t) = app.cur_tab() else { return };
-    let Some(src) = crate::joined::source(app, t) else { return };
+/// `D`: every way to split the lines, delimiters and log formats and what
+/// was typed before, surest first, as (typed, description); and what the
+/// formats among them stand for, as `"{name}\0{pattern}"`.
+pub fn line_choices(app: &App, history: &[String]) -> (Vec<(String, String)>, HashMap<String, String>) {
+    let Some((t, src)) = app.cur_tab().and_then(|t| Some((t, crate::joined::source(app, t)?))) else {
+        return Default::default();
+    };
     let (lines, inferred) = infer(sample(src));
     if lines.is_empty() {
-        app.notify("No data to analyze", Severity::Warning);
-        return;
+        return Default::default();
     }
     let current = t.parse.delimiter().map(|d| d.label()).unwrap_or_default();
-    let unsaved = format!("{}\u{0}{current}", lf::AUTO_DETECTED);
     let unnamed = t.parse.name.is_none();
 
-    // (confidence, columns, label, pattern, value)
-    let mut all: Vec<(f64, usize, String, String, String)> = vec![];
+    // (confidence, columns, typed, description, what it stands for)
+    let mut all: Vec<(f64, usize, String, String, Option<String>)> = vec![];
     let saved = lf::load_custom_formats();
     let auto = lf::infer_log_pattern(&lines);
     let formats = saved.iter().map(|f| (f, true)).chain(lf::LOG_FORMATS.iter().chain(&auto).map(|f| (f, false)));
@@ -261,33 +324,42 @@ pub fn choose(app: &mut App) {
         formats.map(|(f, is_saved)| (f.clone(), format_confidence(f, is_saved, &lines, &inferred))).collect();
     rated.extend(crate::wrappers::candidates(&lines, &saved, format_kind));
     for (f, conf) in rated {
+        if lf::is_delimiter_word(&f.name) {
+            continue;
+        }
+        // the name is what is typed: two of a name are told apart by number
+        let mut name = f.name.clone();
+        for i in 2.. {
+            if !all.iter().any(|a| a.2.eq_ignore_ascii_case(&name)) {
+                break;
+            }
+            name = format!("{} ({i})", f.name);
+        }
         let names = f.column_names();
-        let cols = short_list(&names);
-        let label = crate::markup::escape(&format!("{} ({cols})", f.name));
-        let value = format!("{}\u{0}{}", f.name, f.pattern);
-        all.push((conf, names.len(), label, f.pattern, value));
+        let mark = match f.pattern == current {
+            true if unnamed && f.name == lf::AUTO_DETECTED => " (current, Enter to save)",
+            true => " (current)",
+            false => "",
+        };
+        let desc = format!("{:.0}%: {}{mark}", conf * 100.0, short_list(&names));
+        all.push((conf, names.len(), name, desc, Some(format!("{}\u{0}{}", f.name, f.pattern))));
     }
-    for (value, d, conf) in rated_delimiters(src, &lines, &inferred) {
-        all.push((conf, 0, d.display().to_string(), d.label(), format!("\u{0}{value}")));
+    for (conf, v, columns) in delimiter_entries(src, &lines, &inferred, history) {
+        // a format chosen by name is in the history by its name
+        if all.iter().any(|a| a.2.eq_ignore_ascii_case(&v)) {
+            continue;
+        }
+        let mark = if in_use(t, &v) { " (current)" } else { "" };
+        all.push((conf, 0, v, format!("{:.0}%{columns}{mark}", conf * 100.0), None));
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
 
-    let opts = all
-        .into_iter()
-        .map(|(c, _, label, pattern, value)| {
-            let mark = match pattern == current {
-                true if unnamed && value == unsaved => " [dim](current, Enter to save)[/dim]",
-                true => " [dim](current)[/dim]",
-                false => "",
-            };
-            (format!("{:>3}%  {label}{mark}", (c * 100.0).round()), value)
-        })
-        .collect();
-    app.open_select(SELECT, "Choose a log format or delimiter", opts, None);
+    let values = all.iter().filter_map(|a| Some((a.2.clone(), a.4.clone()?))).collect();
+    (all.into_iter().map(|a| (a.2, a.3)).collect(), values)
 }
 
 /// Whether the tab is split this way already.
-fn in_use(t: &Tab, value: &str) -> bool {
+pub fn in_use(t: &Tab, value: &str) -> bool {
     ingest::parse_delimiter_input(value).is_ok_and(|d| t.parse.delimiter().is_some_and(|c| c.label() == d.label()))
 }
 
@@ -310,6 +382,8 @@ pub fn chosen(app: &mut App, v: &str) {
 /// What the `D` or `d` prompt would split by on Enter.
 struct Typed {
     value: String,
+    /// The log format it is, if one: `D` lists them by name.
+    name: String,
     /// A suggestion or a whole delimiter, not a part of a regex or name:
     /// worth a message when it splits nothing.
     highlighted: bool,
@@ -324,22 +398,28 @@ fn typed(app: &App) -> Option<Typed> {
     if p.id == "regex_wizard_name_input" {
         let w = app.wizard.as_ref()?;
         let value = crate::screens::inject_group_names(&w.original, &w.names);
-        return Some(Typed { value, highlighted: false, column: w.context == "column_delimiter" });
+        return Some(Typed { value, name: String::new(), highlighted: false, column: w.context == "column_delimiter" });
     }
     let column = p.id == "column_delimiter_input";
     if !column && p.id != "delimiter_input" {
         return None;
     }
+    let format = |v: &str| p.input.value_of(v).and_then(|f| f.split_once('\u{0}').map(|(n, v)| (n.to_string(), v.to_string())));
     if let Some(item) = p.input.highlight().and_then(|i| p.input.items().get(i)) {
-        return Some(Typed { value: item.clone(), highlighted: true, column });
+        let (name, value) = format(item).unwrap_or_else(|| (String::new(), item.clone()));
+        return Some(Typed { value, name, highlighted: true, column });
     }
     let v = p.input.text();
+    if let Some((name, value)) = format(v) {
+        return Some(Typed { value, name, highlighted: true, column });
+    }
     // Letters are the start of a format's name more often than a delimiter:
     // do not split on the `h` of `haproxy`.
     let word = v.chars().any(char::is_alphanumeric) && v.chars().all(|c| c.is_alphanumeric() || c == ' ');
     let known = || lf::is_delimiter_word(v) || column && lf::by_name(v.trim()).is_some();
     (!v.is_empty() && (!word || known())).then(|| Typed {
         value: v.to_string(),
+        name: String::new(),
         highlighted: lf::is_delimiter_word(v) || v.trim().is_empty(),
         column,
     })
@@ -410,17 +490,12 @@ fn build_column(app: &App, value: &str) -> Result<(Tab, Data), Option<String>> {
 /// Bring the preview in line with the highlighted option.
 pub fn refresh(app: &mut App) {
     let typed = typed(app);
-    if let Some(Typed { value, highlighted, column: true }) = typed {
+    if let Some(Typed { value, highlighted, column: true, .. }) = typed {
         return refresh_column(app, value, highlighted);
     }
     // the text of a prompt may not be a delimiter, or not one of these lines
     let quiet = typed.as_ref().is_some_and(|t| !t.highlighted);
-    let prompt = typed.is_some();
-    let value = typed.map(|t| format!("\u{0}{}", t.value));
-    let value = value.or_else(|| app.select.as_ref().filter(|s| s.id == SELECT).and_then(|s| {
-        let i = *s.shown().get(s.sel)?;
-        (!s.is_sep(i)).then(|| s.options[i].1.clone())
-    }));
+    let value = typed.map(|t| format!("{}\u{0}{}", t.name, t.value));
     let key = value.and_then(|v| {
         let t = app.cur_tab()?;
         // more lines coming in matter until the preview is full
@@ -438,8 +513,8 @@ pub fn refresh(app: &mut App) {
     let t = app.cur_tab().unwrap();
     let mut shown = None;
     if !in_use(t, value) {
-        if !prompt || delimiter_compiles(value) {
-            shown = crate::joined::source(app, t).and_then(|s| build(t, s, name, value)).filter(|s| !prompt || splits(s));
+        if delimiter_compiles(value) {
+            shown = crate::joined::source(app, t).and_then(|s| build(t, s, name, value)).filter(splits);
         }
         if shown.is_none() && !quiet {
             // spaces would not show in the message

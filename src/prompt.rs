@@ -162,6 +162,10 @@ impl Prompt {
     pub fn highlight(&self) -> Option<usize> {
         (self.highlight >= 0).then_some(self.highlight as usize)
     }
+    /// What choosing `item` does, where its text does not say it.
+    pub fn value_of(&self, item: &str) -> Option<String> {
+        self.provider.value(item)
+    }
     pub fn tab_cycling(&self) -> bool {
         self.tab_cycling
     }

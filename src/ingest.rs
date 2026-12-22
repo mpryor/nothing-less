@@ -168,7 +168,7 @@ pub fn majority_sample<'a>(lines: &[&'a str], max_total: usize) -> Vec<&'a str> 
 
 /// `_parse_delimiter_input`: what `D` and `-d` accept.
 pub fn parse_delimiter_input(value: &str) -> Result<Delimiter, String> {
-    if value != "raw" && value != "json" {
+    if !matches!(value, "raw" | "json" | "kv") {
         if let Ok(re) = regex_groups(value) {
             if re > 0 {
                 return Delimiter::regex(value).map_err(|e| e.to_string());
@@ -182,6 +182,7 @@ pub fn parse_delimiter_input(value: &str) -> Result<Delimiter, String> {
         "space+" | "  " | "\\s{2,}" | "\\s\\s+" => Delimiter::DoubleSpace,
         "raw" => Delimiter::Raw,
         "json" => Delimiter::Json,
+        "kv" => Delimiter::Kv,
         _ => Delimiter::Str(value.to_string()),
     })
 }
@@ -202,6 +203,7 @@ pub fn first_line_columns(sp: &Splitter, line: &str) -> Vec<String> {
     let clean = |c: &str| py_strip(&c.replace('\t', "  ")).to_string();
     match &sp.delim {
         Delimiter::Raw => vec!["log".into()],
+        Delimiter::Kv => sp.keys.to_vec(),
         d @ Delimiter::Regex { .. } => d.regex_names().unwrap_or_default(),
         Delimiter::Json => match crate::pyfmt::json_loads(line) {
             Ok(serde_json::Value::Object(o)) => o.keys().cloned().collect(),
@@ -234,7 +236,7 @@ pub fn first_line_columns(sp: &Splitter, line: &str) -> Vec<String> {
 
 /// Lines the delimiter reads with no header line: every line is data.
 pub fn headerless(d: &Delimiter) -> bool {
-    matches!(d, Delimiter::Raw | Delimiter::Json | Delimiter::Regex { .. })
+    matches!(d, Delimiter::Raw | Delimiter::Json | Delimiter::Kv | Delimiter::Regex { .. })
 }
 
 /// Whether every line the splitter reads is data: by its delimiter, or in
@@ -332,6 +334,9 @@ pub fn setup(
             Splitter::new(d)
         }
     };
+    if matches!(sp.delim, Delimiter::Kv) {
+        sp.keys = std::sync::Arc::new(crate::buffer::kv_keys(batch.iter().copied()));
+    }
     // columns by where they start, or a last one that takes the rest: for
     // spaces that were asked for too, as `--no-tui` reads them
     (sp.column_positions, sp.max_fields) = detect_space_splitting_strategy(&sample, &sp.delim);
@@ -1090,6 +1095,19 @@ pub fn switch_delimiter(data: &mut Data, p: &mut Parse, buf: &Buffer, value: &st
             if !prev_headerless && !plan.contains(&header) {
                 plan.insert(0, header);
             }
+        }
+        Delimiter::Kv => {
+            if !plan.contains(&header) {
+                plan.insert(0, header);
+            }
+            // every key in the lines read so far is a column
+            sp.keys = std::sync::Arc::new(crate::buffer::kv_keys(plan.iter().map(|&i| lines.get(i as usize))));
+            if sp.keys.is_empty() {
+                notes.errors.push("No key=value pairs in these lines".into());
+                p.preamble = above;
+                return None;
+            }
+            names = sp.keys.to_vec();
         }
         Delimiter::Json => {
             // the first line that is a JSON object names the columns

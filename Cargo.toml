@@ -1,6 +1,6 @@
 [package]
 name = "nless"
-version = "2.1.3"
+version = "2.2.0"
 edition = "2024"
 description = "A TUI pager for exploring and analyzing tabular data with vi-like keybindings"
 license = "MIT"

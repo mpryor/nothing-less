@@ -23,4 +23,4 @@ timestamp     {"first":   "matt",   "last":   "smith",   "age":   30,   "record"
 
 Row: 1/7 Col: 12/12 | Delim: space
 --- toasts
-Selected cell does not contain a JSON object or array
+The column holds no JSON object or array

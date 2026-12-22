@@ -1883,7 +1883,7 @@ fn a_saved_tab_is_read_as_it_was() {
     });
 }
 
-/// `D` puts the delimiter that was inferred first, and `P` too. Of raw lines
+/// `D` puts the delimiter that was inferred first, also among the log formats. Of raw lines
 /// the most likely delimiters may stand above `raw` (` ` and `  ` often split
 /// alike): few lines say little.
 #[test]
@@ -1898,10 +1898,13 @@ fn the_inferred_delimiter_is_listed_first() {
         for _ in 0..3 {
             assert_eq!(crate::layout::line_delimiters(&l.app, &[]), all, "{}", c.name);
         }
-        crate::actions::run(&mut l.app, "detect_log_format");
-        let first = &l.app.select.as_ref().unwrap().options[0].0;
-        let name = first.split_once("%  ").unwrap().1;
-        assert!(name.starts_with(c.delim) || c.delim == "raw", "{}: P starts with {first}", c.name);
+        let (all, formats) = crate::layout::line_choices(&l.app, &[]);
+        let first = &all[0].0;
+        let name = match formats.get(first) {
+            Some(_) => first.clone(),
+            None => crate::ingest::parse_delimiter_input(first).unwrap().display().to_string(),
+        };
+        assert!(name.starts_with(c.delim) || c.delim == "raw", "{}: D starts with {first} ({name})", c.name);
     });
 }
 

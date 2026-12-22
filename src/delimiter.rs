@@ -27,6 +27,8 @@ pub enum Delimiter {
     Raw,
     /// One JSON object per line; its values in key order.
     Json,
+    /// `key=value` pairs, the value of each key in [`Splitter::keys`] a cell.
+    Kv,
     /// `re.match` from the line start; every group is a cell.  `re` is
     /// the pattern anchored at the start, as re.match reads it.
     /// `quick` is the same pattern as steps that need no regex engine,
@@ -41,6 +43,7 @@ impl Delimiter {
             "  " | "space+" | "\\s{2,}" | "\\s\\s+" => Delimiter::DoubleSpace,
             "raw" => Delimiter::Raw,
             "json" => Delimiter::Json,
+            "kv" => Delimiter::Kv,
             "\\t" | "tab" | "\t" => Delimiter::Str("\t".into()),
             "comma" => Delimiter::Str(",".into()),
             "pipe" => Delimiter::Str("|".into()),
@@ -60,6 +63,7 @@ impl Delimiter {
             Delimiter::DoubleSpace => "'  '".into(),
             Delimiter::Raw => "raw".into(),
             Delimiter::Json => "json".into(),
+            Delimiter::Kv => "kv".into(),
             Delimiter::Regex { pattern, .. } => pattern.clone(),
         }
     }
@@ -74,6 +78,7 @@ impl Delimiter {
             Delimiter::DoubleSpace => "space+".into(),
             Delimiter::Raw => "raw".into(),
             Delimiter::Json => "json".into(),
+            Delimiter::Kv => "kv".into(),
             Delimiter::Regex { pattern, .. } => format!("regex({pattern})"),
         }
     }
@@ -303,11 +308,24 @@ pub struct Splitter {
     /// Whether the table has no header ([`first_is_a_row`]): its first line
     /// is a row, and its columns are numbered.
     pub headless: bool,
+    /// For `kv`: the keys that are columns, found in the lines when the
+    /// delimiter was chosen.
+    pub keys: std::sync::Arc<Vec<String>>,
 }
 
 impl Splitter {
     pub fn new(delim: Delimiter) -> Self {
-        Splitter { delim, column_positions: None, max_fields: 0, aligned: None, names_at: None, bordered: false, right: vec![], headless: false }
+        Splitter {
+            delim,
+            column_positions: None,
+            max_fields: 0,
+            aligned: None,
+            names_at: None,
+            bordered: false,
+            right: vec![],
+            headless: false,
+            keys: Default::default(),
+        }
     }
 
     /// Whether a line is laid out as the rows of the table are: nothing
@@ -398,6 +416,21 @@ impl Splitter {
                     return None;
                 };
                 o.values().map(|v| Cow::Owned(py_json_cell(v))).collect()
+            }
+            Delimiter::Kv => {
+                // a line with no pair is not a row; of a key twice, the last
+                let mut found: Vec<Option<&'a str>> = vec![None; self.keys.len()];
+                let mut any = false;
+                crate::buffer::kv_pairs(line, |k, v| {
+                    any = true;
+                    if let Some(i) = self.keys.iter().position(|x| x == k) {
+                        found[i] = Some(crate::buffer::kv_unquoted(v));
+                    }
+                });
+                if !any {
+                    return None;
+                }
+                found.into_iter().map(|v| Cow::Borrowed(v.unwrap_or(""))).collect()
             }
             Delimiter::Regex { re, .. } => {
                 let caps = re.captures(line).ok()??;

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.2.0 (2026-12-22)
+
+### Feat
+
+- `D` lists every way to split the lines, as `P` did: the delimiters, your saved log formats and the built-in ones, and what you typed before, the likeliest first with its confidence and columns. Type to narrow the list, or type a delimiter or regex that is not in it; the table previews the highlighted one, and Enter applies it. `P` opens the same prompt, so one key does it all; in the less keymap `P` is still the previous tab
+- choosing the delimiter a tab is split by already leaves the view as it is
+- `d` rates its choices on the column's values, as `D` does on the lines: the delimiters, `json`, `kv` and the log formats in one list, the likeliest first with its confidence
+- `d` with `json` or `kv` makes a column of every key in the column, not only those of the cell under the cursor
+- `kv` splits whole lines of `key=value` pairs, in `D`, with `-d kv`, in sessions and for agents: a column for each key in the lines so far. `D` lists it first when the lines hold pairs
+
+### Fix
+
+- a quoted `key="value with spaces"` keeps its spaces in a `kv` split; it was cut at the first space
+- `d` no longer offers `raw`, which copied the column
+
 ## 2.1.3 (2026-12-22)
 
 ### Feat
