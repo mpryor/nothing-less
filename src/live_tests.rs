@@ -1906,6 +1906,41 @@ mod control {
         assert_eq!(l.columns(1), ["namespace", "pod", "reason"]);
     }
 
+    #[test]
+    fn an_agent_reads_whether_rows_can_change_and_disconnects_when_asked() {
+        let mut l = events();
+        let input = |l: &mut Live, tab: usize| l.ok("get_view", json!({"group": 0, "tab": tab, "accounting": false}));
+        let v = input(&mut l, 0);
+        assert_eq!((&v["input"], v.get("input_closed")), (&json!("streaming"), None));
+        // the log of the agent has no input
+        let tabs = l.ok("list_tabs", json!({}));
+        assert_eq!((&tabs["groups"][0]["tabs"][0]["input"], &tabs["groups"][1]["tabs"][0]["input"]), (&json!("streaming"), &json!("none")));
+        ex(&mut l, "pause");
+        assert_eq!(input(&mut l, 0)["input"], "paused");
+        ex(&mut l, "resume");
+        press(&mut l, "N");
+        let rows = l.rows(0).len();
+        let r = l.ok("disconnect", json!({"tab": 0}));
+        assert_eq!((&r["disconnected"], &r["input"], &r["tabs_on_input"], &r["group"], &r["tab"]), (&json!("closed"), &json!("disconnected"), &json!(2), &json!(0), &json!(0)), "{r}");
+        assert_eq!((&r["row_count"], &r["input_closed"]), (&json!(rows), &json!({"at_limit": false, "at_line": rows + 1, "lines_not_kept": 0})), "{r}");
+        assert!(l.app.gate.is_closed(l.source));
+        assert_eq!(l.tab(0).flash_text(), Some("Agent: disconnected the input; what was read stays"));
+        // every tab of that input is stopped
+        assert_eq!(input(&mut l, 1)["input"], "disconnected");
+        l.finish();
+        assert_eq!((input(&mut l, 0)["input"].clone(), l.rows(0).len()), (json!("disconnected"), rows));
+        assert_eq!(l.ok("disconnect", json!({"tab": 1}))["disconnected"], "ended");
+        l.refused("disconnect", json!({"group": 1, "tab": 0}), "this tab has no input");
+        l.turn();
+        let log = l.view_rows(0);
+        let said: Vec<_> = log.iter().filter(|r| r[1] == "disconnect").map(|r| r[5].as_str()).collect();
+        assert_eq!(said, [format!("input closed at {rows} rows").as_str(), "nothing to disconnect: the input had ended", "refused: this tab has no input: nless writes its lines itself"], "{said:?}");
+        // an input that ended by itself
+        let mut l = events();
+        l.finish();
+        assert_eq!(input(&mut l, 0)["input"], "ended");
+    }
+
     // ── the MCP bridge ──
 
     fn tool(name: &str, args: J) -> J {
@@ -2520,6 +2555,25 @@ mod limits {
         assert_eq!(seen.len(), rows.len());
         let r = crate::stats::account_tab(&app, t).unwrap();
         assert_eq!(r["reconciles"], serde_json::json!(true), "{r}");
+    }
+
+    #[test]
+    fn a_file_read_to_its_end_is_followed_until_it_is_disconnected() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.csv");
+        std::fs::write(&p, format!("id,name,n\n{}\n", csv(0, 10).join("\n"))).unwrap();
+        let _home = fresh_config();
+        let mut app = App::new(options(&[p.to_str().unwrap()]), false);
+        app.open_initial();
+        let start = Instant::now();
+        while !app.streams[0].done && start.elapsed() < Duration::from_secs(20) {
+            app.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // (its rows can still change: lines written to it are read)
+        assert_eq!(app.input_state(0), "following");
+        assert_eq!(app.disconnect(0, false), crate::limit::Disconnected::Unfollowed);
+        assert_eq!(app.input_state(0), "disconnected");
     }
 
     #[test]
