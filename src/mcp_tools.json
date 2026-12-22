@@ -1,7 +1,7 @@
 [
  {
   "name": "nless_list_sessions",
-  "description": "List running nless sessions (started with --listen), their groups and tabs with row counts.",
+  "description": "List running nless sessions (started with --listen), their groups and tabs with row counts, and each tab's 'input' (see nless_get_view).",
   "inputSchema": {
    "type": "object",
    "properties": {}
@@ -9,7 +9,7 @@
  },
  {
   "name": "nless_get_view",
-  "description": "Describe a tab: columns (name, type, hidden), active filters, unique keys, sort, search, highlights, row count, and the user's cursor position. No row data. 'accounting' is an independent recount from the source lines: every line is either a header, not parsed, removed by a named filter, or in the view. 'steps' gives rows in / out / dropped for each; 'notes' names rows an extract pattern did not match. 'reconciles' is true when the recount agrees with what the tab shows, false when it does not (see 'problems'), null when it could not be checked (see 'unverified'). Report counts to the user only from a view that reconciles, and say so when it does not.",
+  "description": "Describe a tab: columns (name, type, hidden), active filters, unique keys, sort, search, highlights, row count, and the user's cursor position. No row data. 'accounting' is an independent recount from the source lines: every line is either a header, not parsed, removed by a named filter, or in the view. 'steps' gives rows in / out / dropped for each; 'notes' names rows an extract pattern did not match. 'reconciles' is true when the recount agrees with what the tab shows, false when it does not (see 'problems'), null when it could not be checked (see 'unverified'). Report counts to the user only from a view that reconciles, and say so when it does not. 'input' says whether the rows can still change: 'streaming' (lines still arrive), 'following' (a file read to its end, read on if it grows), 'paused' (the user paused reading), or not: 'ended', 'disconnected' (nless closed it; 'input_closed' says where, and how many lines read after a limit were not kept), 'none' (a tab nless writes, such as your log). Counts from a tab whose input can still change are of a moment: say so.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -427,6 +427,27 @@
     "header": {
      "type": "boolean",
      "description": "Whether the first line of delimited text names the columns (true) or is a row of data (false: the columns are named col1, col2, ...). Found from the text when not given. Can be passed without 'delimiter'."
+    }
+   }
+  }
+ },
+ {
+  "name": "nless_disconnect",
+  "description": "Stop reading a tab's input for good, keeping every row read so far, as the user's :disconnect does. Use it only when the user asks: it cannot be undone. A pipe's writer is let go (it gets a broken pipe), a command nless started is told to end, and a file is no longer followed. Every tab of that input stops, not only this one ('tabs_on_input' counts them). After it the counts no longer move, which makes them safe to reconcile. 'disconnected' in the result is 'closed', 'unfollowed' (only files), or 'ended' when nothing was being read.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "pid": {
+     "type": "integer",
+     "description": "nless process id; optional if only one session is running"
+    },
+    "group": {
+     "type": "integer",
+     "description": "Group that 'tab' is in, as nless_list_sessions numbers them; defaults to the group the user is viewing"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "Tab index within the group (from nless_list_sessions); defaults to the current tab of the group"
     }
    }
   }

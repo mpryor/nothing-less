@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.3 (2026-12-22)
+
+### Feat
+
+- an agent can tell whether a tab's rows can still change: `nless_list_sessions` and `nless_get_view` give each tab's `input`, which is `streaming`, `following`, `paused`, `ended`, `disconnected` or `none`. For a disconnected input, `nless_get_view` also gives the line it was closed at and the lines read after a limit that were not kept
+- `nless_disconnect` stops reading a tab's input for good, as `:disconnect` does, when you ask an agent to
+
 ## 2.1.2 (2026-12-22)
 
 ### Feat

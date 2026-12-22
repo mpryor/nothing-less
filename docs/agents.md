@@ -60,6 +60,7 @@ A tool that takes a tab also takes a `group`, both numbered as `nless_list_sessi
 | `nless_show_row` | Put your cursor on a row, mark the row and show a [note](#rows-it-shows-you) on it |
 | `nless_get_unparsed` | The [lines that didn't parse](#lines-that-dont-parse), with their line numbers |
 | `nless_set_delimiter` | [Split the lines of a tab another way](#changing-your-tabs-delimiter), in place. Your own tabs too, when you ask. |
+| `nless_disconnect` | [Stop reading a tab's input](#stopping-the-input) for good, keeping what was read, as `:disconnect` does. Only when you ask. |
 | `nless_focus_tab` | Switch your nless to a tab |
 | `nless_rename_tab` | Rename a tab. Tabs the agent created keep their `✦`. |
 | `nless_close_tab` | Close a tab the agent created (`✦`). The agent can't close your tabs. |
@@ -151,6 +152,21 @@ An agent normally splits lines another way in a tab of its own (`delimiter` in t
 ```
 
 It takes the same values as in a view spec, and `header` can be passed alone. The tab keeps its name, its place and its highlights, and starts again from every line of the input. Its filters, grouping, sort and computed columns go, because they were on the old columns. The result lists them, and the old delimiter, under `previous`, so the agent can put them back. A delimiter that can't split the lines is refused and the tab stays as it was. A notice tells you the tab changed.
+
+### Stopping the input
+
+`nless_list_sessions` and `nless_get_view` give each tab's `input`, which says whether its rows can still change:
+
+| `input` | |
+|---|---|
+| `streaming` | Lines are still coming in |
+| `following` | A file read to its end, read on if it grows (`tail -f`) |
+| `paused` | You paused reading (`:pause`); lines wait to come in |
+| `ended` | The input ended by itself: the rows won't change |
+| `disconnected` | nless closed the input (`:disconnect`, or `--at-limit disconnect`). `input_closed` says at which line, whether a limit closed it, and how many lines read after the limit were not kept |
+| `none` | nless writes the tab itself, as the agent's log |
+
+Counts from a tab that is streaming are only true for that moment. When you want numbers that hold still, ask the agent to stop the input, and it calls `nless_disconnect`. This is `:disconnect` for that tab, and it can't be undone. A pipe's writer gets a broken pipe, a command nless started is told to end, and a file is no longer followed. Every tab of that input stops and keeps the rows it has. `tabs_on_input` in the result counts them.
 
 ### Recipes
 

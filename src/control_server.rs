@@ -262,6 +262,7 @@ impl App {
             "show_row" => self.c_show_row(&params).map_err(ControlError),
             "get_unparsed" => self.c_get_unparsed(&params),
             "set_delimiter" => self.c_set_delimiter(&params),
+            "disconnect" => self.c_disconnect(&params),
             "export_recipe" => self.c_export_recipe(&params),
             _ => unreachable!(),
         };
@@ -342,6 +343,7 @@ impl App {
                             "row_count": t.rows(),
                             "agent_created": t.agent_created,
                             "agent_log": self.is_agent_log(gi, bi),
+                            "input": self.input_state(t.stream),
                         })
                     })
                     .collect();
@@ -371,6 +373,7 @@ impl App {
             None => J::Null,
         };
         m.insert("cursor".into(), cursor);
+        m.extend(self.input_of(t.stream));
         if params.get("accounting").is_none_or(truthy) {
             let acc = crate::stats::account_tab(self, t).unwrap_or(J::Null);
             m.insert("accounting".into(), acc);
@@ -495,6 +498,49 @@ impl App {
         m.insert("accounting".into(), accounting);
         m.insert("preview".into(), buffer_rows(self, t, 0, PREVIEW_ROWS, None)?);
         Ok(view)
+    }
+
+    /// `input` of a tab's stream, and where nless closed it, how: the
+    /// lines read after a limit that closed it are in no count.
+    fn input_of(&self, stream: usize) -> Map<String, J> {
+        let mut m = Map::new();
+        m.insert("input".into(), json!(self.input_state(stream)));
+        if let Some(c) = self.streams[self.input_stream(stream)].closed {
+            m.insert("input_closed".into(), json!({"at_limit": c.at_limit, "at_line": c.at, "lines_not_kept": c.past}));
+        }
+        m
+    }
+
+    /// `:disconnect` for a tab: its input is closed for good, and every
+    /// tab of that input keeps what was read.
+    fn c_disconnect(&mut self, params: &Map<String, J>) -> R {
+        use crate::limit::Disconnected;
+        let at = self.resolve_tab(params, "tab")?;
+        let stream = self.tab(at).stream;
+        let s = self.input_stream(stream);
+        if self.streams[s].own {
+            return Err("this tab has no input: nless writes its lines itself".into());
+        }
+        let did = self.disconnect(s, false);
+        let (done, flash) = match did {
+            Disconnected::Closed => ("closed", Some("Agent: disconnected the input; what was read stays")),
+            Disconnected::Unfollowed => ("unfollowed", Some("Agent: the file is no longer followed; what was read stays")),
+            Disconnected::Ended => ("ended", None),
+        };
+        let tabs = self.groups.iter().flat_map(|g| &g.tabs).filter(|t| self.input_stream(t.stream) == s).count();
+        if let Some(f) = flash {
+            self.groups[at.0].tabs[at.1].flash(f);
+        }
+        let t = self.tab(at);
+        let mut r = Map::new();
+        r.insert("disconnected".into(), json!(done));
+        if let J::Object(l) = self.locate(at) {
+            r.extend(l);
+        }
+        r.insert("row_count".into(), json!(t.rows()));
+        r.insert("tabs_on_input".into(), json!(tabs));
+        r.extend(self.input_of(stream));
+        Ok(J::Object(r))
     }
 
     fn c_focus_tab(&mut self, params: &Map<String, J>) -> R {

@@ -41,7 +41,9 @@ When the user asks to be shown something, or an example would make your answer p
 nless_show_row puts their cursor on a row, with a note from you. \
 When lines were dropped at the parse step, nless_get_unparsed reads them. To split the lines \
 another way, pass `delimiter` to nless_create_view for a new tab; use nless_set_delimiter to \
-change a tab of the user's in place, when they ask for that.\n\
+change a tab of the user's in place, when they ask for that. A tab's `input` says whether its \
+rows can still change (streaming, following, paused) or not (ended, disconnected); \
+nless_disconnect stops reading an input for good, only when the user asks.\n\
 Your views open in a buffer group of your own, named after you. A tab index counts within its \
 group: pass 'group' along with it, as nless_list_sessions and the result of each call give them; \
 without it the group the user is looking at is meant. The first tab of your group \
@@ -53,7 +55,7 @@ const SPEC_KEYS: [&str; 11] =
     ["name", "extract", "compute", "filters", "where", "unique", "aggregates", "sort", "sort_desc", "columns", "search"];
 
 /// The control method each tool calls.
-const TOOL_METHODS: [(&str, &str); 12] = [
+const TOOL_METHODS: [(&str, &str); 13] = [
     ("nless_list_sessions", "list_tabs"),
     ("nless_get_view", "get_view"),
     ("nless_get_rows", "get_rows"),
@@ -64,6 +66,7 @@ const TOOL_METHODS: [(&str, &str); 12] = [
     ("nless_show_row", "show_row"),
     ("nless_get_unparsed", "get_unparsed"),
     ("nless_set_delimiter", "set_delimiter"),
+    ("nless_disconnect", "disconnect"),
     ("nless_export_recipe", "export_recipe"),
     ("nless_focus_tab", "focus_tab"),
 ];
@@ -377,6 +380,7 @@ fn tool_call(name: &str, args: &Map<String, J>, client: &mut ControlClient) -> R
         }
         "nless_get_unparsed" => client.call("get_unparsed", Some(pick(args, &["group", "tab", "offset", "limit"]))),
         "nless_set_delimiter" => client.call("set_delimiter", Some(at(pick(args, &["delimiter", "header"])))),
+        "nless_disconnect" => client.call("disconnect", Some(at(json!({})))),
         "nless_export_recipe" => client.call("export_recipe", Some(at(json!({})))),
         "nless_focus_tab" => client.call("focus_tab", Some(at(json!({})))),
         _ => Err(format!("unknown tool: {name}")),
@@ -477,7 +481,7 @@ mod tests {
             r#"{"jsonrpc": "2.0", "id": 5, "error": {"code": -32601, "message": "method not found: None"}}"#
         );
         let tools = handle(r#"{"id":6,"method":"tools/list"}"#).unwrap();
-        for name in ["nless_list_sessions", "nless_create_view", "nless_highlight", "nless_export_recipe", "nless_focus_tab", "nless_show_row", "nless_get_unparsed", "nless_set_delimiter"] {
+        for name in ["nless_list_sessions", "nless_create_view", "nless_highlight", "nless_export_recipe", "nless_focus_tab", "nless_show_row", "nless_get_unparsed", "nless_set_delimiter", "nless_disconnect"] {
             assert!(tools.contains(&format!(r#""name": "{name}""#)), "{name}");
         }
     }

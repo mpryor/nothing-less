@@ -921,6 +921,37 @@ impl App {
         self.streams.iter().any(|s| !s.done && !s.own)
     }
 
+    /// Whether the input of stream `s` can still bring rows, for an
+    /// agent: `streaming`, `following` (files read to their end, read on
+    /// as they grow), `paused`, `ended`, `disconnected` (closed by nless),
+    /// or `none` (nless writes its lines itself).
+    pub fn input_state(&self, s: usize) -> &'static str {
+        let s = self.input_stream(s);
+        let st = &self.streams[s];
+        if st.own {
+            return "none";
+        }
+        if st.closed.is_some() {
+            return "disconnected";
+        }
+        let is_file = |source: usize| {
+            self.input_paths[source].as_deref().is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
+        };
+        let open: Vec<usize> = (0..self.inputs.len())
+            .filter(|&source| self.inputs[source].0 == s && !self.closed.contains(&source))
+            .filter(|&source| !self.ended.contains(&source) || is_file(source))
+            .collect();
+        if open.is_empty() {
+            "ended"
+        } else if self.is_paused() {
+            "paused"
+        } else if open.iter().all(|&source| self.ended.contains(&source)) {
+            "following"
+        } else {
+            "streaming"
+        }
+    }
+
     pub fn is_paused(&self) -> bool {
         self.gate.paused.load(Ordering::Relaxed)
     }

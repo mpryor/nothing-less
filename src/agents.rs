@@ -248,6 +248,11 @@ pub fn describe(method: &str, params: &Map<String, J>, result: &Result<J, String
             }
             s
         }
+        ("disconnect", Ok(r)) => match r["disconnected"].as_str() {
+            Some("closed") => format!("input closed at {}", rows(&r["row_count"])),
+            Some("unfollowed") => format!("file no longer followed, at {}", rows(&r["row_count"])),
+            _ => "nothing to disconnect: the input had ended".into(),
+        },
         ("highlight", Ok(r)) if r["rows_highlighted"].is_u64() => {
             format!("{} of {}", r["rows_highlighted"], rows(&r["rows_shown"]))
         }
