@@ -226,24 +226,7 @@ impl App {
             Some(p) if truthy(p) => p.clone(),
             _ => J::Object(Map::new()),
         };
-        let known = method.and_then(J::as_str).filter(|m| {
-            matches!(
-                *m,
-                "ping"
-                    | "list_tabs"
-                    | "get_view"
-                    | "get_rows"
-                    | "create_view"
-                    | "focus_tab"
-                    | "close_tab"
-                    | "rename_tab"
-                    | "highlight"
-                    | "show_row"
-                    | "get_unparsed"
-                    | "set_delimiter"
-                    | "export_recipe"
-            )
-        });
+        let known = method.and_then(J::as_str).filter(|m| crate::control_methods::METHODS.contains(m));
         let Some(m) = known else {
             let shown = match method {
                 Some(J::String(s)) => crate::pyfmt::py_repr(s),
@@ -335,6 +318,8 @@ impl App {
         Ok(json!({
             "pid": std::process::id(),
             "version": env!("CARGO_PKG_VERSION"),
+            // for a bridge of another version
+            "methods": crate::control_methods::METHODS,
             "group": self.groups[self.cur_group].name,
         }))
     }

@@ -14,6 +14,9 @@ mod pyfmt;
 #[allow(dead_code)]
 #[path = "../pyjson.rs"]
 mod pyjson;
+#[allow(dead_code)] // (the tests check the tools against it)
+#[path = "../control_methods.rs"]
+mod control_methods;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -48,6 +51,64 @@ const TOOLS: &str = include_str!("../mcp_tools.json");
 
 const SPEC_KEYS: [&str; 11] =
     ["name", "extract", "compute", "filters", "where", "unique", "aggregates", "sort", "sort_desc", "columns", "search"];
+
+/// The control method each tool calls.
+const TOOL_METHODS: [(&str, &str); 12] = [
+    ("nless_list_sessions", "list_tabs"),
+    ("nless_get_view", "get_view"),
+    ("nless_get_rows", "get_rows"),
+    ("nless_create_view", "create_view"),
+    ("nless_close_tab", "close_tab"),
+    ("nless_rename_tab", "rename_tab"),
+    ("nless_highlight", "highlight"),
+    ("nless_show_row", "show_row"),
+    ("nless_get_unparsed", "get_unparsed"),
+    ("nless_set_delimiter", "set_delimiter"),
+    ("nless_export_recipe", "export_recipe"),
+    ("nless_focus_tab", "focus_tab"),
+];
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// `2.1.10` as (2, 1, 10), to compare; a part that is not a number is 0.
+fn version_key(v: &str) -> Vec<u64> {
+    v.split('.').map(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)).collect()
+}
+
+/// What to do when a session's version is not this bridge's, or None.
+fn version_warning(session: &str) -> Option<String> {
+    use std::cmp::Ordering::*;
+    match version_key(session).cmp(&version_key(VERSION)) {
+        Equal => None,
+        Greater => Some(format!(
+            "this nless is version {session} and nless-mcp is {VERSION}: the MCP server was started before nless \
+             was upgraded, and has none of the tools added since. Ask the user to restart the MCP server \
+             (in Claude Code: /mcp, or restart Claude Code)."
+        )),
+        Less => Some(format!(
+            "this nless is version {session} and nless-mcp is {VERSION}: tools added since {session} will fail. \
+             Ask the user to quit nless and start it again with `nless --listen`."
+        )),
+    }
+}
+
+/// Why a session cannot run `method` for `tool`, when its ping says so.
+fn unsupported(info: &Map<String, J>, tool: &str, method: &str) -> Option<String> {
+    let methods = info.get("methods")?.as_array()?;
+    if methods.iter().any(|m| m.as_str() == Some(method)) {
+        return None;
+    }
+    Some(too_old(info, tool))
+}
+
+fn too_old(info: &Map<String, J>, tool: &str) -> String {
+    let version = info.get("version").and_then(J::as_str).unwrap_or("unknown");
+    let pid = info.get("pid").map(py_str).unwrap_or_default();
+    format!(
+        "the nless session (pid {pid}) is version {version}, which has no {tool}: it came with a later \
+         version (this nless-mcp is {VERSION}). Ask the user to quit nless and start it again with `nless --listen`."
+    )
+}
 
 // ── discovery (control_server.socket_dir / sweep_stale_sockets) ─────
 
@@ -188,7 +249,7 @@ pub fn discover() -> Vec<Map<String, J>> {
     found
 }
 
-fn client_for(pid: Option<&J>) -> Result<ControlClient, String> {
+fn client_for(pid: Option<&J>) -> Result<(ControlClient, Map<String, J>), String> {
     let instances = discover();
     if instances.is_empty() {
         return Err("no running nless sessions found. Ask the user to start one with `nless --listen <file>` (or `cmd | nless --listen`).".into());
@@ -200,12 +261,13 @@ fn client_for(pid: Option<&J>) -> Result<ControlClient, String> {
                 let pids: Vec<String> = instances.iter().map(|i| i["pid"].to_string()).collect();
                 return Err(format!("multiple nless sessions running (pids: {}); pass 'pid'", pids.join(", ")));
             }
-            Ok(ControlClient::new(&path(&instances[0])))
+            let inst = instances.into_iter().next().unwrap();
+            Ok((ControlClient::new(&path(&inst)), inst))
         }
         Some(p) => {
-            for inst in &instances {
+            for inst in instances {
                 if inst.get("pid").is_some_and(|v| v.as_f64() == p.as_f64() && p.is_number()) {
-                    return Ok(ControlClient::new(&path(inst)));
+                    return Ok((ControlClient::new(&path(&inst)), inst));
                 }
             }
             Err(format!("no nless session with pid {}", py_str(p)))
@@ -249,6 +311,11 @@ fn call_tool(name: &str, args: &Map<String, J>) -> Result<J, String> {
             let result = ControlClient::new(inst["path"].as_str().unwrap_or_default()).call("list_tabs", None)?;
             let mut m = Map::new();
             m.insert("pid".into(), inst["pid"].clone());
+            let version = inst.get("version").and_then(J::as_str).unwrap_or("unknown");
+            m.insert("version".into(), J::String(version.into()));
+            if let Some(w) = version_warning(version) {
+                m.insert("warning".into(), J::String(w));
+            }
             if let J::Object(r) = result {
                 m.extend(r);
             }
@@ -256,7 +323,19 @@ fn call_tool(name: &str, args: &Map<String, J>) -> Result<J, String> {
         }
         return Ok(J::Array(out));
     }
-    let mut client = client_for(args.get("pid"))?;
+    let (mut client, info) = client_for(args.get("pid"))?;
+    let Some(&(_, method)) = TOOL_METHODS.iter().find(|(t, _)| *t == name) else {
+        return Err(format!("unknown tool: {name}"));
+    };
+    if let Some(e) = unsupported(&info, name, method) {
+        return Err(e);
+    }
+    // a session from before `ping` listed its methods says only this
+    let explain = |e: String| if e.starts_with("unknown method") { format!("{e}: {}", too_old(&info, name)) } else { e };
+    tool_call(name, args, &mut client).map_err(explain)
+}
+
+fn tool_call(name: &str, args: &Map<String, J>, client: &mut ControlClient) -> Result<J, String> {
     // the tab a tool is about, with its group when that is given
     let at = |more: J| {
         let mut p = Map::new();
@@ -401,6 +480,49 @@ mod tests {
         for name in ["nless_list_sessions", "nless_create_view", "nless_highlight", "nless_export_recipe", "nless_focus_tab", "nless_show_row", "nless_get_unparsed", "nless_set_delimiter"] {
             assert!(tools.contains(&format!(r#""name": "{name}""#)), "{name}");
         }
+    }
+
+    #[test]
+    fn each_tool_has_a_method_of_the_server() {
+        let tools: J = serde_json::from_str(TOOLS).unwrap();
+        let mut names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let mut mapped: Vec<&str> = TOOL_METHODS.iter().map(|(t, _)| *t).collect();
+        names.sort();
+        mapped.sort();
+        assert_eq!(names, mapped);
+        for (tool, method) in TOOL_METHODS {
+            assert!(control_methods::METHODS.contains(&method), "{tool}: {method}");
+        }
+    }
+
+    #[test]
+    fn versions_are_compared() {
+        assert!(version_key("2.1.10") > version_key("2.1.9"));
+        assert!(version_key("2.2.0") > version_key("2.1.99"));
+        assert_eq!(version_warning(VERSION), None);
+        let newer = version_warning("99.0.0").unwrap();
+        assert!(newer.contains("99.0.0") && newer.contains(VERSION) && newer.contains("restart the MCP server"), "{newer}");
+        let older = version_warning("0.1.0").unwrap();
+        assert!(older.contains("0.1.0") && older.contains("start it again with `nless --listen`"), "{older}");
+    }
+
+    #[test]
+    fn a_tool_the_session_lacks_names_both_versions() {
+        let info = |methods: J| {
+            let mut m = Map::new();
+            m.insert("pid".into(), json!(42));
+            m.insert("version".into(), json!("2.0.0"));
+            if !methods.is_null() {
+                m.insert("methods".into(), methods);
+            }
+            m
+        };
+        let old = info(json!(["ping", "list_tabs", "get_view"]));
+        assert_eq!(unsupported(&old, "nless_get_view", "get_view"), None);
+        let e = unsupported(&old, "nless_show_row", "show_row").unwrap();
+        assert!(e.contains("pid 42") && e.contains("version 2.0.0") && e.contains("nless_show_row") && e.contains(VERSION), "{e}");
+        // a session too old to list its methods is let through: its error is explained instead
+        assert_eq!(unsupported(&info(J::Null), "nless_show_row", "show_row"), None);
     }
 
     #[test]

@@ -21,6 +21,8 @@ Now you can ask things like *"which pods are backing off the most?"* The agent i
 
 Tabs created by an agent are marked with `✦`.
 
+nless and the bridge are upgraded together, but a running session and a running bridge are not: each keeps the version it started with. When the two differ, `nless_list_sessions` gives each session's `version` and a `warning` that says which one to restart, and a tool the session does not have fails with an error that names both versions, instead of `unknown method`.
+
 ## The agent's group and its log
 
 At its first request an agent gets a buffer group named after it, such as `✦ claude-code`: the name is what the MCP client calls itself. The group opens behind what you are looking at. Its first tab is `log`, and the views the agent makes come after it. A new view comes to the front unless the agent passes `"focus": false`; `{` and `}` go between the groups.
