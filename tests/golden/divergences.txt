@@ -30,13 +30,13 @@ json_header: the JSON parser's own error text
 ex_goto: :N scrolls in Python while the prompt still covers 3 rows, so the cursor lands 3 rows above the bottom; same cursor row
 ex_goto_pct: :N scrolls in Python while the prompt still covers 3 rows, so the cursor lands 3 rows above the bottom; same cursor row
 ex_cols: Python lists type marks as part of the column names
-detect_format: P opens a list of every format and delimiter; Python applied the only match, or listed just the matches; the list has "HAProxy" (HTTP and TCP lines), after the formats that match
+detect_format: P opens the D prompt, with every format and delimiter by confidence, the formats by name and with their columns; Python applied the only match, or listed just the matches; the list has "HAProxy" (HTTP and TCP lines), after the formats that match
 detect_haproxy: the Python version has no HAProxy format
-preview_format: the highlighted format in the P list is shown on the data; Python had no preview; `space` is previewed as the file would open with it (the notice line above the table, 15 columns); the lines have no header, so the columns are numbered and the first line is a row; "HAProxy" matches the lines too and comes second, so `space` is two down, and the longer list has a shorter scroll bar thumb
-preview_csv: the highlighted delimiter in the P list is shown on the data; Python had no preview
+preview_format: the highlighted format in the D prompt (which P opens) is shown on the data; Python had no preview; nothing is highlighted until Down, and "HAProxy" leads the list, so two downs reach it: it is previewed with its 23 columns and the two lines it does not match left out
+preview_csv: the highlighted delimiter in the D prompt (which P opens) is shown on the data; Python had no preview
 load_apache: access logs with the same number of words in every line are now detected, not split on spaces
 load_nginx: access logs with the same number of words in every line are now detected, not split on spaces
-help: lists the left and right arrow keys, which Python does not bind, and `^` (first line: header or row), and the keys for what agents do, further down: the scrollbar is shorter
+help: lists the left and right arrow keys, which Python does not bind, and `^` (first line: header or row), and the keys for what agents do, further down; P is not listed, as D does what it did: the first screen holds all of it, so no scrollbar
 load_preamble: a table under title lines is detected; Python showed the file raw
 preamble: a table under title lines is detected; Python printed the file as it was
 load_ps: Python reads plain ps output as two columns and skips most rows, as it counts an indent as a split
@@ -61,3 +61,4 @@ spring: as apache: the lines of the stack trace do not match the format and are 
 spring_early: as spring
 ex_history: the list of commands has `set max-lines`, `set max-memory` and `set at-limit` (which names `disconnect` too) after `set keymap`; the eight shown are the last eight; `audit` makes the list longer, so the thumb is shorter
 help_tab2: the list of commands is longer by the memory commands (`limit <size>`, `limit <N|size> pause`, `limit <N|size> disconnect`, `disconnect`, `prof`, `prof table`, `set max-memory` and `set at-limit` among them), `header`, `noheader`, `audit` and the marks, which have a section before "Columns", so the scroll bar's thumb is shorter and higher
+coldelim_json: `d json` takes its keys from the whole column, so a column with no JSON says "The column holds no JSON object or array" in place of "Selected cell does not contain a JSON object or array"

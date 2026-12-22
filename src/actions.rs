@@ -189,29 +189,29 @@ pub fn run(app: &mut App, name: &str) -> Option<()> {
         }
 
         // ---- delimiters and columns from cells
-        "delimiter" => {
+        // `P` was a list of the same choices; where a keymap binds it, it opens `D`
+        "delimiter" | "detect_log_format" => {
             let h = history(app, "delimiter_input");
-            let rated = crate::layout::line_delimiters(app, &h);
+            let (rated, formats) = crate::layout::line_choices(app, &h);
             app.open_prompt_with(
                 "delimiter_input",
-                "Type delimiter character (e.g. ',', '\\t', ' ', '|') or 'raw' for no parsing",
+                "Type a delimiter (e.g. ',', '\\t', ' ', '|'), a regex or a log format, or 'raw' for no parsing",
                 None,
-                Some(Box::new(suggest::RatedProvider::new(rated, &h))),
+                Some(Box::new(suggest::RatedProvider::new(rated, &h).with_values(formats))),
             )
         }
         "column_delimiter" => {
             let h = history(app, "column_delimiter_input");
             let cell = app.cell_at_cursor().unwrap_or_default();
-            let (formats, matching) = crate::layout::column_formats(app);
+            let (ranked, rest) = crate::layout::column_choices(app);
             app.open_prompt_with(
                 "column_delimiter_input",
-                "Type column delimiter (e.g. , or \\t or 'space' or 'raw') or a log format",
+                "Type a column delimiter (e.g. ',', '\\t', 'space', 'json', 'kv'), a regex or a log format",
                 None,
-                Some(Box::new(suggest::ColumnDelimiterProvider::new(&cell, &h).with_formats(formats, matching))),
+                Some(Box::new(suggest::ColumnDelimiterProvider::new(&cell, &h).ranked(ranked, rest))),
             )
         }
         "json_header" => json_header(app),
-        "detect_log_format" => crate::layout::choose(app),
         "toggle_header" => toggle_header(app),
 
         // ---- output
@@ -1065,10 +1065,6 @@ pub fn apply_json_header(app: &mut App, path: &str) {
     }
 }
 
-static KV_RE: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
-    fancy_regex::Regex::new(r#"(\w[\w.-]*)=([^,|;\s]+|"[^"]*"|'[^']*')"#).unwrap()
-});
-
 /// The columns a split makes, and for a plain delimiter the parts of the
 /// cell under the cursor.
 type Split = (Vec<(String, Derive)>, Vec<String>);
@@ -1123,28 +1119,58 @@ fn apply_column_format(app: &mut App, f: &crate::logformats::LogFormat) {
     }
 }
 
+/// The keys of the JSON objects among `values`, in the order first met; or
+/// of an array, its indexes, for the longest. `None` if there are neither.
+pub fn json_keys(values: &[&str]) -> Option<Vec<String>> {
+    let mut keys: Vec<String> = vec![];
+    let mut longest = 0;
+    for v in values.iter().filter(|v| v.trim_start().starts_with(['{', '['])) {
+        match serde_json::from_str::<serde_json::Value>(v) {
+            Ok(serde_json::Value::Object(m)) => {
+                for k in m.keys() {
+                    if !keys.contains(k) {
+                        keys.push(k.clone());
+                    }
+                }
+            }
+            Ok(serde_json::Value::Array(a)) => longest = longest.max(a.len()),
+            _ => {}
+        }
+    }
+    if keys.is_empty() && longest > 0 {
+        keys = (0..longest).map(|i| i.to_string()).collect();
+    }
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// The cell under the cursor, then values from the rest of its column: the
+/// keys of a `json` or `kv` split are those of all of them.
+fn split_values(app: &App) -> Vec<String> {
+    let mut values = vec![app.cell_at_cursor().unwrap_or_default()];
+    if let Some(t) = app.cur_tab() {
+        if let Some(c) = t.cursor_column() {
+            values.extend(crate::layout::column_sample(t, app.data_of(t), c));
+        }
+    }
+    values
+}
+
 fn delimiter_split(app: &App, v: &str) -> Result<Split, String> {
     let col = cursor_name(app).ok_or(NO_COLUMN)?;
     let cell = app.cell_at_cursor().unwrap_or_default();
     let mut literal: Vec<String> = vec![];
     let cols: Vec<(String, Derive)> = if v == "json" {
-        let parsed: Option<serde_json::Value> = serde_json::from_str(&cell).ok();
-        let keys: Vec<String> = match &parsed {
-            Some(serde_json::Value::Object(m)) => m.keys().cloned().collect(),
-            Some(serde_json::Value::Array(a)) => (0..a.len()).map(|i| i.to_string()).collect(),
-            _ => return Err("Selected cell does not contain a JSON object or array".into()),
-        };
+        let values = split_values(app);
+        let values: Vec<&str> = values.iter().map(|s| s.as_str()).collect();
+        let keys = json_keys(&values).ok_or("The column holds no JSON object or array")?;
         keys.into_iter()
             .map(|k| (format!("{col}.{k}"), Derive::Json { column: col.clone(), path: vec![k] }))
             .collect()
     } else if v == "kv" {
-        let keys: Vec<String> = KV_RE
-            .captures_iter(&cell)
-            .filter_map(|c| c.ok())
-            .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
-            .collect();
+        let values = split_values(app);
+        let keys = crate::buffer::kv_keys(values.iter().map(|s| s.as_str()));
         if keys.len() < 2 {
-            return Err("Cell does not contain key=value pairs".into());
+            return Err("The column holds no key=value pairs".into());
         }
         keys.into_iter().map(|k| (k.clone(), Derive::Kv { column: col.clone(), key: k })).collect()
     } else if let Some(re) = regex_with_groups(v) {
@@ -1227,7 +1253,7 @@ fn regex_with_groups(v: &str) -> Option<Result<fancy_regex::Regex, String>> {
 // -------------------------------------------------------------- delimiter
 
 pub fn switch_delimiter(app: &mut App, value: &str) {
-    if !matches!(value, "raw" | "json" | "\\t" | "\t" | "space" | "space+") {
+    if !matches!(value, "raw" | "json" | "kv" | "\\t" | "\t" | "space" | "space+") {
         match fancy_regex::Regex::new(&crate::delimiter::to_rust_regex(value)) {
             Err(e) => {
                 app.notify(format!("Invalid regex: {e}"), Severity::Error);
@@ -1506,8 +1532,14 @@ pub fn prompt_submitted(app: &mut App, p: Ask, v: String) {
         "time_window_input" => apply_time_window(app, &v_trim),
         "search_input" => perform_search(app, &v),
         "delimiter_input" => {
+            if let Some(format) = p.input.value_of(&v) {
+                return crate::layout::chosen(app, &format);
+            }
+            if app.cur_tab().is_some_and(|t| crate::layout::in_use(t, &v)) {
+                return;
+            }
             if !v.is_empty()
-                && (matches!(v.as_str(), "raw" | "json" | "\\t" | "space" | "space+")
+                && (matches!(v.as_str(), "raw" | "json" | "kv" | "\\t" | "space" | "space+")
                     || !crate::screens::maybe_start_wizard(app, &v, "delimiter"))
             {
                 switch_delimiter(app, &v)
@@ -1653,7 +1685,6 @@ pub fn select_chosen(app: &mut App, s: Select, v: String) {
             }
         }
         "json_header_select" => apply_json_header(app, &v),
-        crate::layout::SELECT => crate::layout::chosen(app, &v),
         "merge_select" => merge_with(app, &v),
         id if id.starts_with("session_") || id.starts_with("view_") => crate::sessions::select_chosen(app, id, &v, s.ctx),
         _ => {}

@@ -9,8 +9,8 @@ Index,User Id,First Name,Last Name,Sex,Email,Phone,Date of birth,Job Title
 5,9afFEafAe1CBBB9,Lindsey,Rice,Female,elin@example.net,(390)417-1635x3010,1923-04-15,Biomedical engineer
                                                                                                                                      ▎
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│Choose a log format or delimiter - Type to filter, Enter to select, Up/Down to navigate                                                   │
-│ 20%  raw                                                                                                                                 │
+│raw  — 20%                                                                                                                                │
+│                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │

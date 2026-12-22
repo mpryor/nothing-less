@@ -569,6 +569,7 @@ pub fn delimiter_value(d: &Delimiter) -> String {
         Delimiter::DoubleSpace => "  ".into(),
         Delimiter::Raw => "raw".into(),
         Delimiter::Json => "json".into(),
+        Delimiter::Kv => "kv".into(),
         Delimiter::Regex { pattern, .. } => pattern.clone(),
     }
 }

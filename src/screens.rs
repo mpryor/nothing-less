@@ -71,11 +71,10 @@ pub fn bar_items(name: &str) -> Vec<(&'static str, &'static str)> {
             ("Views", "view_menu"),
         ],
         "Data" => vec![
-            ("Change delimiter", "delimiter"),
+            ("Change delimiter or format", "delimiter"),
             ("Split column", "column_delimiter"),
             ("Undo column split", "undo_columns"),
             ("Extract JSON key", "json_header"),
-            ("Choose format or delimiter", "detect_log_format"),
             ("First line: header or row", "toggle_header"),
             ("Ex mode", "exmode"),
             ("Time window", "time_window"),
@@ -928,6 +927,6 @@ mod tests {
     fn categories_complete() {
         let n: usize = crate::help::CATEGORIES.iter().map(|c| c.1.len()).sum();
         assert_eq!(crate::help::CATEGORIES.len(), 18);
-        assert_eq!(n, 72);
+        assert_eq!(n, 71);
     }
 }

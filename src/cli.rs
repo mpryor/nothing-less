@@ -11,7 +11,7 @@ pub struct Args {
     /// Merge multiple files into a single view with a _source column
     #[arg(short = 'm', long)]
     pub merge: bool,
-    /// Delimiter to use for splitting fields
+    /// Delimiter to use for splitting fields: a string, `\t`, `space`, `space+`, `json`, `kv`, `raw`, or a regex with named groups
     #[arg(short = 'd', long)]
     pub delimiter: Option<String>,
     /// Initial filter(s)

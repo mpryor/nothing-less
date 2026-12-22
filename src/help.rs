@@ -357,9 +357,13 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
     (
         "Delimiter / File Parsing",
         &[
-            (Some("app.delimiter"), "D", "Change delimiter", "separator csv tsv tab comma parse regex raw json split"),
+            (
+                Some("app.delimiter"),
+                "D",
+                "Change delimiter or log format",
+                "separator csv tsv tab comma parse regex raw json split detect pattern layout saved",
+            ),
             (Some("app.column_delimiter"), "d", "Split column", "cut awk separate divide parse extract delimiter regex"),
-            (Some("app.detect_log_format"), "P", "Choose format or delimiter", "log parse detect pattern regex layout saved"),
             (Some("app.toggle_header"), "^", "First line: header or row (columns numbered)", "headerless names titles heading"),
         ],
     ),
@@ -1824,7 +1828,7 @@ mod tests {
         // the filler is looked for when it is all there is
         assert!(found("to").0.contains(&"W".to_string()));
         assert_eq!(found(""), found("   "));
-        assert_eq!(found("").0.len(), 72);
+        assert_eq!(found("").0.len(), 71);
     }
 
     #[test]
@@ -1846,7 +1850,7 @@ mod tests {
         assert_eq!(keys("tail -f"), ["t"]);
         assert_eq!(keys("jq"), ["J"]);
         assert_eq!(keys("bookmark"), [":mark a-z", "' + a-z"]);
-        assert_eq!(keys("save"), ["W", "P", "S", "v"]);
+        assert_eq!(keys("save"), ["W", "D", "S", "v"]);
         assert_eq!(ex("histogram"), ["bucket <col> <size>", "bucket _arrival <size>"]);
         assert_eq!(ex("formula"), ["let <name> = <expr>"]);
         // by its first three letters, and in another form
@@ -1938,9 +1942,9 @@ mod tests {
 
     #[test]
     fn what_is_written_comes_before_another_name_for_it() {
-        // `D` and `P` say "delimiter"; `d`, listed between them, goes by it
-        assert_eq!(found("delimiter").0, ["D", "P", "d"]);
-        assert_eq!(found("delim").0, ["D", "P", "d"]);
+        // `D` says "delimiter"; `d`, listed after it, goes by it
+        assert_eq!(found("delimiter").0, ["D", "d"]);
+        assert_eq!(found("delim").0, ["D", "d"]);
         // the sections stay in their order
         assert_eq!(found("remove").0, ["X", "e", "E", "-"]);
     }

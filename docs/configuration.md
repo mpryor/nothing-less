@@ -226,9 +226,9 @@ mkdir -p ~/.config/nless/keymaps
 | `app.agent_log` | `o` | Log of what an agent did (again: the next agent, then back) |
 | `app.next_example` | `.` | Go to the next row an agent marked |
 | `app.mark_unique` | `U` | Mark column as pivot key |
-| `app.delimiter` | `D` | Change delimiter |
+| `app.delimiter` | `D` | Change delimiter or log format |
 | `app.column_delimiter` | `d` | Split column |
-| `app.detect_log_format` | `P` | Choose format or delimiter |
+| `app.detect_log_format` | `P` | Change delimiter or log format (as `D`) |
 | `app.toggle_header` | `^` | First line: header or row |
 | `app.json_header` | `J` | Extract JSON key |
 
@@ -311,7 +311,7 @@ Rich markup is supported. Use theme color variables inside markup tags to get co
 
 **Location:** `~/.config/nless/log_formats.json`
 
-Define custom log format patterns, used when nless detects a format on load and listed under `P`. Custom formats are checked before built-in formats and have higher priority, so they will be preferred when they match your data.
+Define custom log format patterns, used when nless detects a format on load and listed under `D`. Custom formats are checked before built-in formats and have higher priority, so they will be preferred when they match your data.
 
 A format is not applied on load when the lines read better as a table: they have a header row with more columns than the format has, or the format's groups run across CSV fields. This keeps a broad pattern such as `(?P<pod>\S+) (?P<container>\S+) (?P<rest>.*)` from taking over CSV files. You can still pick it with `P`.
 
@@ -321,7 +321,7 @@ There are three ways to add custom log formats:
 
 1. **From within nless** — press `D`, enter a regex with named capture groups, and when prompted, enter a name to save it. The format is saved automatically.
 
-2. **From a guessed format** — press `P`, choose **Auto-detected**, enter a name, then rename the columns or keep the names nless made up.
+2. **From a guessed format** — press `D`, choose **Auto-detected**, enter a name, then rename the columns or keep the names nless made up.
 
 3. **Edit the file directly** — create or edit `~/.config/nless/log_formats.json`:
 
@@ -350,7 +350,7 @@ Patterns use the syntax of Python regular expressions, lookaround and backrefere
 
 ### Built-in formats
 
-nless ships with 22 built-in log format patterns, which it detects on load and lists under `P`:
+nless ships with 22 built-in log format patterns, which it detects on load and lists under `D`:
 
 | Format | Example |
 |--------|---------|

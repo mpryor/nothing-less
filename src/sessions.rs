@@ -711,6 +711,7 @@ fn delim_value(d: &Delimiter) -> Option<String> {
         Delimiter::DoubleSpace => Some("  ".into()),
         Delimiter::Raw => Some("raw".into()),
         Delimiter::Json => Some("json".into()),
+        Delimiter::Kv => Some("kv".into()),
         Delimiter::Regex { .. } => None,
     }
 }

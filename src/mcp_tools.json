@@ -96,7 +96,7 @@
     },
     "delimiter": {
      "type": "string",
-     "description": "Split the source tab's lines another way in the new tab, e.g. when the accounting shows lines dropped at 'parse' or the columns are wrong. One of: 'csv', 'tsv', 'pipe', 'semicolon' or any other plain text; 'space' (any run of spaces) or 'space+' (two or more, for aligned columns); 'json'; 'raw' (the whole line in one column, 'log'); a named log format such as 'Apache/nginx Combined'; or a regex with a named group for each column, (?P<name>...), matched from the start of the line. The view then starts from every line of the input: the source tab's filters, grouping and computed columns are not carried over, since its columns are gone. The source tab is not changed. Check 'accounting' in the result for the lines that did not parse, and derive further views from the new tab."
+     "description": "Split the source tab's lines another way in the new tab, e.g. when the accounting shows lines dropped at 'parse' or the columns are wrong. One of: 'csv', 'tsv', 'pipe', 'semicolon' or any other plain text; 'space' (any run of spaces) or 'space+' (two or more, for aligned columns); 'json'; 'kv' (lines of key=value pairs, a column for each key); 'raw' (the whole line in one column, 'log'); a named log format such as 'Apache/nginx Combined'; or a regex with a named group for each column, (?P<name>...), matched from the start of the line. The view then starts from every line of the input: the source tab's filters, grouping and computed columns are not carried over, since its columns are gone. The source tab is not changed. Check 'accounting' in the result for the lines that did not parse, and derive further views from the new tab."
     },
     "header": {
      "type": "boolean",
@@ -422,7 +422,7 @@
     },
     "delimiter": {
      "type": "string",
-     "description": "One of: 'csv', 'tsv', 'pipe', 'semicolon' or any other plain text; 'space' (any run of spaces) or 'space+' (two or more, for aligned columns); 'json'; 'raw' (the whole line in one column, 'log'); a named log format such as 'Apache/nginx Combined'; or a regex with a named group for each column, (?P<name>...), matched from the start of the line."
+     "description": "One of: 'csv', 'tsv', 'pipe', 'semicolon' or any other plain text; 'space' (any run of spaces) or 'space+' (two or more, for aligned columns); 'json'; 'kv' (lines of key=value pairs, a column for each key); 'raw' (the whole line in one column, 'log'); a named log format such as 'Apache/nginx Combined'; or a regex with a named group for each column, (?P<name>...), matched from the start of the line."
     },
     "header": {
      "type": "boolean",

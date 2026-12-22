@@ -104,7 +104,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 
 ## Features
 
-- **Delimiter inference & swapping** — auto-detects CSV, TSV, space-aligned, JSON, and more. Swap with `D`, or use regex with named capture groups. `D`, `d` and `P` preview the data as you choose.
+- **Delimiter inference & swapping** — auto-detects CSV, TSV, space-aligned, JSON, and more. Swap with `D`, or use regex with named capture groups. `D` and `d` preview the data as you choose.
 - **Filtering & searching** — filter by column, cell value, or search match. Exclude rows. Full-text search with match navigation.
 - **Sorting & pivoting** — one-key sort on any column, as numbers, dates or text. Group by composite key with summary view and drill-in, and add sums, averages and other aggregates per group.
 - **Streaming & tail mode** — live-updating as new data arrives, with arrival timestamps and time window filtering. An endless stream can be held to its newest N lines (`--max-lines`) or to an amount of memory (`--max-memory 500mb`), with the dropped lines counted, or reading can stop at the limit so that no line is dropped (`--at-limit pause`). `:disconnect` closes an input and lets its writer go, keeping what was read. nless warns before its memory runs out, and `:prof` shows its own memory, speed and work as live bars.
@@ -119,7 +119,7 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - **Buffers** — mutating actions create a new buffer, letting you jump up and down your analysis history.
 - **Buffer groups** — open more files (`O`, or several on the command line) or run shell commands (`!`) into separate groups, and switch between them with `{`/`}`.
 - **Delimiter swapping** — swap between CSV, TSV, space-aligned, JSON, regex with named capture groups, and raw mode with `D`. The likeliest delimiters come first, and the data previews the highlighted one.
-- **Log formats** — 22 built-in formats and your own saved ones, detected on load or chosen with `P` from a list ordered by how well each fits, with a preview. Prefixes added by `stern`, `kubectl logs --prefix`, `docker compose logs` and CRI log files are recognized in front of any of them.
+- **Log formats** — 22 built-in formats and your own saved ones, detected on load or chosen with `D` from a list ordered by how well each fits, with a preview. Prefixes added by `stern`, `kubectl logs --prefix`, `docker compose logs` and CRI log files are recognized in front of any of them.
 - **Several tables in one output** — an output such as `kubectl get all` opens each table in a buffer of its own; `--table N` picks one.
 - **Header control** — `^`, `--header` and `--no-header` say whether the first line names the columns or is a row.
 - **Column delimiters** — split a column into more columns using JSON, key=value pairs (`kv`), a log format, regex, or string delimiters with `d`. Name the new columns as they are made, and undo a split with `u`.
@@ -275,11 +275,10 @@ I frequently need to explore streaming tabular data: server logs, kubectl output
 - `J` - select a JSON field under the current cell to add as a column
 
 **Delimiter/file parsing**:
-- `D` - swap the delimiter on the fly (common delimiters, regex with named capture groups, `raw`, `json`, or `  ` for double-space aligned output like kubectl)
-- `d` - split a column into more columns using a columnar delimiter (`json`, `kv` for key=value pairs, a log format, regex with named capture groups, or any string)
+- `D` - choose how lines are split: a delimiter, a saved or built-in log format, or what you type (regex with named capture groups, `raw`, `json`, `kv` for key=value lines, or `  ` for double-space aligned output like kubectl); the likeliest come first, and the data previews the highlighted one
+- `d` - split a column into more columns using a columnar delimiter (`json`, `kv` for key=value pairs, a log format, regex with named capture groups, or any string); the likeliest come first, rated on the column's values
 - `u` - undo the last column split
 - `^` - read the first line the other way: as a row, or as the header
-- `P` - choose how lines are split: a saved or built-in log format, or a delimiter (the likeliest come first, and the data previews the highlighted one)
 
 **Ex Mode**:
 - `:` - open the command prompt, with suggestions for the command and what it takes

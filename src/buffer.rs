@@ -2375,7 +2375,7 @@ fn json_path(text: &str, path: &[String]) -> String {
 }
 
 static KV_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(\w[\w.-]*)=([^,|;\s]+|"[^"]*"|'[^']*')"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"(\w[\w.-]*)=("[^"]*"|'[^']*'|[^,|;\s]+)"#).unwrap());
 
 /// Each `key=value` of `text` in turn, as `KV_RE` finds them.
 ///
@@ -2384,7 +2384,7 @@ static KV_RE: LazyLock<Regex> =
 /// its first word character on, and a value runs to the next of `,|;`
 /// or white space, and may hold a `=`.  (In `KV_RE` the bare value is
 /// tried before the quoted ones, and takes whatever they would.)
-fn kv_pairs<'a>(text: &'a str, mut each: impl FnMut(&'a str, &'a str)) {
+pub fn kv_pairs<'a>(text: &'a str, mut each: impl FnMut(&'a str, &'a str)) {
     if !text.is_ascii() {
         for c in KV_RE.captures_iter(text) {
             each(c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str());
@@ -2406,8 +2406,17 @@ fn kv_pairs<'a>(text: &'a str, mut each: impl FnMut(&'a str, &'a str)) {
             start += 1;
         }
         let mut end = eq + 1;
-        while end < b.len() && !ends(b[end]) {
-            end += 1;
+        // a quoted value runs to its closing quote, spaces and all
+        let closing = match b.get(end) {
+            Some(&q @ (b'"' | b'\'')) => memchr::memchr(q, &b[end + 1..]).map(|i| end + 1 + i + 1),
+            _ => None,
+        };
+        if let Some(c) = closing {
+            end = c;
+        } else {
+            while end < b.len() && !ends(b[end]) {
+                end += 1;
+            }
         }
         if start == eq || end == eq + 1 {
             pos = eq + 1;
@@ -2419,9 +2428,24 @@ fn kv_pairs<'a>(text: &'a str, mut each: impl FnMut(&'a str, &'a str)) {
 }
 
 /// A value without the quotes around it.
-fn kv_unquoted(v: &str) -> &str {
+pub fn kv_unquoted(v: &str) -> &str {
     let b = v.as_bytes();
     if b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[b.len() - 1] == b[0] { &v[1..v.len() - 1] } else { v }
+}
+
+/// The keys of the pairs in `lines`, in the order they are first met.
+pub fn kv_keys<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut keys: Vec<String> = vec![];
+    let mut seen: std::collections::HashSet<String> = Default::default();
+    for l in lines {
+        kv_pairs(l, |k, _| {
+            if !seen.contains(k) {
+                seen.insert(k.to_string());
+                keys.push(k.to_string());
+            }
+        });
+    }
+    keys
 }
 
 /// The value of `key` in `text`: of the last, where there are several.
@@ -2729,7 +2753,8 @@ mod tests {
         assert_eq!(json_path(r#"{"a": {"b": [1, {"c": null}]}}"#, &["a".into(), "b".into(), "-1".into(), "c".into()]), "None");
         assert_eq!(json_path(r#"{"a": 1}"#, &["z".into()]), "");
         assert_eq!(kv_value(r#"a=1 b="x y" a=3"#, "a"), "3");
-        assert_eq!(kv_value(r#"a=1 b="x y""#, "b"), "\"x"); // Python: the unquoted branch wins
+        // Python took `"x`: its unquoted branch came first, so no quote ever held a space
+        assert_eq!(kv_value(r#"a=1 b="x y""#, "b"), "x y");
         assert_eq!(kv_value(r#"a=1 b='xy'"#, "b"), "xy");
         assert_eq!(kv_value("a=b=c b=2", "b"), "2", "a value may hold a =");
         assert_eq!(kv_value("-x.y-=1,=2 z= w=3", "x.y-"), "1");

@@ -280,47 +280,48 @@ mod streaming {
         assert!(l.notices().iter().any(|n| n.contains("'nope'")));
     }
 
-    /// `P` offers layouts that do not fit the lines too, and goes back.
+    /// `D` offers layouts that do not fit the lines too, by name, and goes back.
     #[test]
     fn the_layout_picker_offers_everything() {
         let mut l = live(&[]);
         crate::logformats::save_custom_format("Pod logs", r"(?P<pod>\S+)\s+(?P<container>\S+)\s+(?P<rest>.*)").unwrap();
         l.feed(&["id,first name,home town,team", "1,Ann Lee,New York,red", "2,Bo Ray,San Jose,blue"]);
         assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
-        let pick = |l: &mut Live, filter: &str| {
-            crate::actions::run(&mut l.app, "detect_log_format");
-            let s = l.app.select.as_ref().unwrap();
-            assert!(s.options.iter().any(|o| o.0.contains("Syslog (RFC 3164)")));
-            for c in filter.chars() {
-                l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(&c.to_string())));
+        let pick = |l: &mut Live, typed: &str| {
+            crate::actions::run(&mut l.app, "delimiter");
+            assert!(l.app.prompt.as_ref().unwrap().input.value_of("Syslog (RFC 3164)").is_some());
+            for c in typed.chars() {
+                let k = if c == ' ' { "space".to_string() } else { c.to_string() };
+                l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(&k)));
             }
             l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event("enter")));
             l.turn();
         };
-        pick(&mut l, "pod");
+        // a name in another case is the name
+        pick(&mut l, "pod logs");
         assert_eq!(l.columns(0), ["pod", "container", "rest"]);
         assert_eq!(l.tab(0).parse.name.as_deref(), Some("Pod logs"));
-        pick(&mut l, "csv");
+        pick(&mut l, ",");
         assert_eq!(l.columns(0), ["id", "first name", "home town", "team"]);
         assert_eq!(l.rows(0).len(), 2);
-        // what suits the lines is highlighted first
+        // Enter on nothing typed changes nothing
         pick(&mut l, "");
         assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
     }
 
-    /// `P` lists everything by confidence, also what nless did not pick.
+    /// `D` lists everything by confidence, also what nless did not pick.
     #[test]
     fn the_layout_picker_is_sorted_by_confidence() {
         let mut l = live(&[]);
         l.feed(&["this, is, a, test", "this, is, a, vest", "I, say, this, injest", "lol, hello, my, chest"]);
         assert!(matches!(l.delimiter(), Delimiter::Str(s) if s == ","));
-        crate::actions::run(&mut l.app, "detect_log_format");
-        let options = &l.app.select.as_ref().unwrap().options;
-        let percent: Vec<u32> = options.iter().map(|o| o.0.split_once('%').unwrap().0.trim().parse().unwrap()).collect();
+        let (options, _) = crate::layout::line_choices(&l.app, &[]);
+        let percent: Vec<u32> = options.iter().map(|o| o.1.split_once('%').unwrap().0.trim().parse().unwrap()).collect();
         assert!(percent.is_sorted_by(|a, b| a >= b), "{percent:?}");
-        let at = |name: &str| options.iter().position(|o| o.0.split_once("%  ").unwrap().1.starts_with(name)).unwrap();
-        assert_eq!(at("csv"), 0);
-        assert!(percent[at("space")] >= 60 && at("space") < at("tab"));
+        let at = |name: &str| options.iter().position(|o| o.0 == name).unwrap();
+        assert_eq!(at(","), 0);
+        assert!(percent[at("space")] >= 60 && at("space") < at("\\t"));
+        assert!(at("Syslog (RFC 3164)") > at("space"));
     }
 
     /// Two saved formats that both match: the one with more columns is surer.
@@ -331,10 +332,42 @@ mod streaming {
         crate::logformats::save_custom_format("m", "(?P<msg1>.*),(?P<msg2>.*),(?P<msg3>.*),(?P<msg4>.*)").unwrap();
         l.feed(&["this, is, a, test", "this, is, a, vest", "I, say, this, injest", "lol, hello, my, chest"]);
         assert_eq!(l.tab(0).parse.name.as_deref(), Some("m"));
-        crate::actions::run(&mut l.app, "detect_log_format");
-        let options = &l.app.select.as_ref().unwrap().options;
-        assert!(options[0].0.starts_with(" 97%  m ("), "{}", options[0].0);
-        assert!(options[1].0.starts_with(" 94%  n ("), "{}", options[1].0);
+        let (options, _) = crate::layout::line_choices(&l.app, &[]);
+        assert_eq!((options[0].0.as_str(), options[0].1.as_str()), ("m", "97%: msg1, msg2, msg3, msg4 (current)"));
+        assert_eq!((options[1].0.as_str(), &options[1].1[..4]), ("n", "94%:"));
+    }
+
+    /// `d` lists its choices rated on the column, and a `kv` or `json`
+    /// split takes the keys of all of it, not of the cell alone.
+    #[test]
+    fn a_column_split_takes_every_key() {
+        let mut l = live(&["-d", "|"]);
+        l.feed(&["id|detail", "1|user=ann action=login", "2|job=sync ms=9", "3|user=bo ms=4"]);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            l.turn();
+        };
+        key(&mut l, "l");
+        key(&mut l, "d");
+        let p = l.app.prompt.as_ref().unwrap();
+        assert_eq!(p.input.items()[0], "kv");
+        assert_eq!(p.input.description(0).unwrap(), "95%: key=value: user, action, job, ms");
+        assert!(!p.input.items().contains(&"raw".to_string()), "raw splits no column");
+        l.app.on_event(crossterm::event::Event::Paste("kv".into()));
+        key(&mut l, "enter");
+        let names: Vec<String> = l.columns(0).into_iter().filter(|c| c != "detail.ms").collect();
+        assert!(["user", "action", "job", "ms"].iter().all(|k| names.contains(&k.to_string())), "{names:?}");
+        let at = |l: &Live, c: &str| l.columns(0).iter().position(|n| n == c).unwrap();
+        assert_eq!(l.rows(0)[1][at(&l, "job")], "sync");
+        // json, from a row whose object has other keys
+        let mut l = live(&["-d", "|"]);
+        l.feed(&["id|doc", r#"1|{"a": 1}"#, r#"2|{"b": 2}"#, r#"3|{"a": 3}"#]);
+        key(&mut l, "l");
+        key(&mut l, "d");
+        assert_eq!(l.app.prompt.as_ref().unwrap().input.items()[0], "json");
+        l.app.on_event(crossterm::event::Event::Paste("json".into()));
+        key(&mut l, "enter");
+        assert_eq!(l.rows(0)[1][at(&l, "doc.b")], "2");
     }
 
     /// `d` takes a log format by name, for a log behind a prefix.
@@ -391,10 +424,11 @@ mod streaming {
             l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
             l.turn();
         };
-        key(&mut l, "P");
-        let s = l.app.select.as_ref().unwrap();
-        let top = &s.options[s.shown()[0]].0;
-        assert!(top.contains("stern + HAProxy HTTP (pod, container, "), "{top}");
+        key(&mut l, "D");
+        let p = &l.app.prompt.as_ref().unwrap().input;
+        let top = format!("{} {}", p.items()[0], p.description(0).unwrap());
+        assert!(top.contains("stern + HAProxy HTTP ") && top.contains(": pod, container, "), "{top}");
+        key(&mut l, "down");
         key(&mut l, "enter");
         l.feed(&[line(20), notice]);
         let at = |c: &str| l.columns(0).iter().position(|n| n == c).unwrap();
@@ -474,8 +508,8 @@ mod streaming {
             l.turn();
         };
         // it is in use already, so choosing it is how to save it
-        crate::actions::run(&mut l.app, "detect_log_format");
-        enter(&mut l, "auto");
+        crate::actions::run(&mut l.app, "delimiter");
+        enter(&mut l, "auto-detected");
         assert_eq!(l.app.prompt.as_ref().unwrap().id, "save_auto_format_input");
         enter(&mut l, "Jobs");
         enter(&mut l, "job id");
@@ -516,22 +550,61 @@ mod streaming {
             let (t, _) = l.app.preview.as_ref()?.shown.as_ref()?;
             Some((t.buf.as_ref().unwrap().names(), t.rows()))
         };
-        crate::actions::run(&mut l.app, "detect_log_format");
+        crate::actions::run(&mut l.app, "delimiter");
         crate::layout::refresh(&mut l.app);
-        // csv leads, and is what the tab shows already
+        // nothing is highlighted, and csv is what the tab shows already
         assert_eq!(shown(&l), None);
         for c in "raw".chars() {
             key(&mut l, &c.to_string());
         }
         assert_eq!(shown(&l), Some((vec!["log".to_string(), "_arrival".to_string()], 200)));
         key(&mut l, "escape");
+        key(&mut l, "escape");
         assert!(l.app.preview.is_none());
         assert_eq!((l.columns(0), l.rows(0).len(), l.tab(0).row), (before.clone(), 500, 300));
         // choosing the one in use leaves the view as it is
-        crate::actions::run(&mut l.app, "detect_log_format");
+        crate::actions::run(&mut l.app, "delimiter");
+        key(&mut l, "down");
         key(&mut l, "enter");
         l.turn();
         assert_eq!((l.columns(0), l.tab(0).row), (before, 300));
+    }
+
+    /// A log format is chosen from the `D` list by its name, and previewed
+    /// while it is highlighted.
+    #[test]
+    fn a_log_format_is_chosen_in_the_delimiter_prompt() {
+        let mut l = live(&["--raw"]);
+        let lines: Vec<String> =
+            (0..20).map(|i| format!("Mar  1 12:00:{i:02} web{} sshd[{i}]: Accepted key for user{i}", i % 3)).collect();
+        l.feed(&lines);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        crate::actions::run(&mut l.app, "delimiter");
+        for c in "syslog".chars() {
+            key(&mut l, &c.to_string());
+        }
+        let first = l.app.prompt.as_ref().unwrap().input.items()[0].clone();
+        assert!(first.starts_with("Syslog"), "{first}");
+        key(&mut l, "down");
+        let (t, _) = l.app.preview.as_ref().unwrap().shown.as_ref().unwrap();
+        let shown = t.buf.as_ref().unwrap().names();
+        assert!(shown.iter().any(|n| n == "host"), "{shown:?}");
+        assert_eq!(l.columns(0)[0], "log");
+        key(&mut l, "enter");
+        l.turn();
+        assert_eq!(l.tab(0).parse.name.as_deref(), Some(first.as_str()));
+        assert!(l.columns(0).iter().any(|n| n == "host"));
+        assert_eq!(l.rows(0).len(), 20);
+        // the name is in the history once, as the format
+        crate::actions::run(&mut l.app, "delimiter");
+        let h: Vec<String> = l.app.history.for_prompt("delimiter_input").map(str::to_string).collect();
+        assert_eq!(h, [first.clone()]);
+        let (all, formats) = crate::layout::line_choices(&l.app, &h);
+        assert_eq!(all.iter().filter(|a| a.0.starts_with(&first)).count(), 1);
+        assert!(formats.contains_key(&first));
     }
 
     /// The `d` prompt shows the split it would make, on the rows in view.
@@ -677,6 +750,40 @@ mod streaming {
         assert_eq!(shown(&l), is("log", 3, "2 y,blue"));
         key(&mut l, "enter");
         assert!(l.app.preview.is_none() && l.tab(0).raw());
+    }
+
+    /// `kv` in the `D` prompt: a column for each key in the lines so far.
+    #[test]
+    fn key_value_lines_are_split_by_d() {
+        let mut l = live(&["--raw"]);
+        l.feed(&[
+            r#"ts=1 level=info msg="started up" user=ann"#,
+            "ts=2 level=warn msg=slow ms=900",
+            "no pairs here",
+            "ts=3 level=info user=bo user=cy",
+        ]);
+        let key = |l: &mut Live, k: &str| {
+            l.app.on_event(crossterm::event::Event::Key(crate::golden::key_event(k)));
+            crate::layout::refresh(&mut l.app);
+        };
+        key(&mut l, "D");
+        assert!(l.app.prompt.as_ref().unwrap().input.items()[0] == "kv", "the likeliest");
+        l.app.on_event(crossterm::event::Event::Paste("kv".into()));
+        key(&mut l, "enter");
+        l.turn();
+        assert_eq!(l.columns(0), ["ts", "level", "msg", "user", "ms"]);
+        assert_eq!(l.tab(0).parse.delimiter().unwrap().display(), "kv");
+        let b = l.tab(0).buf.as_ref().unwrap();
+        let row = |r: usize| (0..5).map(|c| b.cell(l.app.data_of(l.tab(0)), r, c).into_owned()).collect::<Vec<_>>();
+        assert_eq!(row(0), ["1", "info", "started up", "ann", ""]);
+        // of a key twice, the last
+        assert_eq!(row(2), ["3", "info", "", "cy", ""]);
+        assert_eq!((b.len(), l.skipped()), (3, 1));
+        // a key first met later has no column; the others are filled
+        l.feed(&["ts=4 level=error code=7"]);
+        assert_eq!(l.columns(0).len(), 5);
+        let b = l.tab(0).buf.as_ref().unwrap();
+        assert_eq!(b.cell(l.app.data_of(l.tab(0)), 3, 1), "error");
     }
 
     /// The columns split from raw lines are drawn, in the preview and after.
@@ -906,11 +1013,14 @@ mod streaming {
         ];
         assert_eq!(top, want);
         assert!(all.iter().any(|(v, d)| v == "json" && d == "0%"));
-        assert_eq!(all.len(), 11, "two spaces are space+ already: {all:?}");
+        assert_eq!(all.len(), 12, "two spaces are space+ already: {all:?}");
         press(&mut l, "D");
-        let p = l.app.prompt.as_ref().unwrap();
-        assert!(p.input.items().contains(&"json".to_string()));
-        assert!(p.input.description(0).unwrap().contains('%'));
+        assert!(l.app.prompt.as_ref().unwrap().input.description(0).unwrap().contains('%'));
+        // the log formats fill the rest of the list: what is typed finds the others
+        for k in ["j", "s"] {
+            press(&mut l, k);
+        }
+        assert!(l.app.prompt.as_ref().unwrap().input.items().contains(&"json".to_string()));
     }
 
     #[test]

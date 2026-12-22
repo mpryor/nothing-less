@@ -323,6 +323,16 @@ fn run_lines(opts: &Options, lines: &[&str], w: &mut impl Write) -> Result<(), F
             let Some(names) = names else { return Ok(()) };
             (dedup_names(names), Rows { lines, sp, width: None, ended: None }, 0, None)
         }
+        Delimiter::Kv => {
+            // every key in the lines is a column
+            let keys = crate::buffer::kv_keys(lines.iter().map(|l| &l[..]));
+            if keys.is_empty() {
+                return Ok(());
+            }
+            let mut sp = Splitter::new(Delimiter::Kv);
+            sp.keys = std::sync::Arc::new(keys.clone());
+            (keys, Rows { lines, sp, width: None, ended: None }, 0, None)
+        }
         _ => {
             // A regex names its columns by its groups; every line is data.
             let mut aligned = None;
